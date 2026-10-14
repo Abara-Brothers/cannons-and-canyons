@@ -36,6 +36,43 @@ window.CC_VERSION = '1.0.0+9';
 window.CC_SUPABASE_URL = 'https://onacdpaxcqdfxikxiecy.supabase.co';
 window.CC_SUPABASE_KEY = 'sb_publishable_vrr31p7LCyzxygy6lb0ujQ_eqrlpmmR';
 
+// THE LIVE DATABASE IS FOR THE LIVE GAME ONLY (2026-10-14). By then the test
+// suites had made 275 anonymous accounts in it, one per suite page: every
+// Chrome-driven suite loads this file from its own server on 127.0.0.1, and a
+// page that has fired a shot makes its first cloud save four seconds later,
+// which signs a new guest up wherever the address above points.
+//
+// So only the live game keeps that address: the web page served over https
+// from the live host, or the packaged app (at its own capacitor://localhost or
+// https://localhost origin) whose game server is the live host. Every other
+// page -- a suite's, a local run, a LAN address, a test page posing as the
+// native shell, a scratch native build aimed at a local server -- gets a cloud
+// that is switched ON but leads to its own origin's /no-cloud, which never
+// answers as Supabase does: every save, sign-in and refresh fails exactly as
+// it does when Supabase is unreachable (cloud.js is catch-and-dormant), and
+// nothing leaves the machine. On, not off, on purpose: the suites keep driving
+// the code paths a player takes with the cloud configured.
+//
+// The live host is written here again rather than read from CC_NATIVE_HOST,
+// because CC_NATIVE_HOST is the line a scratch build changes. house rule 25
+// holds all of this, and that every suite's Chrome resolves no host but
+// 127.0.0.1.
+(function () {
+  var LIVE_HOST = 'tanks.abarabrothers.com';
+  var live = false, origin = '';
+  try {
+    origin = String(location.origin);
+    live = window.Capacitor
+      ? (origin === 'capacitor://localhost' || origin === 'https://localhost')
+        && String(window.CC_NATIVE_HOST).toLowerCase() === LIVE_HOST
+      : location.protocol === 'https:' && location.host === LIVE_HOST;
+  } catch (e) { live = false; }
+  if (live) return;
+  var mine = /^(https?|capacitor):\/\/[^/]+$/.test(origin);
+  window.CC_SUPABASE_URL = mine ? origin + '/no-cloud' : '';
+  window.CC_SUPABASE_KEY = mine ? 'no-cloud' : '';
+})();
+
 // ---- iPad latch (ISSUE-039) ------------------------------------------------
 // The HARD LANDSCAPE LOCK in styles.css rotates the whole page 90 degrees in a
 // portrait window. That is right for a phone browser and WRONG on an iPad,

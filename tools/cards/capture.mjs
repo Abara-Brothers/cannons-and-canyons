@@ -238,7 +238,7 @@ prof = join(tmpdir(), `cc-cards-${dbg}`); rmSync(prof, { recursive: true, force:
 // Software rendering: a GPU-rasterised canvas anti-aliases its edges a little
 // differently from run to run, and the cards should not change when nothing
 // in the game did.
-chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${dbg}`, `--user-data-dir=${prof}`, '--no-first-run', '--no-default-browser-check',
+chrome = spawn(CHROME, ['--headless=new', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--remote-debugging-port=${dbg}`, `--user-data-dir=${prof}`, '--no-first-run', '--no-default-browser-check',
   '--mute-audio', '--hide-scrollbars', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
   '--disable-gpu', '--disable-accelerated-2d-canvas', 'about:blank'], { stdio: 'ignore' });
 let wsUrl = null;

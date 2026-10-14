@@ -90,7 +90,7 @@ if (!(await startServer())) { console.error('FAIL solo_resume: server never came
 // page and its socket, as killing the app does. localStorage, where the resume
 // record lives, belongs to the profile and survives, as it does on a phone.
 const dbg = await freePort(); prof = join(tmpdir(), `cc-solo-${dbg}`); rmSync(prof, { recursive: true, force: true });
-chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${dbg}`, `--user-data-dir=${prof}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--hide-scrollbars',
+chrome = spawn(CHROME, ['--headless=new', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--remote-debugging-port=${dbg}`, `--user-data-dir=${prof}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--hide-scrollbars',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'], { stdio: 'ignore' });
 const DEVTOOLS = `http://127.0.0.1:${dbg}`;
 let firstTab = null;

@@ -41,7 +41,7 @@ await sleep(600);
 rmSync(PROFILE, { recursive: true, force: true });
 
 const chrome = spawn(CHROME, [
-  '--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE}`,
+  '--headless=new', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost', `--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE}`,
   `--window-size=${CSS_W},${CSS_H}`, '--hide-scrollbars',
   '--no-first-run', '--no-default-browser-check', '--mute-audio',
   // rAF stops in a backgrounded renderer and the canvas comes back blank.

@@ -66,7 +66,7 @@ const resumeServer = () => { if (stopped) { srv.kill('SIGCONT'); stopped = false
 const dbgPort = await freePort();
 profile = join(tmpdir(), `cc-offline-${dbgPort}`);
 rmSync(profile, { recursive: true, force: true });
-chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${dbgPort}`, `--user-data-dir=${profile}`,
+chrome = spawn(CHROME, ['--headless=new', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--remote-debugging-port=${dbgPort}`, `--user-data-dir=${profile}`,
   '--no-first-run', '--no-default-browser-check', '--mute-audio', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'], { stdio: 'ignore' });
 let wsUrl = null;
 for (let i = 0; i < 60; i++) {

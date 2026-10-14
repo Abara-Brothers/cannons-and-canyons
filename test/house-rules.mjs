@@ -4,6 +4,7 @@
 // caught only by an ad-hoc grep. Encoding them means they cannot regress
 // silently. Headless — no server required, so CI runs it first and cheaply.
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -1885,6 +1886,121 @@ for (const file of ['public/game-core.js', 'public/room-engine.js']) {
   for (const [src, re, why] of STALE) if (re.test(src)) bad.push(`stale — ${why}: "${(src.match(re) || [''])[0]}"`);
   if (bad.length) fail(`the policy or a store document no longer says how the game signs in or delivers a nudge:\n      ${bad.join('\n      ')}`);
   else ok(`the policy names every sign-in provider app.js offers (${provs.join(', ')}) and every push route server.js delivers through, Apple's email-only scope matches the native sheet, the iOS opt-in is described as the code has it, and ${MUST.length} statements stand with none of ${STALE.length} old ones`);
+}
+
+// ---- 25. NO SUITE AND NO LOCAL RUN REACHES THE LIVE DATABASE (2026-10-14) ----
+// 275 of the 293 accounts in the live Supabase project on 14 October had been
+// made by the test suites: one anonymous user and one profiles row per suite
+// page, each with a single HeadlessChrome session that lived under four
+// minutes. Every Chrome-driven suite loads the real public/config.js from its
+// own server on 127.0.0.1, and a page that has fired a shot makes its first
+// cloud save four seconds later, which signs a guest up wherever
+// CC_SUPABASE_URL points. Three holds, each enough on its own:
+//   (a) config.js gives the live project's address ONLY to the live game: the
+//       web page served over https from the live host, or the packaged app at
+//       its own capacitor://localhost or https://localhost origin with its game
+//       server on the live host. Every other page -- a suite's 127.0.0.1, a
+//       local run, a LAN address, a test page posing as the native shell, a
+//       scratch native build aimed at a local server -- keeps a cloud that is
+//       switched on but leads to its own origin.
+//   (b) the REAL cloud.js, loaded after it on such a page, sends every request
+//       a save (the call that signs a guest up) and a token ask make, and the
+//       sign-in link it builds, to that origin and not one to the live
+//       project; on the live pages the same calls do reach the live project,
+//       which proves the recording sees them.
+//   (c) every Chrome a tracked file under test/ or tools/ launches is told to
+//       resolve no host but this machine, so even a page that somehow held the
+//       live address could not reach it; and no such file names the live
+//       project's API host.
+{
+  const bad = [];
+  const CFG = read('public/config.js'), CLOUD = read('public/cloud.js');
+  const lit = (re) => { const m = CFG.match(re); return m ? m[1] : null; };
+  const LIVE_URL = lit(/window\.CC_SUPABASE_URL = '([^']+)';/);
+  const LIVE_KEY = lit(/window\.CC_SUPABASE_KEY = '([^']+)';/);
+  const LIVE_HOST = lit(/window\.CC_NATIVE_HOST = '([^']+)';/);
+  const API_HOST = LIVE_URL ? new URL(LIVE_URL).host : null;
+  if (!LIVE_URL || !LIVE_KEY || !LIVE_HOST) bad.push('public/config.js no longer has its CC_SUPABASE_URL, CC_SUPABASE_KEY and CC_NATIVE_HOST literals');
+  const store = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+  // One page: config.js, then cloud.js, as index.html loads them. The fetch
+  // records every URL and answers as a suite's own server does for any path it
+  // has no file for (200 and the game's HTML page), which cloud.js cannot read.
+  const page = async (href, origin, platform, cfg = CFG) => {
+    const u = new URL(href);
+    const location = { href, origin, host: u.host, hostname: u.hostname, protocol: u.protocol, pathname: u.pathname, search: '', hash: '' };
+    const window = { innerWidth: 874, innerHeight: 402, addEventListener() {} };
+    if (platform) window.Capacitor = { getPlatform: () => platform, Plugins: {} };
+    const urls = [];
+    const fetch = async (url) => { urls.push(String(url)); return { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); }, text: async () => '<!doctype html>' }; };
+    const local = store(), sess = store();
+    window.localStorage = local; window.sessionStorage = sess;
+    new Function('window', 'location', 'document', cfg)(window, location, { documentElement: { classList: { add() {} } } });
+    new Function('window', 'location', 'history', 'localStorage', 'sessionStorage', 'fetch', CLOUD)(window, location, { replaceState() {} }, local, sess, fetch);
+    const C = window.Cloud;
+    await C.save('Test Pilot', { career: { shots: 1 } });
+    await C.token(true);
+    urls.push(C.signInUrl('google'));
+    return { url: window.CC_SUPABASE_URL, key: window.CC_SUPABASE_KEY, enabled: C.enabled(), urls };
+  };
+  const NATIVE_LINE = `window.CC_NATIVE_HOST = '${LIVE_HOST}';`;
+  const scratch = CFG.replace(NATIVE_LINE, "window.CC_NATIVE_HOST = '127.0.0.1:3000';");
+  if (scratch === CFG) bad.push(`public/config.js has no line ${NATIVE_LINE} to aim a scratch build elsewhere with`);
+  const LIVE = [
+    ['the live web page', `https://${LIVE_HOST}/`, `https://${LIVE_HOST}`],
+    ['the iOS app', 'capacitor://localhost/', 'capacitor://localhost', 'ios'],
+    ['the Android app', 'https://localhost/', 'https://localhost', 'android'],
+  ];
+  const ELSEWHERE = [
+    ["a suite's page", 'http://127.0.0.1:3950/', 'http://127.0.0.1:3950'],
+    ['a local run on localhost', 'http://localhost:3000/', 'http://localhost:3000'],
+    ['the IPv6 loopback', 'http://[::1]:3000/', 'http://[::1]:3000'],
+    ['a LAN address', 'http://192.168.1.20:3000/', 'http://192.168.1.20:3000'],
+    ['a .localhost name', 'http://tanks.localhost:3000/', 'http://tanks.localhost:3000'],
+    ['the live name on a local port', `http://${LIVE_HOST}:3000/`, `http://${LIVE_HOST}:3000`],
+    ['the live name over plain http', `http://${LIVE_HOST}/`, `http://${LIVE_HOST}`],
+    ['a look-alike host', `https://${LIVE_HOST}.evil.example/`, `https://${LIVE_HOST}.evil.example`],
+    ['a test page posing as the iOS shell', 'http://127.0.0.1:3950/', 'http://127.0.0.1:3950', 'ios'],
+    ['a test page posing as the Android shell', 'http://127.0.0.1:3950/', 'http://127.0.0.1:3950', 'android'],
+    ['a scratch iOS build aimed at a local server', 'capacitor://localhost/', 'capacitor://localhost', 'ios', scratch],
+    ['a scratch Android build aimed at a local server', 'https://localhost/', 'https://localhost', 'android', scratch],
+  ];
+  for (const [what, href, origin, platform] of LIVE) {
+    try {
+      const p = await page(href, origin, platform);
+      if (p.url !== LIVE_URL || p.key !== LIVE_KEY) bad.push(`${what} does not get the live project (CC_SUPABASE_URL ${p.url})`);
+      else if (!p.urls.length || !p.urls.every((x) => x.startsWith(LIVE_URL + '/'))) bad.push(`${what}: the recording did not see its calls reach the live project: ${p.urls.join(' ')}`);
+    } catch (e) { bad.push(`${what} threw: ${e.message}`); }
+  }
+  for (const [what, href, origin, platform, cfg] of ELSEWHERE) {
+    try {
+      const p = await page(href, origin, platform, cfg);
+      const leaks = p.urls.filter((x) => (API_HOST && x.includes(API_HOST)) || !x.startsWith(origin + '/'));
+      if (p.url === LIVE_URL || (API_HOST && String(p.url).includes(API_HOST))) bad.push(`${what} (${href}) gets the live project's address`);
+      else if (!p.enabled) bad.push(`${what} (${href}) switches the cloud off; it must stay on, leading to its own origin, so suites keep testing the paths a player takes`);
+      else if (leaks.length || p.urls.length < 3) bad.push(`${what} (${href}) sends a request or a sign-in link off its own origin: ${(leaks.length ? leaks : p.urls).join(' ')}`);
+    } catch (e) { bad.push(`${what} threw: ${e.message}`); }
+  }
+  // (c) Tracked files only: an untracked script is another session's work in
+  // progress, and this rule meets it the day it is committed.
+  let tracked = [];
+  try { tracked = execFileSync('git', ['ls-files', '-z', 'test', 'tools'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean); }
+  catch (e) { bad.push(`git ls-files failed, so no suite was checked: ${e.message}`); }
+  const LAUNCH = /--remote-debugging-port=/g;
+  const HERE_ONLY = /--host-resolver-rules=MAP \* ~NOTFOUND, EXCLUDE 127\.0\.0\.1(?:, EXCLUDE localhost)?['"`]/g;
+  let launchers = 0;
+  for (const rel of tracked) {
+    if (rel === 'test/house-rules.mjs' || !/\.(?:m?js|sh)$/.test(rel)) continue;
+    const src = read(rel);
+    if (API_HOST && src.includes(API_HOST)) bad.push(`${rel} names the live project's API host ${API_HOST}`);
+    const n = (src.match(LAUNCH) || []).length;
+    if (!n) continue;
+    launchers++;
+    const held = (src.match(HERE_ONLY) || []).length;
+    if (held < n) bad.push(`${rel} launches Chrome ${n} time(s) but tells it to resolve no host but this machine ${held} time(s): pass '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1' to every launch`);
+  }
+  if (!launchers) bad.push('found no Chrome launcher under test/ or tools/ at all; the search is broken');
+  if (bad.length) fail(`a suite or a local run could reach the live database:\n      ${bad.join('\n      ')}`);
+  else ok(`only the live game gets the live database: ${LIVE.length} live pages reach it, ${ELSEWHERE.length} others keep every call on their own origin, and all ${launchers} Chrome launchers under test/ and tools/ resolve no host but this machine`);
 }
 
 console.log(out.errors.length ? `\n${out.errors.length} FAILED` : '\nALL GOOD');

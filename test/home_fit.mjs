@@ -90,7 +90,7 @@ if (!up) { console.error('FAIL  server never came up'); process.exit(1); }
 const dbgPort = await freePort();
 profile = join(tmpdir(), `cc-homefit-${dbgPort}`);
 rmSync(profile, { recursive: true, force: true });
-chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${dbgPort}`, `--user-data-dir=${profile}`,
+chrome = spawn(CHROME, ['--headless=new', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--remote-debugging-port=${dbgPort}`, `--user-data-dir=${profile}`,
   '--no-first-run', '--no-default-browser-check', '--mute-audio', '--hide-scrollbars',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
   'about:blank'], { stdio: 'ignore' });
