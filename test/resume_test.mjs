@@ -13,8 +13,18 @@ function finish() {
 }
 setTimeout(() => { out.errors.push('timeout'); finish(); }, 25000);
 
-let code = null, tokenA = null, hpAfterShot = null, turnAfterShot = null;
+let code = null, tokenA = null, shotSeen = false, turnAfterShot = null;
 let bSawDrop = false, bSawBack = false;
+// THE HP B WAS LAST TOLD, not the hp on the shot frame. A shot is not the last
+// word on it: a tank left in gas or touching the lava floor burns for five
+// seconds after the shot ('dot' frames; the lava floor is 9 a second), and only
+// then does the turn pass. Comparing the restore with the shot frame failed
+// whenever the random ground left A at the lava's edge -- rarely, but it did
+// (2026-10-14: "restore hp mismatch 80,150 vs 125,150" was the lava floor's
+// 5 x 9) -- while the game had it right. B is connected
+// throughout and is told every change, so the restore must say what B was
+// showing at the moment A came back.
+let bHp = null, bHpAtBack = null;
 
 const b = new WebSocket(URL);
 const a1 = new WebSocket(URL);
@@ -31,8 +41,8 @@ a1.on('message', (raw) => {
     // whoever holds the turn fires one cannon shot
     if (m.turn === 0) a1.send(JSON.stringify({ type: 'fire', weapon: 'cannon', angle: 45, power: 70 }));
   }
-  if (m.type === 'shot') { hpAfterShot = m.hp; }
-  if (m.type === 'turn' && hpAfterShot) {
+  if (m.type === 'shot') shotSeen = true;
+  if (m.type === 'turn' && shotSeen) {
     turnAfterShot = m.turn;
     step('shot resolved, next turn=' + m.turn);
     // hard-kill A's connection (accidental disconnect)
@@ -47,9 +57,10 @@ b.on('open', () => {
 });
 b.on('message', (raw) => {
   const m = JSON.parse(raw);
+  if (Array.isArray(m.hp)) bHp = m.hp;
   if (m.type === 'start' && m.turn === 1) b.send(JSON.stringify({ type: 'fire', weapon: 'cannon', angle: 45, power: 70 }));
   if (m.type === 'oppConn' && m.connected === false) { bSawDrop = true; step('B saw opponent drop'); }
-  if (m.type === 'oppConn' && m.connected === true) { bSawBack = true; step('B saw opponent return'); checkDone(); }
+  if (m.type === 'oppConn' && m.connected === true) { bSawBack = true; bHpAtBack = bHp; step('B saw opponent return, showing hp=' + JSON.stringify(bHp)); checkDone(); }
 });
 
 let restored = null;
@@ -62,7 +73,6 @@ function resumeA() {
       restored = m;
       step('A restored: turn=' + m.turn + ' hp=' + JSON.stringify(m.hp));
       if (m.you !== 0) out.errors.push('restore wrong seat');
-      if (JSON.stringify(m.hp) !== JSON.stringify(hpAfterShot)) out.errors.push(`restore hp mismatch ${m.hp} vs ${hpAfterShot}`);
       if (m.turn !== turnAfterShot) out.errors.push('restore wrong turn');
       if (!Array.isArray(m.terrain) || m.terrain.length !== m.world.w + 1) out.errors.push('restore terrain bad');
       if (!m.trees || !m.weapons || !m.ammo) out.errors.push('restore missing fields');
@@ -79,6 +89,8 @@ function checkDone() {
   // one), the seat is handed straight back and the opponent is never told anything
   // went wrong. That is the desired outcome, not a missed event.
   if (restored && bSawBack) {
+    if (!bHpAtBack) out.errors.push('B was never told any hp');
+    else if (JSON.stringify(restored.hp) !== JSON.stringify(bHpAtBack)) out.errors.push(`restore hp ${restored.hp} is not what B was showing, ${bHpAtBack}`);
     step(bSawDrop
       ? 'B saw the full drop → return cycle'
       : 'A was back before the server noticed the drop — B never saw an interruption');
