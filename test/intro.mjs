@@ -244,7 +244,7 @@ const INSTR = `(() => {
   // beacon's centre (beacon) and along one row of device pixels through the
   // studio mark's letters (mark, the channels summed).
   S.quick = [];
-  S.qa = { n: 0, shut: 0, notOpaque: 0, toast: 0, mg: 0, conn: 0, scans: 0, over: [], labelFirst: null, litFirst: null, early: 0, full: 0, fullUnlit: 0, spinN: 0, spinMoved: 0, ring: '' };
+  S.qa = { n: 0, shut: 0, notOpaque: 0, toast: 0, mg: 0, conn: 0, scans: 0, over: [], labelFirst: null, litFirst: null, early: 0, full: 0, fullUnlit: 0, spinN: 0, spinMoved: 0, spinFirst: null, shutLast: null, ring: '' };
   function px(cv, x, y) { const q = cv.getContext('2d'); return q.getImageData(Math.max(0, Math.min(cv.width - 1, Math.round(x))), Math.max(0, Math.min(cv.height - 1, Math.round(y))), 1, 1).data; }
   // How many device pixels are lit on one row through the middle of where
   // intro.js sets its words (status.labelGeo), 90 stage units either side of
@@ -306,9 +306,10 @@ const INSTR = `(() => {
       Q.shut++;
       if (row.mid !== 255 || row.left !== 255 || row.right !== 255) Q.notOpaque++;
       // past 3.2 s, where the intro's own beacons have spun down to a stop:
-      // how many shut frames, and on how many the beacon looks different
-      if (I.t >= 3200) { Q.spinN++; if (row.ring !== Q.ring) Q.spinMoved++; }
-      Q.ring = row.ring;
+      // how many shut frames, and on how many the beacon looks different; and
+      // from when, and until when, the shut doors were watched (spinOk)
+      if (I.t >= 3200) { Q.spinN++; if (row.ring !== Q.ring) Q.spinMoved++; if (Q.spinFirst === null) Q.spinFirst = I.t; }
+      Q.ring = row.ring; Q.shutLast = I.t;
       if (litBoth && Q.litFirst === null) Q.litFirst = I.t;
       if (row.label >= .999) { if (litBoth) Q.full++; else Q.fullUnlit++; }
     }
@@ -663,10 +664,24 @@ function overOk(label, R) {
 // STILL TURNING (round 3): doors that hold past 3.2 s, where the intro's own
 // beacons have spun down to a stop, are still not a frozen frame: the beacons
 // look different on most of those frames, every one of which is counted.
-function spinOk(label, R, min) {
-  const qa = R.T && R.T.qa;
-  check(`[${label}] past 3.2 s the shut doors are still alive: the beacons look different on ${qa && qa.spinMoved} of ${qa && qa.spinN} frames`,
-    !!qa && qa.spinN >= min && qa.spinMoved >= qa.spinN * .5, JSON.stringify(qa && { spinN: qa.spinN, spinMoved: qa.spinMoved }));
+//
+// WATCHED THE WHOLE TIME, AT ANY FRAME RATE (2026-10-14). The floor here was a
+// frame count set at 60 fps (400 frames for a 15 s hold), and it failed on a
+// Mac at 9% battery, where Chrome's Energy Saver caps every page at 30 fps:
+// the very same doors, every frame of them right. (Lifting the cap with
+// --disable-frame-rate-limit was tried, and it broke the pixel-for-pixel frame
+// 0 check at 1.5x, 4 runs in 5.) What the count stood for is that the whole
+// hold was watched, so
+// that is what is asked now: shut frames from the first moment past 3.2 s to
+// the last before the doors open, and at least 20 of them a second.
+const WATCH_FPS = 20, WATCH_EDGE_MS = 250;
+function spinOk(label, R) {
+  const qa = R.T && R.T.qa, openAt = R.st ? R.st.openAt : 0, secs = (openAt - 3200) / 1000;
+  const rate = qa && secs > 0 ? Math.round(qa.spinN / secs) : 0;
+  check(`[${label}] past 3.2 s the shut doors are still alive: the beacons look different on ${qa && qa.spinMoved} of ${qa && qa.spinN} frames, watched from ${qa && Math.round(qa.spinFirst)} ms to ${qa && Math.round(qa.shutLast)} ms of a hold that opened at ${Math.round(openAt)} ms, ${rate} frames a second`,
+    !!qa && secs > 0 && qa.spinFirst !== null && qa.spinFirst <= 3200 + WATCH_EDGE_MS && qa.shutLast >= openAt - WATCH_EDGE_MS
+    && qa.spinN >= secs * WATCH_FPS && qa.spinMoved >= qa.spinN * .5,
+    JSON.stringify(qa && { spinN: qa.spinN, spinMoved: qa.spinMoved, spinFirst: qa.spinFirst, shutLast: qa.shutLast, openAt }));
 }
 // LIT WHILE THEY WAIT (owner, 2026-10-10: shut "studio mark and beacons
 // lit"; round 3 review: under reduced motion they were left dark, blank doors
@@ -1234,7 +1249,7 @@ await quickCase('V9 a reopen within ten minutes under reduced motion', { media: 
       check(`R3 those doors hold for the owner's safety limit of 15 s and no longer (opened at ${R.st && Math.round(R.st.openAt)} ms)`, !!R.st && R.st.openAt >= 15000 && R.st.openAt <= 15060, JSON.stringify(R.st));
       check(`V9 and while they hold they are not a frozen frame: the beacons turn (${new Set(hold.map((r) => r.ring)).size} different looks in ${hold.length} frames)`,
         hold.length >= 20 && new Set(hold.map((r) => r.ring)).size >= hold.length / 2, JSON.stringify(hold.slice(0, 2)));
-      spinOk('V9 a held seat with no server to answer', R, 400);
+      spinOk('V9 a held seat with no server to answer', R);
     } });
 }
 
@@ -1283,12 +1298,18 @@ const BACK = "({ playing: S.playing === true && document.getElementById('game').
   check(`${label}: the doors stayed shut until it was back, past the old 3 s limit (answered at ${Math.round(ans)} ms on the doors' clock, opened at ${R.st && Math.round(R.st.openAt)} ms), onto the very match that was held, in play, and nothing says it ended`,
     !!held && !!R.st && ans > 3100 && R.st.openAt >= ans && R.st.openAt <= ans + 100 && R.st.openAt < 15000 && R.st.dest === 'game' && back.playing && back.code === held.code
     && !!back.rec && back.rec.code === held.code && !R.T.mgFirst && !back.mg, JSON.stringify({ held, ans, st: R.st, back }));
-  const hold = R.T.quick.filter((r) => r.open === 0 && r.t >= 300);
-  check(`${label}: all through the wait the doors covered the screen and stayed alive, the beacons turning (${new Set(hold.map((r) => r.ring)).size} looks in ${hold.length} frames), over ${qa.shut} shut frames and ${qa.scans} looks at the page`,
-    qa.shut >= 200 && qa.scans >= 15 && hold.length >= 200 && new Set(hold.map((r) => r.ring)).size >= hold.length / 2, JSON.stringify({ shut: qa.shut, scans: qa.scans }));
+  const hold = R.T.quick.filter((r) => r.open === 0 && r.t >= 300), looks = new Set(hold.map((r) => r.ring)).size;
+  // In time, not frames (2026-10-14, see spinOk): 20 shut frames for every
+  // second of the wait, a look at the whole page for each second, and shut
+  // until the doors began to open. These were 200 frames and 15 looks, set at
+  // 60 fps.
+  const wait = R.st ? R.st.openAt / 1000 : 0;
+  check(`${label}: all through the wait the doors covered the screen and stayed alive, the beacons turning (${looks} looks in ${hold.length} frames), over ${qa.shut} shut frames in ${wait.toFixed(1)} s and ${qa.scans} looks at the page`,
+    wait > 0 && qa.shut >= wait * WATCH_FPS && qa.scans >= Math.floor(wait) && qa.shutLast >= R.st.openAt - WATCH_EDGE_MS
+    && hold.length >= (wait - .3) * WATCH_FPS && looks >= hold.length / 2, JSON.stringify({ shut: qa.shut, scans: qa.scans, shutLast: qa.shutLast, wait }));
   await sleep(100);
   const T = await b.ev('JSON.parse(JSON.stringify(window.__toasts))'), ask = T.asked.filter((x) => x.up).map((x) => x.text);
-  spinOk(label, R, 60);
+  spinOk(label, R);
   litOk(label, R, false);
   check(`${label}: "Reconnected — battle on!" waited for the doors and showed once they had gone`,
     ask.includes('Reconnected — battle on!') && T.shown.some((x) => x.text === 'Reconnected — battle on!') && T.shown.every((x) => !x.cv), JSON.stringify(T));
@@ -1306,7 +1327,7 @@ const BACK = "({ playing: S.playing === true && document.getElementById('game').
   await b.go();
   const R = await quickRun(b, 25000);
   doorsOk(label, R, { dest: 'home', prompt: false, held: true });
-  spinOk(label, R, 400);
+  spinOk(label, R);
   check(`${label}: at the safety limit the doors open onto what is there (at ${R.st && Math.round(R.st.openAt)} ms, onto ${R.st && R.st.dest}), with the seat still held`,
     !!R.st && R.st.openAt >= 15000 && R.st.openAt <= 15060 && R.st.dest === 'home' && !!R.T.quickOpen && R.T.quickOpen.resume === true, JSON.stringify({ st: R.st, at: R.T.quickOpen }));
   let back = null;
