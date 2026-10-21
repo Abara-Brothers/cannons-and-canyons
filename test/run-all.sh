@@ -275,6 +275,12 @@ run wb_fight node test/wb_fight.mjs
 # without a jump, the FIRE ring run to cdUntil, and the MM:SS and HH:MM:SS
 # formats. Headless: public/wb/wb-clock.js is pure.
 run wb_clock node test/wb_clock.mjs
+# The World Boss client's world (spec 5.7, 5.9, 6.7): a new world is the
+# arena's untouched ground, each impact's crater dug with the server's own
+# call down to the unbreakable floor, a snap's dug stretches rebuilding the
+# terrain, no surface inside a Skyline gap, and the spans the arena redraws,
+# merged. Headless: public/wb/wb-world.js is pure.
+run wb_world node test/wb_world.mjs
 run golf_hazards node test/golf_hazards.mjs
 
 if [ "$REMOTE" = "1" ]; then
