@@ -270,6 +270,11 @@ run wb_ground node test/wb_ground.mjs
 # So far the boss data held to spec 3.1-3.5, the starting tuning, the cadence
 # with the crowd and the seeded random streams.
 run wb_fight node test/wb_fight.mjs
+# The World Boss client's clock (spec 6.14): the server-time offset from the
+# lowest round trip of the last 8 pongs, the 10:00 clock held through the merge
+# without a jump, the FIRE ring run to cdUntil, and the MM:SS and HH:MM:SS
+# formats. Headless: public/wb/wb-clock.js is pure.
+run wb_clock node test/wb_clock.mjs
 run golf_hazards node test/golf_hazards.mjs
 
 if [ "$REMOTE" = "1" ]; then
