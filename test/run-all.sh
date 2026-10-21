@@ -254,6 +254,12 @@ run validate    bash tools/backup/test-validate.sh
 # repository whose suite is a stand-in.
 run freeze_check node test/freeze_check.mjs
 run hitbox node test/hitbox.mjs
+# game-core's World Boss options (spec 5.7): the arena's gravity, wells, the
+# world's bounds, the interceptor, air bursts, each projectile's end and the
+# exported crater function. Every one is off by default, and every weapon's
+# shots are held to hashes recorded before game-core.js changed, so no other
+# mode moves by a byte. Headless.
+run game_core_wb node test/game_core_wb.mjs
 run golf_hazards node test/golf_hazards.mjs
 
 if [ "$REMOTE" = "1" ]; then

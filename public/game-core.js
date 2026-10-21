@@ -930,7 +930,12 @@ export function teleportTank(state, by, landX) {
 //        guard  — per-column y caps digging may never pass (ruins concrete),
 //        wMul   — crater width multiplier (desert bowls, ice sheets),
 //        sheet  — flat-bottomed shear instead of a hemisphere (ice) }
-function deform(terrain, cx, cy, r, mode, wall, opt = {}) {
+// Exported for the World Boss (spec 5.7 item 7). There a shell's crater is not
+// dug when it is fired: the server and every client dig it, with this same
+// function, when the shell arrives, so a shell fired before an earlier one
+// lands flies over the ground as it was at its own fire time, everywhere
+// alike. Exporting it changes nothing about how it digs.
+export function deform(terrain, cx, cy, r, mode, wall, opt = {}) {
   const floor = opt.floor ?? TERRAIN_FLOOR;
   if (mode === 'wall' && wall) {
     const span = Math.ceil(wall.w * 3);
@@ -1096,6 +1101,71 @@ export function simulateShot(state, shot) {
     ...((BIOMES[state.biome] || BIOMES.alpine).crater),
   };
 
+  // ---- The World Boss options (spec 5.7) ----
+  // The World Boss fight flies its shells through this same function, so the
+  // server, every client and the tuning harness agree on every path. It needs
+  // four things no other mode does, and each is optional: absent, the value
+  // below is exactly what this function did before, so the duel, the
+  // free-for-all, Boss Fight, Aliens and Golf are unchanged to the byte.
+  // test/game_core_wb.mjs holds every weapon to hashes recorded before these
+  // lines were written.
+  //   gravityMul  the arena's own gravity (the Lunar Rim flies at 0.42). It
+  //               multiplies every projectile's, and a weapon's own
+  //               gravityMul (the Railgun's 0.35) still applies on top.
+  //               Default 1.
+  //   wells       [{x, y, g, r}]: the Black Sun pulls every shell in flight
+  //               toward (x, y) at g while the shell is within r. Default none.
+  //   bounds      {w, h}, the world's size, read where this function used to
+  //               read WORLD_W and WORLD_H: the bottom exit and the Air
+  //               Strike's bomber clamp. The World Boss world is 49,800 by
+  //               5,520; the left and right exits already use the terrain's
+  //               own length. Default {w: WORLD_W, h: WORLD_H}.
+  //   intercept   (x, y, i, p) => null | 'burst' | 'vanish', asked at every
+  //               sampled point of every projectile (see integrate). The fight
+  //               stops a shell on the boss or a minion ('burst', in the air)
+  //               or loses it down a roof gap ('vanish'). Default none.
+  const wbGrav = Number.isFinite(state.gravityMul) ? state.gravityMul : 1;
+  const wbWells = state.wells && state.wells.length ? state.wells : null;
+  const wbW = state.bounds && Number.isFinite(state.bounds.w) ? state.bounds.w : WORLD_W;
+  const wbH = state.bounds && Number.isFinite(state.bounds.h) ? state.bounds.h : WORLD_H;
+  const intercept = typeof state.intercept === 'function' ? state.intercept : null;
+  // What every integrate() call of this shot shares: the options above and,
+  // for the interceptor, where this projectile starts in the shot's playback
+  // (`offset`, its `delay`) and the index it will have in `projectiles` (`p`).
+  // Every branch below pushes a projectile straight after its own integrate()
+  // returns, so that index is projectiles.length at the call (the plan's R2).
+  // A gravity of x1 and the usual floor are what integrate() always used.
+  const flight = (opts, offset) => {
+    opts.gravMul = (opts.gravMul || 1) * wbGrav;
+    opts.worldH = wbH;
+    if (wbWells) opts.wells = wbWells;
+    if (intercept) { opts.intercept = intercept; opts.offset = offset; opts.p = projectiles.length; }
+    return opts;
+  };
+  // With an interceptor, and only then, each projectile records how its flight
+  // ended, the number of its last point in its own path, and the blast it
+  // made (the plan's R1: no other mode's JSON grows a key). The World Boss
+  // server settles each projectile when it arrives, long after this function
+  // has returned (spec 5.7, "At arrival"), and needs all three to do it.
+  //   end    'ground'  it hit the ground, or something standing on it
+  //          'burst'   it burst in the air: on the interceptor's word, or a
+  //                    splitting shell opening at its apex
+  //          'vanish'  the interceptor lost it down a roof gap
+  //          'exit'    it left the world, or was still in the air when the
+  //                    flight cap ran out
+  //   blast  {dmg, r, dig}: the damage and the damage radius its detonation
+  //          used, and the extra depth a Bunker Buster digs below the point.
+  //          All zero for a projectile that made no blast.
+  const ended = (proj, fp, blast) => {
+    if (!intercept) return proj;
+    proj.end = fp.burst || fp.apex ? 'burst' : fp.vanish ? 'vanish' : (fp.hit || fp.rest) ? 'ground' : 'exit';
+    proj.endIndex = proj.path.length - 1;
+    proj.blast = blast || { dmg: 0, r: 0, dig: 0 };
+    return proj;
+  };
+  // The same depth boom() adds for `dig` below, so blast.dig is the crater it dug.
+  const blastOf = (rDmg, dmg, dig) => ({ dmg, r: rDmg, dig: dig ? rDmg * CRATER_MUL * dig : 0 });
+
   // NOTHING on the field is immortal. Concrete slabs guard against digging only
   // while they stand: enough battering (170 health) crumbles one — its guard
   // columns clear and the deck collapses into a crater.
@@ -1147,14 +1217,19 @@ export function simulateShot(state, shot) {
 
   // rDmg = damage radius. Craters + blast visuals use rDmg * CRATER_MUL.
   const boom = (x, y, rDmg, kind, dmg, opts = {}) => {
-    if (kind === 'wall') deform(state.terrain, x, surfaceAt(state.terrain, x), 0, 'wall', opts.wall, fx);
-    else if (kind === 'scorch') {
+    // noCrater: an air burst (the World Boss interceptor's 'burst', spec 5.7
+    // item 5) deals its splash, but it never reached the ground, so it raises
+    // no rampart, digs no crater and leaves no scorch. Every other blast does
+    // to the ground exactly what its kind says.
+    const ground = opts.noCrater ? 'none' : kind;
+    if (ground === 'wall') deform(state.terrain, x, surfaceAt(state.terrain, x), 0, 'wall', opts.wall, fx);
+    else if (ground === 'scorch') {
       // Fire BURNS the ground — it never moves it. Record a surface scorch range;
       // the terrain heightmap is left completely untouched.
       const sr = Math.max(60, rDmg * SCORCH_MUL);
       newScorches.push({ a: round1(x - sr), b: round1(x + sr) });
     }
-    else if (kind !== 'none') {
+    else if (ground !== 'none') {
       const cy = y + (opts.dig ? rDmg * CRATER_MUL * opts.dig : 0);   // bunker buster digs deep
       deform(state.terrain, x, cy, rDmg * CRATER_MUL, kind, null, fx);
     }
@@ -1181,6 +1256,14 @@ export function simulateShot(state, shot) {
     r: (kind === 'none' || kind === 'wall') ? Math.max(20, rDmg) : Math.round(rDmg * CRATER_MUL),
     kind, color: w.color, hz: hazardType || null,
   });
+  // The detonation where projectile fp ended. An air burst keeps its weapon's
+  // blast and is marked noCrater, so whatever draws it knows the ground below
+  // was not touched; nothing but the World Boss interceptor ever bursts one.
+  const detAt = (fp, rDmg, kind, hazardType) => {
+    const d = det(fp.x, fp.y, rDmg, kind, hazardType);
+    if (fp.burst) d.noCrater = true;
+    return d;
+  };
 
   let golfOut;
   const nSub = w.shots;
@@ -1197,63 +1280,74 @@ export function simulateShot(state, shot) {
     const ox = tank.x + dir * BARREL_PIVOT_X * sc + Math.cos(rad) * dir * BARREL_LEN * sc;
     const oy = (tank.y - TANK_CY * sc) - Math.sin(rad) * BARREL_LEN * sc;
 
+    // A shell the World Boss interceptor lost down a roof gap ('vanish') ends
+    // with a 'none' record where it went, and no blast. Only the interceptor
+    // makes one, so no other mode ever sees it.
     if (w.split) {
-      const fp = integrate(state.terrain, state.tanks, ox, oy, vx, vy, { stopAtApex: true, by });
+      const fp = integrate(state.terrain, state.tanks, ox, oy, vx, vy, flight({ stopAtApex: true, by }, 0));
       if (fp.apex) {
-        projectiles.push({ path: fp.path, det: det(fp.x, fp.y, 20, 'none'), delay: 0 }); // burst puff
+        projectiles.push(ended({ path: fp.path, det: det(fp.x, fp.y, 20, 'none'), delay: 0 }, fp)); // burst puff
         const parentLen = fp.path.length;
         const s = w.split;
         for (let k = 0; k < s.count; k++) {
           const frac = s.count === 1 ? 0.5 : k / (s.count - 1);
           const cvx = fp.vx * 0.45 + (frac * 2 - 1) * s.spreadSpeed;
-          const cf = integrate(state.terrain, state.tanks, fp.x, fp.y, cvx, -40, {});
+          const cf = integrate(state.terrain, state.tanks, fp.x, fp.y, cvx, -40, flight({}, parentLen));
           let cdet = null;
           if (cf.hit) {
-            cdet = det(cf.x, cf.y, s.radius, s.terrain, s.hazard ? s.hazard.type : null);
-            boom(cf.x, cf.y, s.radius, s.terrain, s.damage, { hazard: s.hazard });
-          }
-          projectiles.push({ path: cf.path, det: cdet, delay: parentLen });
+            cdet = detAt(cf, s.radius, s.terrain, s.hazard ? s.hazard.type : null);
+            boom(cf.x, cf.y, s.radius, s.terrain, s.damage, { hazard: s.hazard, noCrater: cf.burst });
+          } else if (cf.vanish) cdet = det(cf.x, cf.y, 0, 'none');
+          projectiles.push(ended({ path: cf.path, det: cdet, delay: parentLen }, cf, cf.hit && blastOf(s.radius, s.damage)));
         }
       } else {
         // Burst on contact too — a flat/downhill shot that never reaches apex used
         // to pay out a single bomblet's damage instead of the whole payload.
-        projectiles.push({ path: fp.path, det: det(fp.x, fp.y, 20, 'none'), delay: 0 });
+        // A shell the World Boss interceptor bursts on the boss is a contact
+        // too, so its bomblets open there; one that vanished has none.
+        projectiles.push(ended({ path: fp.path, det: det(fp.x, fp.y, 20, 'none'), delay: 0 }, fp));
         if (fp.hit) {
           const parentLen = fp.path.length, s = w.split;
           for (let k = 0; k < s.count; k++) {
             const frac = s.count === 1 ? 0.5 : k / (s.count - 1);
             const cvx = fp.vx * 0.25 + (frac * 2 - 1) * s.spreadSpeed;
-            const cf = integrate(state.terrain, state.tanks, fp.x, fp.y - 30, cvx, -260, {});
+            const cf = integrate(state.terrain, state.tanks, fp.x, fp.y - 30, cvx, -260, flight({}, parentLen));
             let cdet = null;
             if (cf.hit) {
-              cdet = det(cf.x, cf.y, s.radius, s.terrain, s.hazard ? s.hazard.type : null);
-              boom(cf.x, cf.y, s.radius, s.terrain, s.damage, { hazard: s.hazard });
-            }
-            projectiles.push({ path: cf.path, det: cdet, delay: parentLen });
+              cdet = detAt(cf, s.radius, s.terrain, s.hazard ? s.hazard.type : null);
+              boom(cf.x, cf.y, s.radius, s.terrain, s.damage, { hazard: s.hazard, noCrater: cf.burst });
+            } else if (cf.vanish) cdet = det(cf.x, cf.y, 0, 'none');
+            projectiles.push(ended({ path: cf.path, det: cdet, delay: parentLen }, cf, cf.hit && blastOf(s.radius, s.damage)));
           }
         }
       }
     } else if (w.airstrike) {
       // The shell is a target beacon. Where it lands, a stick of bombs sweeps in.
-      const fp = integrate(state.terrain, state.tanks, ox, oy, vx, vy, { by });
-      const beaconDet = fp.hit ? det(fp.x, fp.y, 24, 'none') : null;
-      projectiles.push({ path: fp.path, det: beaconDet, delay: 0, beacon: true });
+      const fp = integrate(state.terrain, state.tanks, ox, oy, vx, vy, flight({ by }, 0));
+      const beaconDet = fp.hit ? det(fp.x, fp.y, 24, 'none') : fp.vanish ? det(fp.x, fp.y, 0, 'none') : null;
+      projectiles.push(ended({ path: fp.path, det: beaconDet, delay: 0, beacon: true }, fp));
       if (fp.hit) {
         const a = w.airstrike;
         const parentLen = fp.path.length;
         for (let k = 0; k < a.bombs; k++) {
           const bx = fp.x + (k - (a.bombs - 1) / 2) * a.spacing;
           let sx = bx - dir * 2400;
-          sx = Math.max(50, Math.min(WORLD_W - 50, sx));
-          const bf = integrate(state.terrain, state.tanks, sx, -400, dir * 650, 120, {});
-          let bdet = null;
-          if (bf.hit) { bdet = det(bf.x, bf.y, a.radius, 'crater'); boom(bf.x, bf.y, a.radius, 'crater', a.damage); }
+          // Inside the world this shot is flying in: WORLD_W in every mode,
+          // the World Boss world's own width there (bounds.w).
+          sx = Math.max(50, Math.min(wbW - 50, sx));
           // Delays are PRESENTATION ONLY (no physics rides on them). The lead-in
           // gives the client's delivery aircraft a run-in before the first bomb
           // leaves the bay; the spacing sets the drop rhythm — and, because the
           // client derives the plane's ground speed from (spacing / delay spacing),
           // it also sets how fast the plane crosses. See armAirstrike() in app.js.
-          projectiles.push({ path: bf.path, det: bdet, delay: parentLen + 72 + k * 12 });
+          // The World Boss interceptor reads them for the same reason: they
+          // say on which frame every client draws each bomb's points.
+          const delay = parentLen + 72 + k * 12;
+          const bf = integrate(state.terrain, state.tanks, sx, -400, dir * 650, 120, flight({}, delay));
+          let bdet = null;
+          if (bf.hit) { bdet = detAt(bf, a.radius, 'crater'); boom(bf.x, bf.y, a.radius, 'crater', a.damage, { noCrater: bf.burst }); }
+          else if (bf.vanish) bdet = det(bf.x, bf.y, 0, 'none');
+          projectiles.push(ended({ path: bf.path, det: bdet, delay }, bf, bf.hit && blastOf(a.radius, a.damage)));
         }
       }
     } else {
@@ -1269,11 +1363,12 @@ export function simulateShot(state, shot) {
         ioy = surfaceAt(state.terrain, iox) - 4;
         ivx = speed * pdir; ivy = 0;
       }
-      const fp = integrate(state.terrain, state.tanks, iox, ioy, ivx, ivy,
+      const delay = w.burst ? i * 6 : 0;
+      const fp = integrate(state.terrain, state.tanks, iox, ioy, ivx, ivy, flight(
         w.pierce ? { pierce: true, pierceBy: by, proximity: w.proximity || 0, gravMul, by }
         : w.bounce ? { bounce: w.bounce, gravMul, by, maxT: 100, ground: !!w.ground, cup: state.cup,
                        hazards: state.golfHazards || null }
-        : { gravMul, by });
+        : { gravMul, by }, delay));
       let d = null;
       if (w.bounce) {
         // Golf: no detonation — the ball either comes to rest (a soft dust puff)
@@ -1282,13 +1377,13 @@ export function simulateShot(state, shot) {
                     water: fp.water || null };            // splash ruling: drop-x for the server
         if (fp.rest) d = det(fp.rest.x, fp.rest.y, 22, 'none');
       } else if (fp.hit) {
-        d = det(fp.x, fp.y, w.wall ? 0 : w.radius, w.terrain, w.hazard ? w.hazard.type : null);
-        boom(fp.x, fp.y, w.radius, w.terrain, w.damage, { hazard: w.hazard, dig: w.dig, wall: w.wall });
+        d = detAt(fp, w.wall ? 0 : w.radius, w.terrain, w.hazard ? w.hazard.type : null);
+        boom(fp.x, fp.y, w.radius, w.terrain, w.damage, { hazard: w.hazard, dig: w.dig, wall: w.wall, noCrater: fp.burst });
         // Teleport rides the detonation record so the client can trigger the warp
         // at the exact frame of impact. Must run AFTER boom() (so the tank settles
         // onto any ground this shot reshaped) and BEFORE settle() below.
         if (w.teleport) d.tp = teleportTank(state, by, fp.x);
-      }
+      } else if (fp.vanish) d = det(fp.x, fp.y, 0, 'none');
       // DRILL (NPC lances): the beam does not slip cleanly through the world —
       // it scours a channel through any rock it crosses and grazes every tank
       // along the flight line. Tanks the terminal blast already covers are
@@ -1310,7 +1405,7 @@ export function simulateShot(state, shot) {
           }
         }
       }
-      projectiles.push({ path: fp.path, det: d, delay: w.burst ? i * 6 : 0 });
+      projectiles.push(ended({ path: fp.path, det: d, delay }, fp, fp.hit && blastOf(w.radius, w.damage, w.dig)));
     }
   }
 
@@ -1352,7 +1447,11 @@ export function simulateShot(state, shot) {
 // so it's cheap enough to run inline on a turn) and returns { weapon, angle,
 // power }. `difficulty` scales the random aim error added to the best solution:
 // easy = wild, medium = loose, hard = crisp.
-export function aiShot(terrain, tanks, by, difficulty, facing, weaponId = 'cannon') {
+// `bounds` is the world the shell flies in, for the off-map test below:
+// WORLD_W wide in every mode; a caller in the World Boss world (49,800 wide,
+// spec 5.7 item 3) passes its own.
+export function aiShot(terrain, tanks, by, difficulty, facing, weaponId = 'cannon', bounds = { w: WORLD_W, h: WORLD_H }) {
+  const offMapX = bounds && Number.isFinite(bounds.w) ? bounds.w : WORLD_W;
   const me = tanks[by];
   // Nearest LIVING opponent. (Duel: identical to the old tanks[1 - by].)
   let enemy = null, bestD = Infinity;
@@ -1381,7 +1480,7 @@ export function aiShot(terrain, tanks, by, difficulty, facing, weaponId = 'canno
     let leftOwn = !pointHitsTank(ox, oy, me);
     while (t < MAX_T) {
       vy += aiGrav * DT; x += vx * DT; y += vy * DT; t += DT;
-      if (x < 0 || x > WORLD_W) return Math.abs(x - enemy.x) + 1e5;          // flew off the map
+      if (x < 0 || x > offMapX) return Math.abs(x - enemy.x) + 1e5;          // flew off the map
       const armed = Math.hypot(x - ox, y - oy) > ARM_DIST;
       // Direct hit — but one that THREADED A NEEDLE over a peak still pays the
       // clearance penalty, or the search always picks arcs that jitter cannot
@@ -1480,6 +1579,31 @@ function integrate(terrain, tanks, ox, oy, vx, vy, opts) {
     return { path, hit: false, water: { x: round1(dropX) }, x, y: wz.y, vx: 0, vy: 0 };
   };
   const maxT = opts.maxT || MAX_T;
+  // The World Boss options simulateShot passes down (spec 5.7): the world's
+  // height, below which a shell has left it; gravity wells; and the
+  // interceptor, with this projectile's playback offset and its index in the
+  // result. Absent, each is what this loop always did.
+  const worldH = opts.worldH ?? WORLD_H;
+  const wells = opts.wells || null;
+  const intercept = opts.intercept || null;
+  const offset = opts.offset || 0;
+  // Record a sampled point and, in a World Boss fight, ask the interceptor
+  // about it. It is told the point exactly as recorded, so a later re-test of
+  // the stored path asks the same question with the same numbers; i, the
+  // point's playback index (this projectile's start offset plus the point's
+  // number in its own path, the frame on which every client draws it); and
+  // p. 'burst' ends the flight on this point as a detonation in the air,
+  // 'vanish' ends it here with none. Returns the flight's end, or null to
+  // fly on.
+  const sample = () => {
+    path.push([round1(x), round1(y)]);
+    if (!intercept) return null;
+    const pt = path[path.length - 1];
+    const said = intercept(pt[0], pt[1], offset + path.length - 1, opts.p);
+    if (said === 'burst') return { path, hit: true, burst: true, x: pt[0], y: pt[1], vx, vy };
+    if (said === 'vanish') return { path, hit: false, vanish: true, x: pt[0], y: pt[1], vx, vy };
+    return null;
+  };
   // The muzzle now sits INSIDE the firer's own (much larger) hitbox, so the shell
   // must be allowed to leave its own tank before it can collide with it.
   let leftOwn = (opts.by == null) || !pointHitsTank(ox, oy, tanks[opts.by]);
@@ -1521,10 +1645,16 @@ function integrate(terrain, tanks, ox, oy, vx, vy, opts) {
         path.push([round1(x), round1(y)]);
         return { path, hit: false, rest: { x: round1(x), y: round1(y) }, x, y, vx: 0, vy: 0 };
       }
-      if (++step % SAMPLE_EVERY === 0) path.push([round1(x), round1(y)]);
+      if (++step % SAMPLE_EVERY === 0) { const end = sample(); if (end) return end; }
       continue;
     }
     vy += grav * DT;
+    // The Black Sun (spec 5.7 item 2): each well pulls the shell toward its
+    // centre at g while the shell is within r of it.
+    if (wells) for (const wl of wells) {
+      const dx = wl.x - x, dy = wl.y - y, d = Math.hypot(dx, dy);
+      if (d > 0 && d <= wl.r) { vx += (wl.g * dx / d) * DT; vy += (wl.g * dy / d) * DT; }
+    }
     x += vx * DT;
     y += vy * DT;
     t += DT;
@@ -1535,7 +1665,7 @@ function integrate(terrain, tanks, ox, oy, vx, vy, opts) {
     }
     prevVy = vy;
 
-    if (x < 0 || x > terrain.length - 1 || y > WORLD_H) { path.push([round1(x), round1(y)]); return { path, hit: false, x, y, vx, vy }; }
+    if (x < 0 || x > terrain.length - 1 || y > worldH) { path.push([round1(x), round1(y)]); return { path, hit: false, x, y, vx, vy }; }
     const armed = Math.hypot(x - ox, y - oy) > ARM_DIST;
     if (opts.pierce) {
       // Railgun: ignore terrain and the firer entirely — punch straight through
@@ -1630,7 +1760,7 @@ function integrate(terrain, tanks, ox, oy, vx, vy, opts) {
       // on the box boundary the shell is in the act of leaving.
       if (!leftOwn && !pointHitsTank(x, y, tanks[opts.by])) leftOwn = true;
     }
-    if (++step % SAMPLE_EVERY === 0) path.push([round1(x), round1(y)]);
+    if (++step % SAMPLE_EVERY === 0) { const end = sample(); if (end) return end; }
   }
   path.push([round1(x), round1(y)]);
   return { path, hit: false, x, y, vx, vy };
