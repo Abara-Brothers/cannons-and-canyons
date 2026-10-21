@@ -29,7 +29,9 @@
 > **When it runs (changed 2026-10-21).** A launchd job checks **every hour**
 > (`backup-auto.sh --if-due`) and backs up only when the newest complete backup
 > is at least **7 days** old (or there is none) **and the Mac is in use** — a
-> keyboard or mouse touched within the last 15 minutes. Otherwise the check
+> keyboard or mouse touched within the last 15 minutes, and macOS itself
+> reporting somebody at the Mac (`pmset -g useractivity`), which a dark wake
+> does not. Otherwise the check
 > exits without a word: nothing is logged and no alarm is raised. The dump runs
 > under `caffeinate -i`, so the Mac cannot idle-sleep part way through it, and
 > a backup run by hand (`bash tools/backup/backup-auto.sh`, no argument) is
@@ -90,9 +92,10 @@ Three things changed, and only the third is something you will ever see:
 
    That file is the alarm, and it is the part that matters. While it exists,
    **every** run raises the alarm again — including a run that *succeeds*,
-   which tells you how long the gap was before clearing it. A failed backup
-   leaves one still due, so an alert you missed comes back at the next hourly
-   check while the Mac is in use, and every hour after that.
+   which tells you how long the gap was before clearing it. An alert you
+   missed comes back at the next hourly check once a backup is due and the Mac
+   is in use, and every hour after that. Only a complete backup restarts the 7
+   days, so after a failed weekly backup that is the very next such check.
 
    **It clears only when a complete backup succeeds.** Deleting it by hand
    removes the warning, not the problem.

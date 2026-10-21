@@ -25,9 +25,11 @@
 #   3. A STICKY MARKER FILE, which is the layer that actually matters. Both of
 #      the above can be missed exactly once and then be gone forever. The marker
 #      cannot: while it exists, EVERY later run alerts again — including a run
-#      that SUCCEEDS, which reports how long the gap was before clearing it. A
-#      Sunday alert nobody saw is therefore re-raised the next Sunday, and the
-#      one after that, until a genuinely complete backup lands.
+#      that SUCCEEDS, which reports how long the gap was before clearing it. An
+#      alert nobody saw is therefore raised again by the next run, and every
+#      one after that, until a genuinely complete backup lands. The hourly
+#      check (backup-auto.sh --if-due) starts a run once a backup is due and
+#      the Mac is in use, and only a complete backup restarts the 7 days.
 #
 # Only a complete backup clears the marker. Nothing else does, and nothing in
 # here ever deletes it on a guess.

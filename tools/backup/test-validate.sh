@@ -240,29 +240,88 @@ hasnt "never names one that does not"          "$(counts_sql match_results)" "wo
 has  "the probe asks after all ten, in order"  "$(counts_probe_sql 2>/dev/null)" \
      "array['friendships','friend_requests','blocks','name_reports','match_results','error_reports','name_reservations','world_boss_events','world_boss_results','world_boss_records']"
 
+# WHY THESE EXIST: the idle clock above may stand still while the Mac sleeps, so
+# a dark wake soon after the Mac went to sleep can read a small idle time and
+# start a backup the Mac is about to sleep through. The gate also asks macOS
+# directly, with `pmset -g useractivity`, whether anybody is at the Mac.
+echo "== the full-wake signal (pmset -g useractivity) =="
+# THE REAL TEXT: what this Mac printed on 2026-10-21 at 23:50 local, while it
+# reported its user idle. Two lines say "Level"; only the quoted one is the
+# reading. (Eleven minutes later it printed the same shape with 0x01 and
+# 'PresentActive', which is what pm_level below builds.)
+pm_nobody="$(printf '%s\n' \
+  "2026-10-21 23:50:09 +1000 [KernelDisplayEvent] User is idle on the system" \
+  "2026-10-21 23:50:09 +1000 UserActivity Level=0x00" \
+  "  Level = 'Inactive'" \
+  "  MostSignificant = 'Inactive'")"
+# The same shape, for any other level.
+pm_level(){ printf '%s\n' "2026-10-21 10:00:00 +1000 UserActivity Level=0x01" \
+  "  Level = '$1'" "  MostSignificant = '${1%% *}'"; }
+yes_ "PresentActive is a full wake"                    full_wake_from_pmset "$(pm_level PresentActive)"
+yes_ "and so is PresentActive beside another level"    full_wake_from_pmset "$(pm_level 'PresentActive NotificationActive')"
+yes_ "PresentPassive: present, display not said off"   full_wake_from_pmset "$(pm_level PresentPassive)"
+yes_ "PresentPassiveWithDisplay: the display is on"    full_wake_from_pmset "$(pm_level PresentPassiveWithDisplay)"
+yes_ "AbsentWithDisplay: the display is on"            full_wake_from_pmset "$(pm_level AbsentWithDisplay)"
+no_  "Inactive, as this Mac printed it, is not"        full_wake_from_pmset "$pm_nobody"
+no_  "Absent is not"                                   full_wake_from_pmset "$(pm_level Absent)"
+no_  "PresentPassiveWithoutDisplay: the display is off" full_wake_from_pmset "$(pm_level PresentPassiveWithoutDisplay)"
+yes_ "no Level line is unknown, and backs up"          full_wake_from_pmset "usage: pmset <options>"
+yes_ "an empty reading is unknown, and backs up"       full_wake_from_pmset ""
+yes_ "the Level=0x line alone is not a reading"        full_wake_from_pmset "2026-10-21 23:50:09 +1000 UserActivity Level=0x00"
+yes_ "a level this file does not know backs up"        full_wake_from_pmset "$(pm_level SomeLaterLevel)"
+
 echo "== --if-due =="
 # A complete backup as newest_complete() judges one: four non-empty files.
 mk_complete(){ mkdir -p "$1"
   for f in roles.sql auth.sql public.sql MANIFEST.txt; do printf 'x\n' >"$1/$f"; done; }
 A="$(mktemp -d)"; B="$(mktemp -d)"; C="$(mktemp -d)"; D="$(mktemp -d)"; E="$(mktemp -d)"
+F="$(mktemp -d)"; G="$(mktemp -d)"; H="$(mktemp -d)"
 # Every run below is pointed at a conf that does not exist (or names a host that
 # cannot resolve), so a gate that wrongly lets a run through fails here, at once,
 # instead of dumping the live database from inside the suite.
+# Every gated run also says what macOS reports (CC_PMSET_ACTIVITY), so the state
+# of the Mac running the suite never decides a case. a, b and c report a person
+# at it, so only the gate each case is about can be what stops the run.
+pm_on="$(pm_level PresentActive)"
 # a. a complete backup made today: not due, nothing logged
 mk_complete "$A/$(date -u +%Y%m%dT%H%M%SZ)"
-CC_BACKUP_DIR="$A" CC_ALERT_SINK="$A/alerts" CC_HID_IDLE_S=0 CC_BACKUP_CONF="$A/none.conf" \
+CC_BACKUP_DIR="$A" CC_ALERT_SINK="$A/alerts" CC_HID_IDLE_S=0 CC_PMSET_ACTIVITY="$pm_on" CC_BACKUP_CONF="$A/none.conf" \
   bash "$HERE/backup-auto.sh" --if-due >"$A/run.out" 2>&1; is "a: exit" "$?" "0"
 hasnt "a: no run started" "$(cat "$A/backup.log" 2>/dev/null)" "starting"
 # b. nothing complete, Mac asleep: skipped, no run, no alarm
-CC_BACKUP_DIR="$B" CC_ALERT_SINK="$B/alerts" CC_HID_IDLE_S=5000 CC_BACKUP_CONF="$B/none.conf" \
+CC_BACKUP_DIR="$B" CC_ALERT_SINK="$B/alerts" CC_HID_IDLE_S=5000 CC_PMSET_ACTIVITY="$pm_on" CC_BACKUP_CONF="$B/none.conf" \
   bash "$HERE/backup-auto.sh" --if-due >"$B/run.out" 2>&1; is "b: exit" "$?" "0"
 hasnt "b: no run started" "$(cat "$B/backup.log" 2>/dev/null)" "starting"
 is   "b: no alarm marker" "$([ -e "$B/BACKUP-IS-FAILING.txt" ] && echo yes || echo no)" "no"
-# c. nothing complete, Mac in use: the real run starts (and fails here on the missing conf, loudly)
-CC_BACKUP_DIR="$C" CC_ALERT_SINK="$C/alerts" CC_HID_IDLE_S=10 CC_BACKUP_CONF="$C/none.conf" \
+# c. nothing complete, Mac in use and macOS reporting PresentActive: the real run
+#    starts (and fails here on the missing conf, loudly)
+CC_BACKUP_DIR="$C" CC_ALERT_SINK="$C/alerts" CC_HID_IDLE_S=10 CC_PMSET_ACTIVITY="$pm_on" CC_BACKUP_CONF="$C/none.conf" \
   bash "$HERE/backup-auto.sh" --if-due >"$C/run.out" 2>&1; is "c: exit" "$?" "1"
 has  "c: the run started"   "$(cat "$C/backup.log" 2>/dev/null)" "starting"
 has  "c: and raised the alarm into the sink" "$(cat "$C/alerts" 2>/dev/null)" "backup FAILED"
+# f. nothing complete, a small idle time, but macOS reports nobody at the Mac
+#    (the real reading above): the dark wake this gate is for. Skipped, no run, no alarm
+CC_BACKUP_DIR="$F" CC_ALERT_SINK="$F/alerts" CC_HID_IDLE_S=10 CC_PMSET_ACTIVITY="$pm_nobody" CC_BACKUP_CONF="$F/none.conf" \
+  bash "$HERE/backup-auto.sh" --if-due >"$F/run.out" 2>&1; is "f: exit" "$?" "0"
+hasnt "f: no run started" "$(cat "$F/backup.log" 2>/dev/null)" "starting"
+is   "f: no alarm marker" "$([ -e "$F/BACKUP-IS-FAILING.txt" ] && echo yes || echo no)" "no"
+is   "f: nothing in the sink" "$(cat "$F/alerts" 2>/dev/null)" ""
+# g. nothing complete, CC_HID_IDLE_S unset and ioreg printing nothing: an unknown
+#    idle time backs up, end to end (a stand-in ioreg on PATH)
+mkdir -p "$G/bin"; printf '#!/bin/sh\nexit 0\n' >"$G/bin/ioreg"; chmod +x "$G/bin/ioreg"
+( unset CC_HID_IDLE_S
+  PATH="$G/bin:$PATH" CC_BACKUP_DIR="$G" CC_ALERT_SINK="$G/alerts" CC_PMSET_ACTIVITY="$pm_on" CC_BACKUP_CONF="$G/none.conf" \
+    bash "$HERE/backup-auto.sh" --if-due >"$G/run.out" 2>&1 ); is "g: exit" "$?" "1"
+has  "g: an unreadable idle time still starts the run" "$(cat "$G/backup.log" 2>/dev/null)" "starting"
+# h. CC_PMSET_ACTIVITY unset: the gate asks pmset itself. The stand-in answers
+#    only `pmset -g useractivity`, with the real "nobody here" text, so a run that
+#    starts means the gate asked the wrong question (or none) and backed up blind.
+mkdir -p "$H/bin"; printf '%s\n' "$pm_nobody" >"$H/pm.txt"
+printf '#!/bin/sh\n[ "$*" = "-g useractivity" ] && cat "%s/pm.txt"\nexit 0\n' "$H" >"$H/bin/pmset"; chmod +x "$H/bin/pmset"
+( unset CC_PMSET_ACTIVITY
+  PATH="$H/bin:$PATH" CC_BACKUP_DIR="$H" CC_ALERT_SINK="$H/alerts" CC_HID_IDLE_S=10 CC_BACKUP_CONF="$H/none.conf" \
+    bash "$HERE/backup-auto.sh" --if-due >"$H/run.out" 2>&1 ); is "h: exit" "$?" "0"
+hasnt "h: the gate asked pmset -g useractivity, and stopped" "$(cat "$H/backup.log" 2>/dev/null)" "starting"
 
 echo "== the dump holds the Mac awake =="
 # Stand-ins for `security` (a fake password, so the Keychain is never read) and
@@ -287,7 +346,7 @@ echo "== the schedule asks every hour, and only through the gate =="
 sched="$(cat "$HERE/install-schedule.sh")"
 has  "launchd checks every hour"   "$sched" "<key>StartInterval</key><integer>3600</integer>"
 has  "and passes --if-due"         "$sched" "<string>--if-due</string>"
-rm -rf "$A" "$B" "$C" "$D" "$E"
+rm -rf "$A" "$B" "$C" "$D" "$E" "$F" "$G" "$H"
 
 echo
 echo "$pass passed, $fail failed"

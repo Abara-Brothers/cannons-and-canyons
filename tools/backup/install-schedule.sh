@@ -7,8 +7,8 @@
 #
 # Every hour, launchd runs `backup-auto.sh --if-due`, which backs up only when
 # the newest complete backup is at least 7 days old (or there is none) AND the
-# Mac is in use (input within the last 15 minutes); otherwise it exits without
-# a word.
+# Mac is in use (input within the last 15 minutes, and macOS reporting somebody
+# at the Mac); otherwise it exits without a word.
 #
 # It used to be a fixed slot, Sundays 10:00. launchd runs a missed slot when the
 # Mac next wakes, and that is what broke it: on 2026-10-18 the next wake was a

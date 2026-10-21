@@ -114,6 +114,17 @@ if [ "${1:-}" = "--if-due" ]; then
   idle="${CC_HID_IDLE_S:-}"
   [ -n "$idle" ] || idle="$(idle_seconds_from_ioreg "$(ioreg -c IOHIDSystem -d 4 2>/dev/null)")"
   awake_for_backup "$idle" "$IDLE_LIMIT_S" || exit 0
+  # The idle clock may stand still while the Mac sleeps, so a dark wake soon
+  # after sleep can pass the check above. Ask macOS directly whether this is a
+  # full wake with somebody at the Mac. CC_PMSET_ACTIVITY stands in for pmset's
+  # text in the suite, whenever it is set (empty included). Never set it in
+  # normal use.
+  if [ -n "${CC_PMSET_ACTIVITY+set}" ]; then
+    activity="$CC_PMSET_ACTIVITY"
+  else
+    activity="$(pmset -g useractivity 2>/dev/null)"
+  fi
+  full_wake_from_pmset "$activity" || exit 0
 fi
 
 say "starting"
