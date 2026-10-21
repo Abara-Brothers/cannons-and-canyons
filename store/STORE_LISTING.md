@@ -69,7 +69,7 @@ visitor actually has. Everything in a blockquote below IS paste-ready copy.
 > Cannons & Canyons is a turn-based online artillery battle. Pull back like a slingshot to set your aim and power, then arc shells over towering peaks. Crack the landscape open with bunker busters, rain down air strikes, burn ridgelines with napalm, or wall yourself in with earthworks. Every crater changes the battlefield — and the last tank standing wins.
 >
 > ★ Real-time online play — share a 4-letter code, or take on the computer
-> ★ FIVE modes: duel, 4-player free-for-all, co-op boss fight, alien invasion, and nine holes of artillery golf
+> ★ FIVE modes: duel, 4-player free-for-all, co-op boss fight, alien invasion, and nine holes of artillery golf — plus a daily World Boss that everyone online fights together
 > ★ 13 military weapons — pick your five: mortars, railguns, cluster bombs, toxic gas, air strikes, tactical nukes
 > ★ Fully destructible terrain that crumbles and collapses
 > ★ Fire and poison that keep burning turn after turn

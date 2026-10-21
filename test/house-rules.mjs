@@ -2136,5 +2136,89 @@ for (const file of ['public/game-core.js', 'public/room-engine.js']) {
   else ok(`no account id outside the synthetic test shape in ${scanned} tracked files, and the developer ids come only from Render (WB_DEV_IDS, WB_REVIEW_IDS, sync: false)`);
 }
 
+// ---- 29. THE WORLD BOSS IS AN EVENT, NOT A SIXTH MODE (spec 9.5) ----
+// The World Boss is a daily event that everyone online fights together, not a
+// sixth mode. The game's five modes keep their five boards, their seat table
+// in the room engine, their five cards on home and the suites that walk every
+// mode once; a sixth entry in any of those lists would put the event among the
+// turn-based modes, with a board, seats and a card it does not have. So three
+// of the lists spec 9.5 keeps at five are read, and each, sorted, must be
+// exactly the five modes:
+//   - the keys of MODE_SEATS in public/room-engine.js (the block from
+//     `const MODE_SEATS = Object.freeze({` to its `});`), read at the top
+//     level only, so a row written over several lines is still one key;
+//   - the `{ id: '...'` of each card in bay.js's MODES;
+//   - test/home_fit.mjs's own MODES, which walks home once for each mode.
+// And every document that counts the modes still says five and names the World
+// Boss beside them (spec 9.10, 10.3): the store listing's feature line; the
+// feature-idea intake's mode list, its notifications line and its turn-timer
+// note, because the intake is the only thing the interviewing AI knows; and
+// the README's feature list. The Markdown is read flat, as rule 24 reads it, so
+// a line wrapped somewhere else still matches. The README's modes table is read
+// by its lines instead, because a table is lines: in GitHub's Markdown it runs
+// to the first blank line, so a line written straight under it is a sixth row
+// and is counted as one. The listing's star is written as an escape in the
+// pattern below, so this file holds no glyph.
+{
+  const FIVE = ['aliens', 'boss', 'duel', 'ffa', 'golf'];
+  const bad = [];
+  const noComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  // Everything inside brackets is dropped, innermost first, until only the
+  // object's own top level is left: each row's frozen settings go, its key stays.
+  const topLevel = (s) => { for (let prev = ''; prev !== s;) { prev = s; s = s.replace(/\([^()]*\)|\{[^{}]*\}|\[[^[\]]*\]/g, ''); } return s; };
+  const lists = [];
+  const eng = read('public/room-engine.js');
+  const seatsAt = eng.indexOf('const MODE_SEATS = Object.freeze({');
+  const seatsEnd = seatsAt < 0 ? -1 : eng.indexOf('\n});', seatsAt);
+  if (seatsEnd < 0) bad.push('public/room-engine.js has no MODE_SEATS block this rule can read');
+  else {
+    const body = noComments(eng.slice(seatsAt + 'const MODE_SEATS = Object.freeze({'.length, seatsEnd));
+    lists.push(['public/room-engine.js MODE_SEATS', [...topLevel(body).matchAll(/(?:^|[,\s])['"]?([A-Za-z_$][\w$]*)['"]?\s*:/g)].map((m) => m[1])]);
+  }
+  const bay = read('public/bay.js');
+  const modesAt = bay.indexOf('const MODES = [');
+  const modesEnd = modesAt < 0 ? -1 : bay.indexOf('\n];', modesAt);
+  if (modesEnd < 0) bad.push('public/bay.js has no MODES block this rule can read');
+  else lists.push(['public/bay.js MODES', [...noComments(bay.slice(modesAt, modesEnd)).matchAll(/\{\s*id:\s*'([^']*)'/g)].map((m) => m[1])]);
+  const fitLine = read('test/home_fit.mjs').match(/^const MODES = \[([^\]]*)\]/m);
+  if (!fitLine) bad.push('test/home_fit.mjs has no MODES line this rule can read');
+  else lists.push(['test/home_fit.mjs MODES', [...fitLine[1].matchAll(/'([^']*)'/g)].map((m) => m[1])]);
+  for (const [where, got] of lists) {
+    const sorted = [...got].sort();
+    if (sorted.length !== FIVE.length || sorted.some((m, i) => m !== FIVE[i])) bad.push(`${where} lists ${sorted.join(', ') || 'nothing'}; it must list the five modes (${FIVE.join(', ')}) and nothing else`);
+  }
+
+  const md = (rel) => read(rel).replace(/^[ \t]*>[ \t]?/gm, '').replace(/\s+/g, ' ');
+  const listing = md('store/STORE_LISTING.md'), intake = md('docs/FEATURE-IDEA-INTAKE.md'), readme = md('README.md');
+  const MUST = [
+    [listing, /\u2605 FIVE modes: duel, 4-player free-for-all, co-op boss fight, alien invasion, and nine holes of artillery golf — plus a daily World Boss that everyone online fights together/, 'store/STORE_LISTING.md: the feature line names the daily World Boss beside the five modes'],
+    [intake, /\*\*Five modes:\*\* Duel \(1v1\), Free-for-all \(up to 4\), Boss Fight \(co-op vs a mecha called WARLORD-7\), Artillery Golf \(9 holes\), Alien Invasion, plus a daily World Boss \(public, up to 50 per arena, 10-minute fight, 5-second reload\)\./, 'docs/FEATURE-IDEA-INTAKE.md: the five modes, plus the daily World Boss'],
+    [intake, /\*\*Notifications: turn nudges, squad invites, World Boss alerts\.\*\*/, 'docs/FEATURE-IDEA-INTAKE.md: the notifications line names turn nudges, squad invites and World Boss alerts'],
+    [intake, /The World Boss's 10-minute fight clock and 5-second reload are the owner's own design for that event and change nothing in the turn-based modes\./, 'docs/FEATURE-IDEA-INTAKE.md: the turn-timer note says the World Boss clock changes nothing in the turn-based modes'],
+    [readme, /\*\*No shot clock\*\* \(turn-based modes\)/, 'README.md: "No shot clock" is said of the turn-based modes'],
+    [readme, /\*\*A daily World Boss\*\*/, 'README.md: the feature list names the daily World Boss'],
+  ];
+  const STALE = [
+    [intake, /\*\*Turn notifications\*\*/, 'docs/FEATURE-IDEA-INTAKE.md: notifications for turns alone'],
+  ];
+  for (const [src, re, why] of MUST) if (!re.test(src)) bad.push(`missing — ${why}`);
+  for (const [src, re, why] of STALE) if (re.test(src)) bad.push(`stale — ${why}: "${(src.match(re) || [''])[0]}"`);
+
+  const rl = read('README.md').split('\n');
+  const head = rl.findIndex((l) => /^## The modes\s*$/.test(l));
+  let first = head + 1;
+  while (head >= 0 && first < rl.length && !rl[first].trim()) first++;
+  if (head < 0 || !/^\|/.test(rl[first] || '')) bad.push('README.md has no "## The modes" table this rule can read');
+  else {
+    let end = first;
+    while (end < rl.length && rl[end].trim()) end++;
+    const table = rl.slice(first, end);
+    if (!/^\|[\s:|-]+$/.test((table[1] || '').trim())) bad.push('README.md\'s modes table has no header separator under its first line');
+    else if (table.length - 2 !== FIVE.length) bad.push(`README.md's modes table has ${table.length - 2} rows; it must have one for each of the five modes`);
+  }
+  if (bad.length) fail(`the World Boss is counted as a sixth mode, or a document miscounts:\n      ${bad.join('\n      ')}`);
+  else ok('the five modes stay five in room-engine, bay.js and home_fit, and every document that counts them names the daily World Boss beside them');
+}
+
 console.log(out.errors.length ? `\n${out.errors.length} FAILED` : '\nALL GOOD');
 process.exit(out.errors.length ? 1 : 0);

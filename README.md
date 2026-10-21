@@ -14,8 +14,11 @@ codebase implements or prepares for it.
 - **Landscape only.** The game is built for a phone held sideways and says so on
   every screen — there is no portrait layout.
 - **Fast turn-based with a live feed** — every player watches each shell arc and
-  land on the same board in real time. **No shot clock**: take as long as you
-  like, turns advance when you fire.
+  land on the same board in real time. **No shot clock** (turn-based modes): take
+  as long as you like, turns advance when you fire.
+- **A daily World Boss** — once a day, at a random time, a World Boss appears for
+  everyone online: up to 50 players per arena fire together on a 5-second
+  reload, with 10 minutes to bring it down. It is an event, not a sixth mode.
 - **Join by 4-letter code** (no accounts), or take on the **computer** at three
   difficulties.
 - **Slingshot aiming** — touch any empty spot and pull back, away from your
@@ -53,6 +56,8 @@ codebase implements or prepares for it.
 | **Boss Fight** | 1–2 co-op | Bring down **WARLORD-7**, a mech that fights back. Beat it and the Midnight paint drops. |
 | **Alien Invasion** | 1–2 co-op | Hold out against escalating waves of xeno saucers. |
 | **Artillery Golf** | 1–4 | Nine holes, no damage. Four clubs — **Driver**, **Iron**, **Wedge**, **Putter** — with real rolling physics, a scorecard and an end-of-round summary. |
+
+Plus the daily **World Boss** (above): an event for everyone online, not a sixth mode.
 
 ## Play locally
 

@@ -73,7 +73,7 @@ that works. The point is to land on something buildable, not to say no.
 | **Landscape only.** The game never runs in portrait. | Deliberate design decision. | Anything assuming a tall screen needs rethinking. |
 | **Free game. Nothing is ever sold.** Cosmetics are earned by playing. | Product decision for this release, and the privacy policy says so publicly. | Ideas about paid items, currency or ads can't ship. Earning it by playing usually works instead. |
 | **No chat, and no free typing between players.** Names come from the game's own word lists. | The published privacy policy promises exactly this. Breaking it would be lying to players. | Preset messages, emotes, pings or reactions are all fine — anything from a fixed list the game controls. |
-| **No turn timer. Players take as long as they like.** | Deliberate. | Anything needing a countdown per turn conflicts with this. Worth flagging clearly. |
+| **No turn timer. Players take as long as they like.** | Deliberate. | Anything needing a countdown per turn conflicts with this. Worth flagging clearly. The World Boss's 10-minute fight clock and 5-second reload are the owner's own design for that event and change nothing in the turn-based modes. |
 | **Vs-Computer and solo Golf must keep working with no internet.** | Real feature people rely on. | A feature needing the server can't apply to those two modes. Ask if that's acceptable. |
 | **Restarting the server ends every match in progress.** | Matches live in memory only. | Anything spanning days or surviving restarts needs storing properly — flag it as needing extra work. |
 | **The database is on a free plan with limited space.** | Cost decision. | Anything storing a lot per player, per match, needs a size limit. Flag it. |
@@ -89,12 +89,12 @@ Two more, quieter but real:
 avoid writing up something that already exists. If he describes something the game
 already does, say so plainly and ask what he'd change about it.
 
-- **Five modes:** Duel (1v1), Free-for-all (up to 4), Boss Fight (co-op vs a mecha called WARLORD-7), Artillery Golf (9 holes), Alien Invasion.
+- **Five modes:** Duel (1v1), Free-for-all (up to 4), Boss Fight (co-op vs a mecha called WARLORD-7), Artillery Golf (9 holes), Alien Invasion, plus a daily World Boss (public, up to 50 per arena, 10-minute fight, 5-second reload).
 - **13 weapons** players can pick from, plus more used only by bosses, aliens and golf.
 - **Destructible terrain**, gravity, no wind. Tanks drive on their own turn using fuel.
 - **Tank paints**, three of which unlock by achievement.
 - **Accounts** (guest or Google), with progress saved to the cloud.
-- **Turn notifications** so a player knows it's their move.
+- **Notifications: turn nudges, squad invites, World Boss alerts.**
 - **Rematch**, room codes, invite links, quick-match.
 
 ## Writing up the spec
@@ -162,5 +162,5 @@ guessing — check each against the real code before building.
 
 `Open questions` and `Conflicts flagged` are the two sections worth reading first.
 
-*Last updated 2026-08-22. If the ground rules or the mode list change, update this
+*Last updated 2026-10-22. If the ground rules or the mode list change, update this
 file — it is the only thing the interviewing AI will know.*
