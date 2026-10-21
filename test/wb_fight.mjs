@@ -8,9 +8,11 @@
 //
 // Sections, in order (later Plan S tasks append theirs):
 //   fight-data   boss data, the starting tuning, cadence and the seeded streams (S3)
+//   fight-lanes  sides, lanes, squad blocks and the safe-lane test (S4)
 import { makeSuite } from './wb/kit.mjs';
 import * as fightData from './wb/fight-data.mjs';
+import * as fightLanes from './wb/fight-lanes.mjs';
 
 const t = makeSuite('wb_fight');
-for (const section of [fightData]) await section.run(t);
+for (const section of [fightData, fightLanes]) await section.run(t);
 await t.run();
