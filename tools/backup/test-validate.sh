@@ -13,6 +13,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib-counts.sh"
 . "$HERE/lib-alert.sh"
 . "$HERE/lib-retry.sh"
+. "$HERE/lib-awake.sh"
 
 pass=0; fail=0
 ok(){ if validate_db_password "$2" >/dev/null; then echo "  ok    $1"; pass=$((pass+1));
@@ -71,9 +72,12 @@ has   "half a schema: counts the table that is there"   "$q_some" "from public.b
 hasnt "half a schema: omits the one that is not"        "$q_some" "public.friendships"
 
 echo "== which tables are named as absent =="
-is "none present names all four"  "$(counts_absent)" "friendships friend_requests blocks name_reports"
-is "all present names none"       "$(counts_absent friendships friend_requests blocks name_reports)" ""
-is "two present names the other two" "$(counts_absent friendships blocks)" "friend_requests name_reports"
+is "none present names all ten"   "$(counts_absent)" "${CC_OPTIONAL_TABLES-}"
+is "all ten present names none"   "$(counts_absent ${CC_OPTIONAL_TABLES-})" ""
+is "the phase 6 four present names the other six" "$(counts_absent friendships friend_requests blocks name_reports)" \
+   "match_results error_reports name_reservations world_boss_events world_boss_results world_boss_records"
+is "two present names the other eight" "$(counts_absent friendships blocks)" \
+   "friend_requests name_reports match_results error_reports name_reservations world_boss_events world_boss_results world_boss_records"
 
 # The contract between backup.sh's manifest line and the two scripts that read
 # it: backup-auto.sh:106 and offsite.sh:181 both pull auth.users out with this
@@ -194,6 +198,96 @@ _s="$(mktemp -t ccsink)"
 has "the sink captured the title"  "$(cat "$_s")" "T"
 has "the sink captured the body"   "$(cat "$_s")" "could not translate host name"
 rm -f "$_s"
+
+
+# ---------------------------------------------------------------------------
+# THE AWAKE GATE (lib-awake.sh) and THE HOURLY CHECK (backup-auto.sh --if-due).
+#
+# WHY THESE EXIST: on 2026-10-18 launchd started the Sunday job inside a
+# two-second dark wake, the Mac went back to sleep, and every connection the run
+# opened died with it. The fix is a gate that decides whether to run at all, and
+# a gate spends most of its life deciding NOT to — so its "skip" and its "go" are
+# both pinned here, with no database, no ioreg and nothing on the screen.
+
+# yes_ <label> <cmd...> passes when the command exits 0; no_ when it exits
+# non-zero. Both fail outright when the command does not exist, because "command
+# not found" is a non-zero exit too, and a no_ case must never pass on a function
+# that was never written.
+yes_(){ local l="$1"; shift
+  if ! type "$1" >/dev/null 2>&1; then echo "  FAIL  $l — $1 does not exist"; fail=$((fail+1)); return; fi
+  if "$@"; then echo "  ok    $l"; pass=$((pass+1)); else echo "  FAIL  $l — exited non-zero"; fail=$((fail+1)); fi; }
+no_(){ local l="$1"; shift
+  if ! type "$1" >/dev/null 2>&1; then echo "  FAIL  $l — $1 does not exist"; fail=$((fail+1)); return; fi
+  if "$@"; then echo "  FAIL  $l — exited 0"; fail=$((fail+1)); else echo "  ok    $l"; pass=$((pass+1)); fi; }
+
+echo
+echo "== the awake gate (lib-awake.sh) =="
+is   "idle 0.08 s reads 0"        "$(idle_seconds_from_ioreg '    |   "HIDIdleTime" = 81462416')" "0"
+is   "idle 905 s reads 905"       "$(idle_seconds_from_ioreg '"HIDIdleTime" = 905000000000')" "905"
+is   "no HIDIdleTime line"        "$(idle_seconds_from_ioreg 'IOHIDSystem  <class IOHIDSystem>')" ""
+yes_ "in use at 0 s idle"         awake_for_backup 0 900
+yes_ "in use at 899 s idle"       awake_for_backup 899 900
+no_  "asleep at 900 s idle"       awake_for_backup 900 900
+yes_ "an unknown idle time backs up" awake_for_backup "" 900
+yes_ "no complete backup is due"  backup_due "" 7
+no_  "6 days old is not due"      backup_due 6 7
+yes_ "7 days old is due"          backup_due 7 7
+is   "the optional tables"        "${CC_OPTIONAL_TABLES-}" "friendships friend_requests blocks name_reports match_results error_reports name_reservations world_boss_events world_boss_results world_boss_records"
+has  "counts a World Boss table that exists"    "$(counts_sql world_boss_events)" "' world_boss_events=' || (select count(*) from public.world_boss_events)"
+hasnt "never names one that does not"          "$(counts_sql match_results)" "world_boss_events"
+# backup.sh and restore-drill.sh both ask which tables exist with this one probe,
+# so the drill judges a manifest against the same idea of the schema that wrote it.
+has  "the probe asks after all ten, in order"  "$(counts_probe_sql 2>/dev/null)" \
+     "array['friendships','friend_requests','blocks','name_reports','match_results','error_reports','name_reservations','world_boss_events','world_boss_results','world_boss_records']"
+
+echo "== --if-due =="
+# A complete backup as newest_complete() judges one: four non-empty files.
+mk_complete(){ mkdir -p "$1"
+  for f in roles.sql auth.sql public.sql MANIFEST.txt; do printf 'x\n' >"$1/$f"; done; }
+A="$(mktemp -d)"; B="$(mktemp -d)"; C="$(mktemp -d)"; D="$(mktemp -d)"; E="$(mktemp -d)"
+# Every run below is pointed at a conf that does not exist (or names a host that
+# cannot resolve), so a gate that wrongly lets a run through fails here, at once,
+# instead of dumping the live database from inside the suite.
+# a. a complete backup made today: not due, nothing logged
+mk_complete "$A/$(date -u +%Y%m%dT%H%M%SZ)"
+CC_BACKUP_DIR="$A" CC_ALERT_SINK="$A/alerts" CC_HID_IDLE_S=0 CC_BACKUP_CONF="$A/none.conf" \
+  bash "$HERE/backup-auto.sh" --if-due >"$A/run.out" 2>&1; is "a: exit" "$?" "0"
+hasnt "a: no run started" "$(cat "$A/backup.log" 2>/dev/null)" "starting"
+# b. nothing complete, Mac asleep: skipped, no run, no alarm
+CC_BACKUP_DIR="$B" CC_ALERT_SINK="$B/alerts" CC_HID_IDLE_S=5000 CC_BACKUP_CONF="$B/none.conf" \
+  bash "$HERE/backup-auto.sh" --if-due >"$B/run.out" 2>&1; is "b: exit" "$?" "0"
+hasnt "b: no run started" "$(cat "$B/backup.log" 2>/dev/null)" "starting"
+is   "b: no alarm marker" "$([ -e "$B/BACKUP-IS-FAILING.txt" ] && echo yes || echo no)" "no"
+# c. nothing complete, Mac in use: the real run starts (and fails here on the missing conf, loudly)
+CC_BACKUP_DIR="$C" CC_ALERT_SINK="$C/alerts" CC_HID_IDLE_S=10 CC_BACKUP_CONF="$C/none.conf" \
+  bash "$HERE/backup-auto.sh" --if-due >"$C/run.out" 2>&1; is "c: exit" "$?" "1"
+has  "c: the run started"   "$(cat "$C/backup.log" 2>/dev/null)" "starting"
+has  "c: and raised the alarm into the sink" "$(cat "$C/alerts" 2>/dev/null)" "backup FAILED"
+
+echo "== the dump holds the Mac awake =="
+# Stand-ins for `security` (a fake password, so the Keychain is never read) and
+# `pg_dump` (so the run gets this far on a runner without libpq), and a
+# caffeinate that records how it was called and stops there, so nothing is dumped.
+mkdir -p "$D/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/caffeinate.args"\n' "$D" >"$D/bin/caffeinate"
+printf '#!/bin/sh\necho FakePassw0rd\n' >"$D/bin/security"
+printf '#!/bin/sh\nexit 1\n' >"$D/bin/pg_dump"
+chmod +x "$D/bin/caffeinate" "$D/bin/security" "$D/bin/pg_dump"
+printf 'PGHOST=unreachable.invalid\nPGPORT=5432\nPGUSER=postgres.x\nPGDATABASE=postgres\n' >"$D/conf"
+# d. a manual run: backup.sh goes through `caffeinate -i`
+PATH="$D/bin:$PATH" CC_BACKUP_DIR="$D" CC_ALERT_SINK="$D/alerts" CC_BACKUP_CONF="$D/conf" \
+  CC_CAFFEINATE="$D/bin/caffeinate" CC_BACKUP_ATTEMPTS=1 bash "$HERE/backup-auto.sh" >"$D/run.out" 2>&1
+is   "d: backup.sh runs under caffeinate -i" "$(cat "$D/caffeinate.args" 2>/dev/null)" "-i bash $HERE/backup.sh $D"
+# e. no caffeinate at that path (a Linux runner, a stripped Mac): the dump still runs, plainly
+PATH="$D/bin:$PATH" CC_BACKUP_DIR="$E" CC_ALERT_SINK="$E/alerts" CC_BACKUP_CONF="$D/conf" \
+  CC_CAFFEINATE="$E/no-caffeinate" CC_BACKUP_ATTEMPTS=1 bash "$HERE/backup-auto.sh" >"$E/run.out" 2>&1
+has  "e: without caffeinate the dump still runs" "$(cat "$E/backup.log" 2>/dev/null)" "backing up to"
+
+echo "== the schedule asks every hour, and only through the gate =="
+sched="$(cat "$HERE/install-schedule.sh")"
+has  "launchd checks every hour"   "$sched" "<key>StartInterval</key><integer>3600</integer>"
+has  "and passes --if-due"         "$sched" "<string>--if-due</string>"
+rm -rf "$A" "$B" "$C" "$D" "$E"
 
 echo
 echo "$pass passed, $fail failed"

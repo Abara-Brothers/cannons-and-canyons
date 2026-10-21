@@ -35,9 +35,10 @@ export PGTZ=UTC
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-# The same list of phase 6 tables backup.sh counts, and the same function that
-# says which of them are missing. Written twice, the two would drift, and the
-# drill would be judging a manifest against a different idea of the schema.
+# The same list of optional tables backup.sh counts, the same probe that asks
+# which of them exist, and the same function that says which are missing.
+# Written twice, the two would drift, and the drill would be judging a manifest
+# against a different idea of the schema.
 . "$HERE/lib-counts.sh"
 # Filter to STAMP-SHAPED directories. backups/ also holds offsite/, whose mtime
 # jumps to newest every time an archive is written — after which this selector
@@ -143,13 +144,16 @@ echo "== verifying against production =="
 # unsqueezed one reported a MISMATCH on numbers that were in fact equal.
 norm() { printf '%s' "$1" | tr -s ' ' ' ' | sed -e 's/^ *//' -e 's/ *$//'; }
 LIVE="$(norm "$(grep '^live_rows' "$SRC/MANIFEST.txt" 2>/dev/null | cut -d: -f2-)")"
-GOT="$(norm "$(pd -Atc "select 'auth.users='||(select count(*) from auth.users)
-                    ||' profiles='||(select count(*) from public.profiles)
-                    ||' push_subs='||(select count(*) from public.push_subscriptions)
-                    ||' friendships='||(select count(*) from public.friendships)
-                    ||' friend_requests='||(select count(*) from public.friend_requests)
-                    ||' blocks='||(select count(*) from public.blocks)
-                    ||' name_reports='||(select count(*) from public.name_reports)")")"
+# The restored side is counted the way backup.sh counted production: ask which
+# optional tables this cluster has, then count exactly those. A fixed list here
+# fails the whole statement on the first table the migrations in this checkout
+# do not create yet (42P01), and every count with it.
+R_PROBE="$(pd -Atc "$(counts_probe_sql)" | tr -d '\r')"
+case "$R_PROBE" in
+  ok:*) R_PRESENT="${R_PROBE#ok:}" ;;
+  *)    R_PRESENT="" ;;
+esac
+GOT="$(norm "$(pd -Atc "$(counts_sql $R_PRESENT)")")"
 echo "  at dump time : $LIVE"
 echo "  restored     : $GOT"
 # Compare FIELD BY FIELD over the keys the manifest actually carries, not as one
@@ -193,10 +197,11 @@ TS="$(grep '^taken_at' "$SRC/MANIFEST.txt" | cut -d: -f2- | tr -d ' ' \
       | sed -E 's/^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$/\1-\2-\3 \4:\5:\6+00/')"
 echo "  dump taken at: $TS"
 
-# WHAT SCHEMA DOES PRODUCTION ACTUALLY HAVE? The phase 6 migration is applied by
-# hand, after the deploy, so for the whole window between the two, production has
-# neither the three new profile columns nor the four new tables — while the
-# restored side, which step 3 built from supabase/migrations/*.sql, has both.
+# WHAT SCHEMA DOES PRODUCTION ACTUALLY HAVE? Migrations are applied by hand,
+# after the deploy, so for the whole window between the two, production lacks
+# what the newest migration adds (phase 6: three profile columns and four tables;
+# build 10: the three World Boss tables) — while the restored side, which step 3
+# built from supabase/migrations/*.sql, has it.
 # Asking production for a column it does not have is 42703 and for a table it
 # does not have is 42P01; prod() discards stderr, so either one comes back as an
 # empty string and the comparison below prints DIFFERS. Four of them, on the one
@@ -214,15 +219,12 @@ echo "  dump taken at: $TS"
 P6_COLS="$(prod "select 'ok:' || count(*) from information_schema.columns
                   where table_schema = 'public' and table_name = 'profiles'
                     and column_name in ('friend_code','callsign_key','callsign_set_at')")"
-P6_PROBE="$(prod "select 'ok:' || coalesce(string_agg(c.relname, ' ' order by c.relname), '')
-                    from pg_class c join pg_namespace n on n.oid = c.relnamespace
-                   where n.nspname = 'public' and c.relkind = 'r'
-                     and c.relname in ('friendships','friend_requests','blocks','name_reports')")"
+P6_PROBE="$(prod "$(counts_probe_sql)")"
 case "$P6_PROBE" in
   ok:*) P6_ABSENT="$(counts_absent ${P6_PROBE#ok:})" ;;
   *)    P6_ABSENT="" ;;
 esac
-[ -n "$P6_ABSENT" ] && echo "  production has not been migrated yet: $P6_ABSENT (those hashes are SKIPPED below, not failed)"
+[ -n "$P6_ABSENT" ] && echo "  not in production yet: $P6_ABSENT (any hash of these is SKIPPED below, not failed)"
 
 Q_USERS="select md5(string_agg(id::text||'|'||coalesce(role,'')||'|'||coalesce(email,'')||'|'||created_at::text||'|'||coalesce(is_anonymous::text,''), chr(10) order by id::text)) from auth.users"
 Q_PROF="select md5(string_agg(id::text||'|'||coalesce(callsign,'')||'|'||coalesce(progression::text,'')||'|'||coalesce(progression_version::text,'')||'|'||coalesce(friend_code,'')||'|'||coalesce(callsign_key,'')||'|'||coalesce(callsign_set_at::text,'')||'|'||created_at::text, chr(10) order by id::text)) from public.profiles where updated_at <= '$TS'::timestamptz"
@@ -260,25 +262,35 @@ esac
 Q_FRIEND="select coalesce(md5(string_agg(user_a::text||'|'||user_b::text, chr(10) order by user_a::text, user_b::text)), 'no-rows') from public.friendships where created_at <= '$TS'::timestamptz"
 Q_BLOCKS="select coalesce(md5(string_agg(blocker::text||'|'||blocked::text, chr(10) order by blocker::text, blocked::text)), 'no-rows') from public.blocks where created_at <= '$TS'::timestamptz"
 Q_REPORTS="select coalesce(md5(string_agg(id::text||'|'||reporter::text||'|'||reported::text||'|'||callsign, chr(10) order by id)), 'no-rows') from public.name_reports where created_at <= '$TS'::timestamptz"
+# match_results is the evidence base for server-derived entitlement and is never
+# swept, so it is hashed column by column, like the tables above; a result is
+# written once, when the match ends, so ended_at is the cut-off.
+Q_MATCHES="select coalesce(md5(string_agg(id::text||'|'||mode||'|'||players::text||'|'||player_count::text||'|'||vs_bot::text||'|'||coalesce(winner_seat::text,'')||'|'||coalesce(winner_user::text,'')||'|'||coalesce(golf::text,'')||'|'||ended_at::text, chr(10) order by id)), 'no-rows') from public.match_results where ended_at <= '$TS'::timestamptz"
+# world_boss_results is hashed as WHOLE ROWS. The table is created complete by
+# the one build 10 migration on both sides, so its column order is the same on
+# both; naming its columns here would tie this drill to a migration it cannot
+# see. Rows are written once, at the end of a fight, so created_at is the cut-off.
+Q_WB_RESULTS="select coalesce(md5(string_agg(r::text, chr(10) order by r.id)), 'no-rows') from public.world_boss_results r where r.created_at <= '$TS'::timestamptz"
 
 for pair in "auth.users|$Q_USERS" "public.profiles|$Q_PROF" \
             "public.friendships|$Q_FRIEND" "public.blocks|$Q_BLOCKS" \
-            "public.name_reports|$Q_REPORTS"; do
+            "public.name_reports|$Q_REPORTS" "public.match_results|$Q_MATCHES" \
+            "public.world_boss_results|$Q_WB_RESULTS"; do
   label="${pair%%|*}"; q="${pair#*|}"
   # A table production does not have yet is a known state with a name, not a
   # mismatch. It is NOT counted as an error: the restored side is right, the
   # backup is intact, and the schema is simply one hand-applied migration behind.
   case " $P6_ABSENT " in
     *" ${label#public.} "*)
-      printf '  %-20s SKIPPED    (not in production yet — the phase 6 migration is unapplied)\n' "$label"
+      printf '  %-26s SKIPPED    (not in production yet — its migration is unapplied)\n' "$label"
       continue ;;
   esac
   note=""; [ "$label" = "public.profiles" ] && note="$PROF_NOTE"
   a="$(prod "$q")"; b="$(pd -Atc "$q" | tr -d '\r')"
   if [ -n "$a" ] && [ "$a" = "$b" ]; then
-    printf '  %-20s IDENTICAL  (md5 %s)%s\n' "$label" "$(printf '%s' "$a" | cut -c1-12)" "$note"
+    printf '  %-26s IDENTICAL  (md5 %s)%s\n' "$label" "$(printf '%s' "$a" | cut -c1-12)" "$note"
   else
-    printf '  %-20s DIFFERS    prod=%s restored=%s%s\n' "$label" "$(printf '%s' "$a" | cut -c1-12)" "$(printf '%s' "$b" | cut -c1-12)" "$note"
+    printf '  %-26s DIFFERS    prod=%s restored=%s%s\n' "$label" "$(printf '%s' "$a" | cut -c1-12)" "$(printf '%s' "$b" | cut -c1-12)" "$note"
     ERRS=$((ERRS + 1))
   fi
 done

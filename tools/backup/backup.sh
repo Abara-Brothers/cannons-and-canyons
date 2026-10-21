@@ -190,19 +190,15 @@ attempt_dump() {
     fi
   done
 
-  # WHICH TABLES ARE ACTUALLY THERE, asked before anything counts them. The phase 6
-  # migration is applied by hand and the deploy is separate, so this script has to
-  # be right in both windows. to_regclass answers NULL for a relation that does not
-  # exist instead of raising 42P01, so this probe can never be the thing that fails,
-  # and it names the gap instead of guessing at it. See lib-counts.sh for what the
+  # WHICH TABLES ARE ACTUALLY THERE, asked before anything counts them. Migrations
+  # are applied by hand and the deploy is separate, so this script has to be right
+  # on either side of each one. The probe (counts_probe_sql in lib-counts.sh, over
+  # every table in CC_OPTIONAL_TABLES) can never be the thing that fails, and it
+  # names the gap instead of guessing at it. See lib-counts.sh for what the
   # single-statement version cost. It stays NON-FATAL on purpose: an unanswered
   # probe is recorded honestly as "unknown" below, and must never be the reason a
   # backup holding real data is thrown away.
-  probe="$("$PSQL" -Atc "
-  select 'ok:' || coalesce(string_agg(t.n, ' ' order by t.n), '')
-    from unnest(array['friendships','friend_requests','blocks','name_reports']) as t(n)
-   where to_regclass('public.' || t.n) is not null
-" 2>/dev/null || echo '')"
+  probe="$("$PSQL" -Atc "$(counts_probe_sql)" 2>/dev/null || echo '')"
   case "$probe" in
     # The 'ok:' prefix is what separates "the answer is none" from "there was no
     # answer". An unreachable database must not be recorded as a database without
@@ -232,7 +228,7 @@ attempt_dump() {
   case "$absent" in
     "")      absent_note="none — every table this tooling knows about existed and was counted" ;;
     unknown) absent_note="unknown — the schema probe did not answer, so this backup cannot say which tables existed" ;;
-    *)       absent_note="$absent — not in the database at dump time (the phase 6 migration is not applied yet). They are not counted above and hold nothing to dump; nothing that EXISTS is missing from this backup." ;;
+    *)       absent_note="$absent — not in the database at dump time (their migration is not applied yet). They are not counted above and hold nothing to dump; nothing that EXISTS is missing from this backup." ;;
   esac
   if [ -n "$absent" ]; then
     echo "  note: $absent_note"

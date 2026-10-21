@@ -11,7 +11,7 @@
 |---|---|
 | Automatic daily backups | **NONE.** Confirmed 2026-08-15: this project is on the **FREE** plan |
 | Point-in-time recovery | **NONE.** Paid add-on, Pro and above only |
-| What we rely on | `tools/backup/backup-auto.sh` on a weekly schedule |
+| What we rely on | `tools/backup/backup-auto.sh`: a weekly backup, taken by an hourly check while the Mac is in use |
 
 > **Confirmed 2026-08-15, and it was worse than this page assumed.** The plan is
 > **free**, so there are no automatic backups and no PITR — and on the same day
@@ -21,10 +21,25 @@
 > between a mistake and permanent loss" — was true, and nothing was standing
 > there. A backup procedure nobody runs is not a backup procedure.
 >
-> `backup-auto.sh` + `install-schedule.sh` now make it unattended, a weekly
-> launchd job runs it, and both scripts **refuse loudly** rather than scheduling
-> something that would fail silently every week. The dumps are still LOCAL —
-> that covers a bad migration or a mistaken delete, not a lost laptop.
+> `backup-auto.sh` + `install-schedule.sh` now make it unattended, and both
+> scripts **refuse loudly** rather than scheduling something that would fail
+> silently every week. The dumps are still LOCAL — that covers a bad migration
+> or a mistaken delete, not a lost laptop.
+>
+> **When it runs (changed 2026-10-21).** A launchd job checks **every hour**
+> (`backup-auto.sh --if-due`) and backs up only when the newest complete backup
+> is at least **7 days** old (or there is none) **and the Mac is in use** — a
+> keyboard or mouse touched within the last 15 minutes. Otherwise the check
+> exits without a word: nothing is logged and no alarm is raised. The dump runs
+> under `caffeinate -i`, so the Mac cannot idle-sleep part way through it, and
+> a backup run by hand (`bash tools/backup/backup-auto.sh`, no argument) is
+> never gated. The reason: until then the job ran at a fixed slot, Sundays
+> 10:00, and launchd runs a missed slot at the next wake. On 2026-10-18 that
+> wake was a two-second "dark wake" (the Mac doing housekeeping while asleep);
+> the Mac slept again within seconds, and every attempt's connection to the
+> pooler died with it (`server closed the connection unexpectedly`, then
+> `Operation timed out`) — no backup from 2026-10-04 until the fix. A laptop is
+> reliably awake when someone is using it, not at an hour on a calendar.
 >
 > **Setup is one command, and you never edit a connection string:**
 >
@@ -75,8 +90,9 @@ Three things changed, and only the third is something you will ever see:
 
    That file is the alarm, and it is the part that matters. While it exists,
    **every** run raises the alarm again — including a run that *succeeds*,
-   which tells you how long the gap was before clearing it. So an alert you
-   missed on Sunday comes back the next Sunday, and the one after that.
+   which tells you how long the gap was before clearing it. A failed backup
+   leaves one still due, so an alert you missed comes back at the next hourly
+   check while the Mac is in use, and every hour after that.
 
    **It clears only when a complete backup succeeds.** Deleting it by hand
    removes the warning, not the problem.

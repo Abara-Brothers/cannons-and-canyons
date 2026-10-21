@@ -2,6 +2,10 @@
 #
 # Unattended wrapper around backup.sh, for a schedule.
 #
+#   bash tools/backup/backup-auto.sh            # back up now (by hand)
+#   bash tools/backup/backup-auto.sh --if-due   # the hourly check: back up only
+#                                               # when one is due and the Mac is in use
+#
 # WHY THIS EXISTS: this project is on the Supabase FREE plan, which has NO
 # automatic backups and NO point-in-time recovery. `backup.sh` was documented as
 # "the only thing standing between a mistake and permanent loss of every
@@ -96,6 +100,22 @@ alarm() {
 # Every exit path that is not a complete backup goes through one of these two.
 die_loud() { say "FAILED: $1"; alarm "$1"; exit 1; }
 
+# THE HOURLY CHECK. launchd runs this with --if-due every hour (install-schedule.sh)
+# instead of at a fixed time each Sunday, because on 2026-10-18 the fixed time fell
+# inside a two-second dark wake and the run died with the Mac's network; see
+# lib-awake.sh. A check that finds no backup due, or a Mac nobody is using, exits
+# here without a word: it is not a run, so it neither logs nor raises the alarm.
+# A run by hand passes no argument and is never gated.
+. "$HERE/lib-awake.sh"
+if [ "${1:-}" = "--if-due" ]; then
+  backup_due "$PRE_RUN_LAST_GOOD_DAYS" "$DUE_EVERY_DAYS" || exit 0
+  # CC_HID_IDLE_S stands in for the ioreg reading in the suite. Never set it in
+  # normal use.
+  idle="${CC_HID_IDLE_S:-}"
+  [ -n "$idle" ] || idle="$(idle_seconds_from_ioreg "$(ioreg -c IOHIDSystem -d 4 2>/dev/null)")"
+  awake_for_backup "$idle" "$IDLE_LIMIT_S" || exit 0
+fi
+
 say "starting"
 
 # Homebrew is not on a launchd job's PATH, and libpq is keg-only on top of that.
@@ -162,9 +182,20 @@ why_failed() {
   printf '%s' "${w:-backup.sh returned non-zero — see backups/backup.log}"
 }
 
+# HOLD THE MAC AWAKE FOR THE DUMP. `caffeinate -i` keeps idle sleep away for
+# exactly as long as backup.sh runs and passes its exit status back, so a pooler
+# connection is never cut off because the machine dozed part way through. It is
+# the same on a run by hand, which can be just as long. CC_CAFFEINATE points the
+# suite at a stand-in; never set it in normal use. Where there is no caffeinate
+# at all, the dump still runs, unheld, as it always did.
+CAFFEINATE="${CC_CAFFEINATE:-/usr/bin/caffeinate}"
+held_awake() {
+  if [ -x "$CAFFEINATE" ]; then "$CAFFEINATE" -i "$@"; else "$@"; fi
+}
+
 if PGHOST="$PGHOST" PGPORT="${PGPORT:-5432}" PGUSER="$PGUSER" \
    PGDATABASE="${PGDATABASE:-postgres}" PGPASSWORD="$PGPASSWORD" \
-   bash "$HERE/backup.sh" "$OUT_ROOT" >>"$LOG" 2>&1; then
+   held_awake bash "$HERE/backup.sh" "$OUT_ROOT" >>"$LOG" 2>&1; then
   # THE DIRECTORY THIS RUN MADE, as named by the run that made it — not
   # "whichever directory in backups/ was touched most recently", which is what
   # this used to be. That guess was wrong in two ways at once: `*/` also matches

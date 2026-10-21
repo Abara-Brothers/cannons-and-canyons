@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 #
-# Install (or remove) a weekly launchd job that runs backup-auto.sh.
+# Install (or remove) the launchd job that keeps the weekly backup current.
 #
 #   bash tools/backup/install-schedule.sh            # install + load
 #   bash tools/backup/install-schedule.sh --remove   # unload + delete
 #
-# Weekly, Sundays 10:00 local. launchd runs a missed job when the machine next
-# wakes, so a laptop that was shut at 10:00 still gets its backup — which is the
-# whole reason for launchd over cron here.
+# Every hour, launchd runs `backup-auto.sh --if-due`, which backs up only when
+# the newest complete backup is at least 7 days old (or there is none) AND the
+# Mac is in use (input within the last 15 minutes); otherwise it exits without
+# a word.
+#
+# It used to be a fixed slot, Sundays 10:00. launchd runs a missed slot when the
+# Mac next wakes, and that is what broke it: on 2026-10-18 the next wake was a
+# two-second dark wake (the Mac doing housekeeping while asleep), it slept again
+# mid-dump, and every connection to the database died with it. A laptop is
+# reliably awake when someone is using it, not at an hour on a calendar, so the
+# job now asks hourly and lets lib-awake.sh decide.
 set -euo pipefail
 
 LABEL="com.abarabrothers.cannons-backup"
@@ -52,14 +60,10 @@ cat > "$PLIST" <<PLIST_EOF
   <array>
     <string>/bin/bash</string>
     <string>$HERE/backup-auto.sh</string>
+    <string>--if-due</string>
   </array>
   <key>WorkingDirectory</key><string>$ROOT</string>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Weekday</key><integer>0</integer>
-    <key>Hour</key><integer>10</integer>
-    <key>Minute</key><integer>0</integer>
-  </dict>
+  <key>StartInterval</key><integer>3600</integer>
   <key>RunAtLoad</key><false/>
   <key>StandardOutPath</key><string>$ROOT/backups/launchd.out.log</string>
   <key>StandardErrorPath</key><string>$ROOT/backups/launchd.err.log</string>
@@ -71,7 +75,7 @@ mkdir -p "$ROOT/backups"
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
-echo "installed $LABEL — weekly, Sundays 10:00"
+echo "installed $LABEL: checks every hour, backs up when 7 days have passed and the Mac is in use"
 echo
 echo "  run one now:   bash $HERE/backup-auto.sh"
 echo "  check it ran:  tail $ROOT/backups/backup.log"
