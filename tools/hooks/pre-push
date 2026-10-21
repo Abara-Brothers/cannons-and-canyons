@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Refuse to push `main` unless the full suite passes.
+# Refuse to push `main` unless the full suite passes, and while a World Boss is
+# live or due (the deploy freeze, below).
 #
 # WHY THIS EXISTS (RISK-013, opened 2026-08-15): Render auto-deploys `main`, and
 # it does NOT wait for CI. Measured that day — a push was serving production in
@@ -44,12 +45,60 @@ fi
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
+# THE DEPLOY FREEZE (spec 13.3, the owner's answer 30). A deploy restarts the
+# server, and a restart ends every World Boss fight in progress. The fight comes
+# back from its snapshot in about a minute, but the owner asked for no deploys
+# from 30 minutes before a spawn until the event has ended. So the live /health
+# is asked first: tools/hooks/freeze-check.mjs holds the rule, and
+# test/freeze_check.mjs pins it. A live server that cannot be read refuses too,
+# because no answer is not a yes.
+#
+# It is asked twice: here, so a push inside the window is refused at once rather
+# than after a long suite, and again once the suite has passed, because the suite
+# runs long enough for a spawn window to open while it does.
+#
+# The push goes ahead only when the check exits 0 AND says "push allowed". A
+# check that exits 0 without its verdict (an edit that stopped its command line
+# from running) refuses, so the gate cannot open by saying nothing.
+freeze_check() {
+  local said rc
+  said=$(node tools/hooks/freeze-check.mjs 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ] && grep -q '^freeze-check: push allowed\.' <<<"$said"; then
+    echo "pre-push: $said"
+    return 0
+  fi
+  [ -n "$said" ] || said="freeze-check said nothing (exit $rc)."
+  cat >&2 <<EOF
+
+──────────────────────────────────────────────────────────────────────────
+PUSH REFUSED — the World Boss deploy freeze check said no.
+
+$said
+
+A push to main is a deploy, and a deploy restarts the server, which ends
+every World Boss fight in progress. So no push while a spawn is less than
+35 minutes away or less than 30 minutes past, while an event has not
+ended, or while the live server cannot say (spec 13.3). Push once the
+window has passed.
+
+An emergency revert may still go now with:  git push --no-verify
+──────────────────────────────────────────────────────────────────────────
+EOF
+  exit 1
+}
+
+freeze_check
+
 echo "pre-push: this push deploys to production — running the suite first."
 echo "          (bypass with --no-verify; see tools/hooks/pre-push)"
 echo
 
 if bash test/run-all.sh; then
   echo
+  # The second ask (see THE DEPLOY FREEZE above): the suite has just run for
+  # minutes, and a spawn window may have opened while it did.
+  freeze_check
   echo "pre-push: suite green — pushing."
   exit 0
 fi

@@ -247,6 +247,12 @@ run squad node test/squad.mjs
   # the same stub harness.
   run cloud_save      node test/cloud_save.mjs
 run validate    bash tools/backup/test-validate.sh
+# The deploy freeze (spec 13.3): the rule in tools/hooks/freeze-check.mjs, its
+# command line, and the pre-push hook asking before the suite and again after
+# it. Headless: every /health it reads is a stub on this machine's own free
+# ports, never the live server; the hook's order is proven in a scratch
+# repository whose suite is a stand-in.
+run freeze_check node test/freeze_check.mjs
 run hitbox node test/hitbox.mjs
 run golf_hazards node test/golf_hazards.mjs
 
