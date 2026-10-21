@@ -265,6 +265,11 @@ run game_core_wb node test/game_core_wb.mjs
 # the provisional extensions, Skyline's gaps, the bands, the 50 lanes, the
 # crater call and the snapshot's terrain encoding. Headless.
 run wb_ground node test/wb_ground.mjs
+# The World Boss fight (spec 3, 4, 5.5-5.8): one arena's fight is pure code on
+# a virtual clock, so its sections under test/wb/ run headless in one suite.
+# So far the boss data held to spec 3.1-3.5, the starting tuning, the cadence
+# with the crowd and the seeded random streams.
+run wb_fight node test/wb_fight.mjs
 run golf_hazards node test/golf_hazards.mjs
 
 if [ "$REMOTE" = "1" ]; then

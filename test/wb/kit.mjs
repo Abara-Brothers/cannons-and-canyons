@@ -1,0 +1,156 @@
+// The World Boss fight suites' test kit (Plan S task S3; spec 12.1).
+//
+// test/wb_fight.mjs and its sections (test/wb/fight-*.mjs) all report through
+// this one suite object, so every section prints the same lines and the run
+// fails the same way:
+//   - makeSuite(name) registers cases with case(label, fn); run() runs them in
+//     order, prints "  ok — <label>" for a case that passed (or "  FAIL —
+//     <label>" and what went wrong), then "<name>: P passed, F failed", and
+//     exits 1 when any case failed, 0 otherwise.
+//   - ok, eq and near are the checks a case makes. A failed check records its
+//     message and the case goes on, so one run shows everything that is wrong
+//     with a case rather than only the first thing. Each check returns whether
+//     it held, so a case can skip the checks that depend on it.
+//   - A case that makes no check at all fails. A case that loops over a list
+//     that came out empty would otherwise pass while proving nothing.
+//   - makeClock(t0) is the virtual clock the fight runs on: the fight code
+//     never reads the time itself (it takes `now`), so a suite drives it by
+//     hand, and a ten-minute fight runs in milliseconds.
+//
+// makeArena (one fight on the stub boss script, its hit volumes and
+// server/worldboss/tuning.json) is added here by task S5, which writes the
+// fight it builds.
+
+const SHOW = 8;          // failed checks printed per case; the rest are counted
+const CLIP = 300;        // characters of a value printed in a message
+
+// The one value a check is about, printed short. JSON cannot show a Map, a Set,
+// a typed array, NaN, an infinity or undefined, and those are exactly the
+// values a broken fight produces, so each is spelled out.
+function show(v) {
+  let s;
+  try {
+    s = JSON.stringify(v, (k, x) => {
+      if (x === undefined) return 'undefined';
+      if (typeof x === 'number' && !Number.isFinite(x)) return String(x);
+      if (typeof x === 'bigint') return `${x}n`;
+      if (x instanceof Map) return { Map: [...x.entries()] };
+      if (x instanceof Set) return { Set: [...x.values()] };
+      if (ArrayBuffer.isView(x)) return { [x.constructor.name]: Array.from(x) };
+      return x;
+    });
+  } catch (e) { s = String(v); }
+  if (s === undefined) s = String(v);
+  return s.length > CLIP ? `${s.slice(0, CLIP)}...` : s;
+}
+
+// Deep equality for what the fight deals in: numbers (0 and -0 are equal, and
+// NaN equals NaN, so a NaN that should not be there still fails against a
+// number), strings, arrays, typed arrays, plain objects (the same own keys in
+// any order), Maps, Sets and Dates.
+function same(a, b) {
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number') return Number.isNaN(a) && Number.isNaN(b);
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  if (a instanceof Date) return a.getTime() === b.getTime();
+  if (ArrayBuffer.isView(a)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!same(a[i], b[i])) return false;
+    return true;
+  }
+  if (a instanceof Map) {
+    if (a.size !== b.size) return false;
+    for (const [k, v] of a) if (!b.has(k) || !same(v, b.get(k))) return false;
+    return true;
+  }
+  if (a instanceof Set) {
+    if (a.size !== b.size) return false;
+    for (const v of a) if (!b.has(v)) return false;
+    return true;
+  }
+  if (Array.isArray(a)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!same(a[i], b[i])) return false;
+    return true;
+  }
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) if (!Object.prototype.hasOwnProperty.call(b, k) || !same(a[k], b[k])) return false;
+  return true;
+}
+
+export function makeSuite(name) {
+  const cases = [];
+  let current = null;      // the case whose checks are being recorded
+  let started = false;
+
+  // A check made outside a running case would be lost (or credited to the
+  // wrong case), so it is refused loudly instead.
+  const record = (held, message) => {
+    if (!current) throw new Error(`${name}: a check was made outside a case (${message})`);
+    current.checks++;
+    if (!held) current.bad.push(message);
+    return held;
+  };
+
+  const suite = {
+    case(label, fn) {
+      if (started) throw new Error(`${name}: case "${label}" was added after run() started`);
+      if (typeof label !== 'string' || !label) throw new Error(`${name}: a case needs a label`);
+      if (typeof fn !== 'function') throw new Error(`${name}: case "${label}" has no function`);
+      // Two cases with one label would print two lines nobody can tell apart.
+      if (cases.some((c) => c.label === label)) throw new Error(`${name}: two cases are labelled "${label}"`);
+      cases.push({ label, fn });
+    },
+    ok(c, m = 'ok') { return record(!!c, m); },
+    eq(a, b, m = 'eq') { return record(same(a, b), `${m}: got ${show(a)}, want ${show(b)}`); },
+    near(a, b, tol, m = 'near') {
+      const held = Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(tol) && Math.abs(a - b) <= tol;
+      return record(held, `${m}: got ${show(a)}, want ${show(b)} +- ${show(tol)}${Number.isFinite(a) && Number.isFinite(b) ? ` (off by ${show(Math.abs(a - b))})` : ''}`);
+    },
+    async run() {
+      if (started) throw new Error(`${name}: run() was called twice`);
+      started = true;
+      let passed = 0, failed = 0;
+      for (const c of cases) {
+        current = { checks: 0, bad: [] };
+        try { await c.fn(); }
+        catch (e) { current.bad.push(`threw: ${(e && e.stack) || e}`); }
+        if (!current.checks && !current.bad.length) current.bad.push('the case made no checks');
+        const { bad } = current;
+        current = null;
+        if (bad.length) {
+          failed++;
+          console.log(`  FAIL — ${c.label}`);
+          for (const m of bad.slice(0, SHOW)) console.log(`      ${m}`);
+          if (bad.length > SHOW) console.log(`      ... and ${bad.length - SHOW} more`);
+        } else {
+          passed++;
+          console.log(`  ok — ${c.label}`);
+        }
+      }
+      if (!cases.length) { failed++; console.log(`  FAIL — ${name} has no cases`); }
+      console.log(`${name}: ${passed} passed, ${failed} failed`);
+      process.exit(failed ? 1 : 0);
+    },
+  };
+  return suite;
+}
+
+// The fight's virtual clock. It starts at 2026-11-02 00:00 UTC (10:00 in
+// Brisbane) unless a suite gives it another start, and only moves forward:
+// the fight code assumes time never runs backwards, so a clock that could
+// would let a suite test something no real fight can do.
+export function makeClock(t0 = 1793577600000) {
+  if (!Number.isFinite(t0)) throw new RangeError(`makeClock: t0 must be a finite number of milliseconds, got ${t0}`);
+  let t = t0;
+  return {
+    now() { return t; },
+    advance(ms) {
+      if (!(Number.isFinite(ms) && ms >= 0)) throw new RangeError(`clock.advance: ms must be a finite number of 0 or more, got ${ms}`);
+      t += ms;
+      return t;
+    },
+  };
+}

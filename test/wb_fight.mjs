@@ -1,0 +1,16 @@
+// wb_fight: the World Boss fight, headless (Plan S, R13; spec 12.1).
+//
+// One arena's fight is pure code on a virtual clock (server/worldboss/), so
+// this suite needs no server, no socket and no browser. It is a thin runner:
+// each section under test/wb/ registers its cases on one suite, in the order
+// below, and the suite runs them all and prints one summary line, so run-all
+// still sees one suite named wb_fight however many sections it grows.
+//
+// Sections, in order (later Plan S tasks append theirs):
+//   fight-data   boss data, the starting tuning, cadence and the seeded streams (S3)
+import { makeSuite } from './wb/kit.mjs';
+import * as fightData from './wb/fight-data.mjs';
+
+const t = makeSuite('wb_fight');
+for (const section of [fightData]) await section.run(t);
+await t.run();
