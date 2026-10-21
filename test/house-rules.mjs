@@ -25,21 +25,56 @@ const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 // frame the client renders, and a string any of them sends can reach a
 // player's screen. The server modules are WALKED, as rule 14 walks them, so a
 // new one is covered the day it is added.
+// The World Boss (spec 9.9) brings three more places a string can reach a
+// player's screen: the fight's client files under public/wb/, the camera
+// follow in public/camera-follow.js and the fight's server modules under
+// server/worldboss/. Both folders are walked all the way down, for the same
+// reason, and a folder or file that does not exist yet adds nothing.
+const walkUi = (rel, exts) => {
+  if (!existsSync(path.join(ROOT, rel))) return [];
+  const files = [];
+  for (const e of readdirSync(path.join(ROOT, rel), { withFileTypes: true })) {
+    const child = `${rel}/${e.name}`;
+    if (e.isDirectory()) files.push(...walkUi(child, exts));
+    else if (exts.some((x) => e.name.endsWith(x))) files.push(child);
+  }
+  return files.sort();
+};
 const UI_FILES = ['public/index.html', 'public/app.js', 'public/bay.js', 'public/styles.css', 'server.js',
   'public/game-core.js', 'public/room-engine.js', 'public/cloud.js', 'public/errors.js',
   'public/privacy.html', 'public/delete-account.html', 'public/sw.js', 'public/config.js', 'public/intro.js',
-  ...readdirSync(path.join(ROOT, 'server')).filter((f) => f.endsWith('.js')).sort().map((f) => `server/${f}`)];
+  ...readdirSync(path.join(ROOT, 'server')).filter((f) => f.endsWith('.js')).sort().map((f) => `server/${f}`),
+  ...walkUi('public/wb', ['.js', '.css', '.html']),
+  ...(existsSync(path.join(ROOT, 'public/camera-follow.js')) ? ['public/camera-follow.js'] : []),
+  ...walkUi('server/worldboss', ['.js'])];
 
 // ---- 1. NO EMOJI ANYWHERE IN THE UI -----------------------------------------
 // Every glyph is hand-drawn inline SVG or canvas art. Both forms must be
-// caught: a literal glyph AND a \u{1F3C6}-style escape, because an escaped
-// trophy sat in the win titles for weeks while a literal-only audit passed.
+// caught: a literal glyph AND an escape of one, because an escaped trophy sat
+// in the win titles for weeks while a literal-only audit passed. Then a skull
+// sat in the dead-seat score as a four-digit \u escape while this check
+// passed, because it knew only the braced and surrogate spellings. So every
+// escape is now DECODED to its code point and tested against the same ranges
+// as a literal glyph: the four-digit and braced script escapes and the HTML
+// numeric entities in every file, and the CSS escape in stylesheets. The
+// lookbehind skips an escaped backslash: server/callsign.js's \\uFE0F is the
+// source of a regular expression, never a glyph.
 {
   const glyph = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{2190}-\u{21FF}\u{2460}-\u{24FF}\u{25A0}-\u{25FF}]/gu;
-  const escaped = /\\u\{(?:1F[0-9A-Fa-f]{3}|2[67][0-9A-Fa-f]{2})\}|\\uD83[C-Fc-f]/g;
+  const oneGlyph = new RegExp(glyph.source, 'u');
+  const isGlyph = (cp) => cp <= 0x10FFFF && oneGlyph.test(String.fromCodePoint(cp));
+  const decoders = [
+    { re: /(?<!\\)\\u([0-9A-Fa-f]{4})/g, radix: 16 },
+    { re: /(?<!\\)\\u\{([0-9A-Fa-f]{1,6})\}/g, radix: 16 },
+    { re: /&#x([0-9A-Fa-f]{1,6});/g, radix: 16 },
+    { re: /&#([0-9]{1,7});/g, radix: 10 },
+    { re: /(?<!\\)\\([0-9A-Fa-f]{4,6})(?![0-9A-Fa-f])/g, radix: 16, cssOnly: true },
+  ];
+  const surrogate = /\\uD83[C-Fc-f]/g;
   let hits = 0;
   for (const rel of UI_FILES) {
     const src = read(rel);
+    const css = rel.endsWith('.css');
     src.split('\n').forEach((line, i) => {
       // The 19 → arrows in code comments are grandfathered; they are prose in
       // comments, never rendered. Nothing else gets a pass.
@@ -47,12 +82,28 @@ const UI_FILES = ['public/index.html', 'public/app.js', 'public/bay.js', 'public
         if (m[0] === '→') continue;
         hits++; fail(`emoji glyph ${JSON.stringify(m[0])} at ${rel}:${i + 1}`);
       }
-      for (const m of line.matchAll(escaped)) {
+      for (const d of decoders) {
+        if (d.cssOnly && !css) continue;
+        for (const m of line.matchAll(d.re)) {
+          if (!isGlyph(parseInt(m[1], d.radix))) continue;
+          hits++; fail(`emoji ESCAPE ${m[0]} at ${rel}:${i + 1} — escapes render exactly like a literal glyph`);
+        }
+      }
+      for (const m of line.matchAll(surrogate)) {
         hits++; fail(`emoji ESCAPE ${m[0]} at ${rel}:${i + 1} — escapes render exactly like a literal glyph`);
       }
     });
   }
   if (!hits) ok(`no emoji (glyph or escape) across ${UI_FILES.length} UI files`);
+  // The dead seat's score by name: updateHud draws UI_IC.wreck there and never
+  // sets a character, written or as a four-digit escape, in its place again.
+  const app = read('public/app.js');
+  const from = app.indexOf('function updateHud() {');
+  const to = from < 0 ? -1 : app.indexOf('function updateFuel', from);
+  const hud = to > from ? app.slice(from, to) : '';
+  if (!hud) fail('cannot find updateHud (function updateHud() { up to function updateFuel) in public/app.js — the dead-seat check reads nothing');
+  else if (!hud.includes('UI_IC.wreck') || /dead \? '(?:\\u[0-9A-Fa-f]{4}|[^'\n]{1,2})'/.test(hud)) fail(`updateHud draws a destroyed seat's score as a character, not as UI_IC.wreck`);
+  else ok(`updateHud draws a destroyed seat's score as the drawn UI_IC.wreck`);
 }
 
 // ---- 2. LANDSCAPE IS ABSOLUTE ------------------------------------------------

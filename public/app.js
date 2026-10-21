@@ -163,9 +163,16 @@ const UI_IC = {
   shieldIc: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.4l8 3v6.2c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10V5.4z"/></svg>',
   coin: '<svg viewBox="0 0 24 24" fill="currentColor"><ellipse cx="10" cy="16.6" rx="7.6" ry="3.6"/><ellipse cx="10" cy="12.8" rx="7.6" ry="3.6"/><ellipse cx="14" cy="8" rx="7.6" ry="3.6"/><ellipse cx="14" cy="7" rx="7.6" ry="3.4" fill="#ffd97a"/></svg>',
   // The menu handle on an in-match player card. Three drawn dots, never a
-  // horizontal ellipsis character: test/house-rules.mjs rejects seven glyph
-  // ranges and this file is one of the nine it reads.
+  // horizontal ellipsis character: test/house-rules.mjs reads this file and
+  // rejects seven glyph ranges in it.
   more: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.2" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="18.8" cy="12" r="1.9"/></svg>',
+  // A destroyed seat's score. A drawn mark in place of a glyph, for the same
+  // reason as the handle above: the skull character it replaces sat in that
+  // score as a four-digit escape, which the house rules did not decode until
+  // build 10. Rounded cranium, eye sockets cut out by the even-odd rule, a
+  // jaw with three tooth notches; the walls beside and between the sockets
+  // are 2.3 wide, the lock's stroke weight.
+  wreck: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M12 2.2c4.9 0 8.6 3.5 8.6 8.2 0 2.8-1.2 4.9-3.05 6.1v4.7c0 .35-.25.6-.6.6H15.9v-3.2h-1.5v3.2h-1.65v-3.2h-1.5v3.2H9.6v-3.2H8.1v3.2H7.05c-.35 0-.6-.25-.6-.6v-4.7C4.6 15.3 3.4 13.2 3.4 10.4c0-4.7 3.7-8.2 8.6-8.2zM5.75 11.3a2.55 2.9 0 1 0 5.1 0 2.55 2.9 0 1 0-5.1 0zm7.4 0a2.55 2.9 0 1 0 5.1 0 2.55 2.9 0 1 0-5.1 0z"/></svg>',
 };
 
 const ICONS = {
@@ -4097,7 +4104,11 @@ function updateHud() {
       continue;
     }
     el.querySelector('.hpbar').style.display = '';
-    el.querySelector('.score').textContent = dead ? '\u2620' : hp;
+    // A destroyed seat's score is the drawn skull, never a character: the
+    // glyph that stood here was an emoji, which this UI does not use. The
+    // span names it for a screen reader, since the drawing itself is hidden
+    // from one.
+    el.querySelector('.score').innerHTML = dead ? '<span class="wreck-ic" role="img" aria-label="Destroyed">' + UI_IC.wreck + '</span>' : String(hp);
     el.querySelector('.shots').textContent = 'HEALTH';
     const bar = el.querySelector('.hpbar i');
     const cap = (S.hpMax && S.hpMax[i]) || S.maxHp;

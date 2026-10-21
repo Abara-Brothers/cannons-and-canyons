@@ -332,6 +332,10 @@ html { background: var(--bg); }
 .score-row.n3 .score, .score-row.n4 .score { font-size: 18px; }
 .score-row.n3 .pname, .score-row.n4 .pname { font-size: 11px; }
 .score-row.n4 .shots { display: none; }
+/* A destroyed seat's drawn skull (UI_IC.wreck) sits on the score line in em,
+   so it follows every score size, the compact 15px included, and takes the
+   dead card's colour through currentColor. */
+.score .wreck-ic svg { width: .9em; height: .9em; display: inline-block; vertical-align: -.08em; }
 .turnbox { text-align: center; }
 .clock { font-size: 22px; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1; }
 .clock.low { color: var(--p1); animation: pulse .6s ease-in-out infinite; }
