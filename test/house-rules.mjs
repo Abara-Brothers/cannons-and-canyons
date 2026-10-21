@@ -269,7 +269,12 @@ const UI_FILES = ['public/index.html', 'public/app.js', 'public/bay.js', 'public
 // room-engine.js joined the list when the room/turn engine came out of
 // server.js: it is the file most likely to regress, because the obvious way to
 // add a server-side feature to it is to reach for a Node builtin.
-for (const file of ['public/game-core.js', 'public/room-engine.js']) {
+//
+// The World Boss's shared modules joined it for the same reason (spec 9.9):
+// the server imports public/wb/wb-const.js and public/wb/arena-ground.js, and
+// so does the client, so a Node builtin in either would keep the server's
+// fight running while every phone's fight failed to load.
+for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/wb-const.js', 'public/wb/arena-ground.js']) {
   const src = read(file);
   const bad = [];
   src.split('\n').forEach((line, i) => {

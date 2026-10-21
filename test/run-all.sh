@@ -260,6 +260,11 @@ run hitbox node test/hitbox.mjs
 # shots are held to hashes recorded before game-core.js changed, so no other
 # mode moves by a byte. Headless.
 run game_core_wb node test/game_core_wb.mjs
+# The World Boss's shared constants and its widened ground (spec 3.7, 5.4):
+# the approved frame's ground held to samples of the owner-approved preview,
+# the provisional extensions, Skyline's gaps, the bands, the 50 lanes, the
+# crater call and the snapshot's terrain encoding. Headless.
+run wb_ground node test/wb_ground.mjs
 run golf_hazards node test/golf_hazards.mjs
 
 if [ "$REMOTE" = "1" ]; then
