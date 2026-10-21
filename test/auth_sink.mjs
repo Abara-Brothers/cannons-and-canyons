@@ -57,10 +57,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // HONEST: written by this server, so the display form still normalises to the
 // key beside it. TAMPERED: the same key, with the display string swapped for
 // something the server never validated — the exact row the attack produces.
-const HONEST_ID = '11111111-1111-4111-8111-111111111111';
-const TAMPER_ID = '22222222-2222-4222-8222-222222222222';
-const SLOW_ID = '33333333-3333-4333-8333-333333333333';
-const ODD_ID = '66666666-6666-4666-8666-666666666666';
+const HONEST_ID = '00000000-0000-4000-8000-00000000001c';
+const TAMPER_ID = '00000000-0000-4000-8000-00000000001d';
+const SLOW_ID = '00000000-0000-4000-8000-00000000001e';
+const ODD_ID = '00000000-0000-4000-8000-000000000021';
 const HONEST = 'Marguerite Vale';
 const KEY = 'marguerite vale';
 const SLOW = 'Wren Delacroix';
@@ -98,19 +98,19 @@ const ROWS = {
 // block on it END TO END, through the real socket, the real interception seam
 // and the real store, because a test that calls the handler directly can pass
 // while the path that reaches it is broken.
-const GUEST_ID = '44444444-4444-4444-8444-444444444444';
+const GUEST_ID = '00000000-0000-4000-8000-00000000001f';
 // An account section 10 deletes. Only its sockets may change when it goes.
-const DOOMED_ID = '55555555-5555-4555-8555-555555555555';
+const DOOMED_ID = '00000000-0000-4000-8000-000000000020';
 // A SECOND ANONYMOUS ACCOUNT, with a profile row but no name (case 11): the
 // target of a report against a guest's typed name, which only the seat proves.
-const NAMELESS_ID = '77777777-7777-4777-8777-777777777777';
+const NAMELESS_ID = '00000000-0000-4000-8000-000000000022';
 ROWS[NAMELESS_ID] = { id: NAMELESS_ID, callsign: null, friend_code: 'ABC238', callsign_key: null, callsign_set_at: null };
 // A GREEK KEY WHOSE COLUMN WAS PATCHED TO A MIXTURE OF CAPITALS (case 2b,
 // round 2 fix). The key is eta upsilon epsilon nu alpha; the column lower-
 // cases onto it, so the old proof believed it, but its capitals read 'huena',
 // none of the key's own readings. Code points, because as glyphs the two
 // strings read as Latin words on the page.
-const GREEK_ID = '88888888-8888-4888-8888-888888888888';
+const GREEK_ID = '00000000-0000-4000-8000-000000000024';
 const GREEK_KEY = String.fromCodePoint(0x03B7, 0x03C5, 0x03B5, 0x03BD, 0x03B1);
 const GREEK_MIXED = String.fromCodePoint(0x0397, 0x03C5, 0x0395, 0x039D, 0x03B1);
 ROWS[GREEK_ID] = { id: GREEK_ID, callsign: GREEK_MIXED, friend_code: 'ABC239', callsign_key: GREEK_KEY, callsign_set_at: null };

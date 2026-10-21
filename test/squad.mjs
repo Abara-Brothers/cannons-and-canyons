@@ -89,7 +89,7 @@ const TERMS = ['badword'];
 // method that is not here, the layer's net would answer 'unavailable', and
 // the kind assertions below would fail loudly instead of passing quietly.
 const mkstore = () => { const st = { calls: [], async profileById(id) { st.calls.push(['profileById', id]); return null; } }; return st; };
-const UID = '11111111-1111-4111-8111-111111111111';
+const UID = '00000000-0000-4000-8000-00000000001c';
 
 const NOW = Date.parse('2026-09-22T09:00:00Z');
 const now = () => NOW;
@@ -371,11 +371,11 @@ const now = () => NOW;
 // that answered every query alike, a harness that supplied what the file was
 // missing — so the rule for every line below is: if the behaviour were
 // reverted, would this assertion fail?
-const SQA = '00000000-0000-4000-8000-5a0000000001';
-const SQB = '00000000-0000-4000-8000-5a0000000002';
-const SQC = '00000000-0000-4000-8000-5a0000000003';
-const SQD = '00000000-0000-4000-8000-5a0000000004';
-const SQE = '00000000-0000-4000-8000-5a0000000005';
+const SQA = '00000000-0000-4000-8000-000000000011';
+const SQB = '00000000-0000-4000-8000-000000000012';
+const SQC = '00000000-0000-4000-8000-000000000013';
+const SQD = '00000000-0000-4000-8000-000000000014';
+const SQE = '00000000-0000-4000-8000-000000000015';
 const SQCODE_RE = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/;
 
 let SQCLOCK = Date.parse('2026-09-22T10:00:00Z');
@@ -489,7 +489,7 @@ const noWs = (k, v) => (k === 'ws' || k === 'key' ? '<ref>' : v);
   // is refused with no squad, no index entry and no code spent — and a guest
   // already in a squad keeps it, because a refusal must cost nothing.
   const T = sqMachine();
-  const g = sqws(null), g2 = sqws('00000000-0000-4000-8000-a00000000009', true);
+  const g = sqws(null), g2 = sqws('00000000-0000-4000-8000-000000000018', true);
   const host = T.create(sqM(SQC, sqws(SQC)));
   T.join(host.code, sqG(g2));
   const spent = scriptCodeBytes([]);
@@ -1315,7 +1315,10 @@ const noWs = (k, v) => (k === 'ws' || k === 'key' ? '<ref>' : v);
   // AN ANONYMOUS ACCOUNT JOINS AS A GUEST. It has an account id (public/
   // cloud.js mints one for every player who saves), and that id is an
   // identity this feature must never spend or show: the row is id null.
-  const anon = sqws('00000000-0000-4000-8000-a00000000001', true);
+  // The leak check looks for the id's last twelve characters, so a copy with
+  // or without its dashes is caught alike.
+  const ANON_ACCT = '00000000-0000-4000-8000-000000000016';
+  const anon = sqws(ANON_ACCT, true);
   await S.handle(anon, { type: 'squad', op: 'join', code, name: 'G', skin: 'gold', id: 'a' });
   const arow = sqlast(anon, 'state');
   const seenBy = JSON.stringify(host.rx) + JSON.stringify(anon.rx);
@@ -1324,7 +1327,7 @@ const noWs = (k, v) => (k === 'ws' || k === 'key' ? '<ref>' : v);
     // guidelines allow, so the row shows the door's stand-in, not null.
     && JSON.stringify(unnamed(arow.members[1])) === JSON.stringify({ id: null, callsign: null, guest: true, online: true, ready: false, dropped: false })
     && standIns([arow.members[1].callsign])
-    && !seenBy.includes('a00000000001'))
+    && !seenBy.includes(ANON_ACCT.slice(-12)))
     ok('(h6) an anonymous account joins as a guest row — id null — and its account id reaches no screen');
   else fail('(h6) anonymous join: ' + JSON.stringify(arow));
   await S.handle(anon, { type: 'squad', op: 'leave' });
@@ -1523,7 +1526,7 @@ const noWs = (k, v) => (k === 'ws' || k === 'key' ? '<ref>' : v);
 {
   for (const [label, before, after] of [
     ['a socket that never said hello', [null, false], [SQB, false]],
-    ['an anonymous account upgraded in place', ['00000000-0000-4000-8000-a00000000002', true], ['00000000-0000-4000-8000-a00000000002', false]],
+    ['an anonymous account upgraded in place', ['00000000-0000-4000-8000-000000000017', true], ['00000000-0000-4000-8000-000000000017', false]],
   ]) {
     const st = sqstore(); const S = sqSocial(st);
     const wa = sqUp(S, sqws(SQA));

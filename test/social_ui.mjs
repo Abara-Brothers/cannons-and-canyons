@@ -123,8 +123,8 @@ const CASES = [
 // `return { id: u.id, anonymous: !!u.is_anonymous, … }`) and bay.js keys the
 // guest blocked list on it — a fixture without one would let an unkeyed reset
 // pass.
-const LINKED = `{ id: '00000000-0000-4000-8000-0000000000aa', anonymous: false, google: true, apple: false, email: 'me@example.com', accounts: [{ provider: 'google', email: 'me@example.com' }] }`;
-const GUEST = `{ id: '00000000-0000-4000-8000-0000000000bb', anonymous: true, google: false, apple: false, email: null, accounts: [] }`;
+const LINKED = `{ id: '00000000-0000-4000-8000-000000000006', anonymous: false, google: true, apple: false, email: 'me@example.com', accounts: [{ provider: 'google', email: 'me@example.com' }] }`;
+const GUEST = `{ id: '00000000-0000-4000-8000-000000000007', anonymous: true, google: false, apple: false, email: null, accounts: [] }`;
 
 // ---- page helpers ----------------------------------------------------------
 // Replace the live socket with a recorder. The real one is closed with its
@@ -907,7 +907,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   //     must reach the wire with it — a correlation number minted over the top
   //     would address the operation at nobody.
   await clearTx();
-  const uuid = '00000000-0000-4000-8000-0000ab000002';
+  const uuid = '00000000-0000-4000-8000-000000000010';
   const outbox = await ev(`(() => {
     const a = socialSend({ type: 'block', op: 'add', id: ${JSON.stringify(uuid)} }, () => {});
     const b = socialSend({ type: 'report', handle: '1a2b3c4d' }, () => {});
@@ -1127,19 +1127,19 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   // (resolution 18).
   const FSNAP = {
     empty: `{friends:[],requests:{in:[],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
-    some: `{friends:[{id:'11111111-1111-4111-8111-111111111111',callsign:'Bunker Nine',online:true},{id:'22222222-2222-4222-8222-222222222222',callsign:'Crater Two',online:false}],requests:{in:[],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
-    one: `{friends:[{id:'11111111-1111-4111-8111-111111111111',callsign:'Bunker Nine',online:false}],requests:{in:[],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
-    reqs: `{friends:[],requests:{in:[{id:'33333333-3333-4333-8333-333333333333',callsign:'Dune Four'}],out:[{id:'44444444-4444-4444-8444-444444444444',callsign:'Echo Five'}]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
-    blocked: `{friends:[],requests:{in:[],out:[]},blocked:[{id:'55555555-5555-4555-8555-555555555555',callsign:'Rude Name'}],friendCode:'ABC234',callsign:'Anvil Six'}`,
-    hostile: `{friends:[{id:'66666666-6666-4666-8666-666666666666',callsign:'<img src=x onerror=window.__pwned=1>',online:false}],requests:{in:[],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
+    some: `{friends:[{id:'00000000-0000-4000-8000-00000000001c',callsign:'Bunker Nine',online:true},{id:'00000000-0000-4000-8000-00000000001d',callsign:'Crater Two',online:false}],requests:{in:[],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
+    one: `{friends:[{id:'00000000-0000-4000-8000-00000000001c',callsign:'Bunker Nine',online:false}],requests:{in:[],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
+    reqs: `{friends:[],requests:{in:[{id:'00000000-0000-4000-8000-00000000001e',callsign:'Dune Four'}],out:[{id:'00000000-0000-4000-8000-00000000001f',callsign:'Echo Five'}]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
+    blocked: `{friends:[],requests:{in:[],out:[]},blocked:[{id:'00000000-0000-4000-8000-000000000020',callsign:'Rude Name'}],friendCode:'ABC234',callsign:'Anvil Six'}`,
+    hostile: `{friends:[{id:'00000000-0000-4000-8000-000000000021',callsign:'<img src=x onerror=window.__pwned=1>',online:false}],requests:{in:[],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
     // callsign NULL, which server/social.js really sends: displayName returns
     // null for a name it cannot prove and for one blocklisted after it was
     // stored — the very case the report path exists for.
-    noname: `{friends:[{id:'77777777-7777-4777-8777-777777777777',callsign:null,online:false}],requests:{in:[],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
+    noname: `{friends:[{id:'00000000-0000-4000-8000-000000000022',callsign:null,online:false}],requests:{in:[],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`,
   };
-  const NONAME = '77777777-7777-4777-8777-777777777777';
-  const BOB = '11111111-1111-4111-8111-111111111111';
-  const CARA = '22222222-2222-4222-8222-222222222222';
+  const NONAME = '00000000-0000-4000-8000-000000000022';
+  const BOB = '00000000-0000-4000-8000-00000000001c';
+  const CARA = '00000000-0000-4000-8000-00000000001d';
   // snapExpr may be the string 'null' — the third state, which is the whole point.
   const arm = async (snapExpr, who = 'in', connected = true) => {
     await ev(`(() => {
@@ -1430,17 +1430,17 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
       && fv.notes.includes('1 request waiting for an answer.'))
     ok(`${V}: friends — an incoming request gets its own section, an outgoing one gets a line`);
   else fail(`${V}: friends requests ${JSON.stringify(fv)}`);
-  await click('#bay [data-fr="acc:33333333-3333-4333-8333-333333333333"]');
+  await click('#bay [data-fr="acc:00000000-0000-4000-8000-00000000001e"]');
   await sleep(60);
   fq = await tx();
-  if (fq.length === 1 && fq[0].type === 'friend' && fq[0].op === 'accept' && fq[0].from === '33333333-3333-4333-8333-333333333333')
+  if (fq.length === 1 && fq[0].type === 'friend' && fq[0].op === 'accept' && fq[0].from === '00000000-0000-4000-8000-00000000001e')
     ok(`${V}: friends — Accept sends {friend, accept, from}`);
   else fail(`${V}: accept frame ${JSON.stringify(fq)}`);
   await clearTx();
-  await click('#bay [data-fr="dec:33333333-3333-4333-8333-333333333333"]');
+  await click('#bay [data-fr="dec:00000000-0000-4000-8000-00000000001e"]');
   await sleep(60);
   fq = await tx();
-  if (fq.length === 1 && fq[0].type === 'friend' && fq[0].op === 'decline' && fq[0].from === '33333333-3333-4333-8333-333333333333')
+  if (fq.length === 1 && fq[0].type === 'friend' && fq[0].op === 'decline' && fq[0].from === '00000000-0000-4000-8000-00000000001e')
     ok(`${V}: friends — Ignore sends {friend, decline, from}`);
   else fail(`${V}: decline frame ${JSON.stringify(fq)}`);
   // ---- 27b. AND A REFUSAL LANDS IN THE COLUMN THAT WAS TAPPED. Every one of
@@ -1466,7 +1466,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   //      {friend, withdraw, to}; the row leaves on the server's panel push,
   //      as an answered request does; and a refusal is said in column 2,
   //      beside the requests, in this op's own words.
-  const ECHO = '44444444-4444-4444-8444-444444444444';
+  const ECHO = '00000000-0000-4000-8000-00000000001f';
   const outRows = () => ev(`(() => {
     const col = document.querySelectorAll('#bay .fcol')[1];
     const note = [...col.querySelectorAll('.fnote')].find((e) => /waiting for an answer/.test(e.textContent));
@@ -1500,7 +1500,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
     ok(`${V}: friends — Cancel sends {friend, withdraw, to}`);
   else fail(`${V}: withdraw frame ${JSON.stringify(fq)}`);
   await answer(`(fv) => fv.type === 'friend' && fv.op === 'withdraw'`, { type: 'friend', op: 'withdraw', ok: true });
-  await ev(`(() => { handle({ type: 'friends', friends: [], requests: { in: [{ id: '33333333-3333-4333-8333-333333333333', callsign: 'Dune Four' }], out: [] }, blocked: [], friendCode: 'ABC234', callsign: 'Anvil Six' }); return true; })()`);
+  await ev(`(() => { handle({ type: 'friends', friends: [], requests: { in: [{ id: '00000000-0000-4000-8000-00000000001e', callsign: 'Dune Four' }], out: [] }, blocked: [], friendCode: 'ABC234', callsign: 'Anvil Six' }); return true; })()`);
   await sleep(60);
   wo = await outRows();
   fv = await scr();
@@ -1533,7 +1533,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   // over, so the sent rows are capped at two and scroll: nothing overflows the
   // frame, and at least one friend card stays in view. Measured here and, on
   // the 667x375 pass, at 812x375 too (the iPhone X class landscape).
-  const MANY = `{friends:[{id:'11111111-1111-4111-8111-111111111111',callsign:'Bunker Nine',online:true},{id:'22222222-2222-4222-8222-222222222222',callsign:'Crater Two',online:false},{id:'66666666-6666-4666-8666-666666666666',callsign:'Fjord Six',online:false}],requests:{in:[{id:'33333333-3333-4333-8333-333333333333',callsign:'Dune Four'}],out:[${[1, 2, 3, 4, 5].map((n) => `{id:'4444444${n}-4444-4444-8444-444444444444',callsign:'Sent Number ${n}'}`).join(',')}]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`;
+  const MANY = `{friends:[{id:'00000000-0000-4000-8000-00000000001c',callsign:'Bunker Nine',online:true},{id:'00000000-0000-4000-8000-00000000001d',callsign:'Crater Two',online:false},{id:'00000000-0000-4000-8000-000000000021',callsign:'Fjord Six',online:false}],requests:{in:[{id:'00000000-0000-4000-8000-00000000001e',callsign:'Dune Four'}],out:[${[1, 2, 3, 4, 5].map((n) => `{id:'4444444${n}-4444-4444-8444-444444444444',callsign:'Sent Number ${n}'}`).join(',')}]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`;
   const manyGeo = () => ev(`(() => {
     const body = document.querySelector('#bay .pbody').getBoundingClientRect();
     const cols = document.querySelector('#bay .cols').getBoundingClientRect();
@@ -1819,17 +1819,17 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   if (fv.lbls.includes('Blocked · 1') && fv.cards.includes('Rude Name') && fv.menus === 0)
     ok(`${V}: friends — the blocked list names them and offers no menu (you have already acted)`);
   else fail(`${V}: blocked list ${JSON.stringify(fv)}`);
-  await click('#bay [data-fr="unblock:55555555-5555-4555-8555-555555555555"]');
+  await click('#bay [data-fr="unblock:00000000-0000-4000-8000-000000000020"]');
   await sleep(60);
   fq = await tx();
-  if (fq.length === 1 && fq[0].type === 'block' && fq[0].op === 'remove' && fq[0].id === '55555555-5555-4555-8555-555555555555')
+  if (fq.length === 1 && fq[0].type === 'block' && fq[0].op === 'remove' && fq[0].id === '00000000-0000-4000-8000-000000000020')
     ok(`${V}: friends — Unblock sends {block, remove, id}`);
   else fail(`${V}: unblock frame ${JSON.stringify(fq)}`);
   await answer(`(fv) => fv.type === 'block' && fv.op === 'remove'`, { type: 'block', op: 'remove', ok: true });
   if ((await toasts()).includes('Unblocked.')) ok(`${V}: friends — an unblock is confirmed out loud`);
   else fail(`${V}: unblock toast ${JSON.stringify(await toasts())}`);
   // and a REFUSED unblock is said in the blocked column, not two columns away
-  await click('#bay [data-fr="unblock:55555555-5555-4555-8555-555555555555"]');
+  await click('#bay [data-fr="unblock:00000000-0000-4000-8000-000000000020"]');
   await answer(`(fv) => fv.type === 'block' && fv.op === 'remove'`, { type: 'block', op: 'remove', error: 'unavailable' });
   ec = await errCols();
   // AND IT IS SAID AS AN UNBLOCK. 'block' was passed as the error kind for
@@ -1998,7 +1998,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   if (inflight.labels.join('|') === 'Loading' && inflight.off.join('|') === 'true' && (await tx()).length === sentBefore)
     ok(`${V}: guest — while the blocked-list read is in flight Retry reads Loading and is dead, and a tap sends nothing`);
   else fail(`${V}: guest in-flight retry ${JSON.stringify({ inflight, sentBefore, tx: await tx() })}`);
-  await answer(`(fv) => fv.type === 'block' && fv.op === 'list'`, { type: 'block', op: 'list', ok: true, blocked: [{ id: '55555555-5555-4555-8555-555555555555', callsign: 'Rude Name' }] });
+  await answer(`(fv) => fv.type === 'block' && fv.op === 'list'`, { type: 'block', op: 'list', ok: true, blocked: [{ id: '00000000-0000-4000-8000-000000000020', callsign: 'Rude Name' }] });
   fv = await scr();
   if (fv.cards.includes('Rude Name') && fv.lbls.includes('Blocked · 1'))
     ok(`${V}: guest — the blocked list is rendered from block op:'list'`);
@@ -2011,7 +2011,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
     ok(`${V}: guest — the blocked list's size is published for exportMyData, which has no snapshot to count`);
   else fail(`${V}: guest blocked count ${JSON.stringify(await ev('window.CC_SOCIAL_BLOCKED'))}`);
   await clearTx();
-  await click('#bay [data-fr="unblock:55555555-5555-4555-8555-555555555555"]');
+  await click('#bay [data-fr="unblock:00000000-0000-4000-8000-000000000020"]');
   await sleep(60);
   fq = await tx();
   if (fq.length === 1 && fq[0].type === 'block' && fq[0].op === 'remove')
@@ -2022,11 +2022,11 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   if (fq.filter((x) => x.type === 'block' && x.op === 'list').length === 1)
     ok(`${V}: guest — lifting a block re-reads the list, because no snapshot is ever pushed to a guest`);
   else fail(`${V}: guest re-read ${JSON.stringify(fq)}`);
-  await answer(`(fv) => fv.type === 'block' && fv.op === 'list'`, { type: 'block', op: 'list', ok: true, blocked: [{ id: '55555555-5555-4555-8555-555555555555', callsign: 'Rude Name' }] });
+  await answer(`(fv) => fv.type === 'block' && fv.op === 'list'`, { type: 'block', op: 'list', ok: true, blocked: [{ id: '00000000-0000-4000-8000-000000000020', callsign: 'Rude Name' }] });
   // ---- 38b. A GUEST'S REFUSED UNBLOCK HAS SOMEWHERE TO LAND. It wrote into
   //      fr.ferr, and a guest is never shown the column that renders it: the
   //      button was simply dead, with no sentence anywhere on the page.
-  await click('#bay [data-fr="unblock:55555555-5555-4555-8555-555555555555"]');
+  await click('#bay [data-fr="unblock:00000000-0000-4000-8000-000000000020"]');
   await answer(`(fv) => fv.type === 'block' && fv.op === 'remove'`, { type: 'block', op: 'remove', error: 'unavailable' });
   ec = await errCols();
   const gberr = ec.filter((x) => x.text === 'Unblocking is not available right now. Try again later.');
@@ -2065,7 +2065,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   // That half must keep working: the list belongs to the guest who asked for it.
   const flip = await ev(`(() => {
     window.__tx.length = 0;
-    window.CC_ACCOUNT = Object.assign({}, window.CC_ACCOUNT, { id: 'ffffffff-0000-4000-8000-00000000ffff' });
+    window.CC_ACCOUNT = Object.assign({}, window.CC_ACCOUNT, { id: '00000000-0000-4000-8000-00000000002f' });
     document.dispatchEvent(new CustomEvent('cc:account'));
     return { asked: window.__tx.filter((f) => f.type === 'block' && f.op === 'list').length,
              cards: [...document.querySelectorAll('#bay .pcd .sn')].map((e) => e.textContent.trim()) };
@@ -2083,7 +2083,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   else fail(`${V}: guest list refusal ${JSON.stringify(gw)}`);
   await clearTx();
   await click('#bay [data-fr="retry"]');
-  await answer(`(fv) => fv.type === 'block' && fv.op === 'list'`, { type: 'block', op: 'list', ok: true, blocked: [{ id: '55555555-5555-4555-8555-555555555555', callsign: 'Rude Name' }] });
+  await answer(`(fv) => fv.type === 'block' && fv.op === 'list'`, { type: 'block', op: 'list', ok: true, blocked: [{ id: '00000000-0000-4000-8000-000000000020', callsign: 'Rude Name' }] });
   await clearTx();
   const resumes = await ev(`(() => {
     document.dispatchEvent(new CustomEvent('cc:account'));
@@ -2108,7 +2108,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   // signed out and back in as somebody else. A brand-new id, so this is a flip
   // whatever the checks above left behind.
   const dropped = await ev(`(() => {
-    window.CC_ACCOUNT = Object.assign({}, ${LINKED}, { id: '00000000-0000-4000-8000-0000000000cc' });
+    window.CC_ACCOUNT = Object.assign({}, ${LINKED}, { id: '00000000-0000-4000-8000-000000000008' });
     document.dispatchEvent(new CustomEvent('cc:account'));
     const m = document.getElementById('pmenu');
     return { open: !!(m && !m.hidden), html: m ? m.innerHTML.length : -1 };
@@ -2206,7 +2206,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
   //      window's friends column is the invite sheet's Friends tab, which an
   //      empty seat's "+ Invite" opens -- so the player is put in a squad of
   //      one first -- and Back from the Friends screen returns to that sheet.
-  const MIXED = `{friends:[{id:'22222222-2222-4222-8222-222222222222',callsign:'Crater Two',online:false},{id:'11111111-1111-4111-8111-111111111111',callsign:'Bunker Nine',online:true},{id:'66666666-6666-4666-8666-666666666666',callsign:'Fjord Six',online:true}],requests:{in:[{id:'33333333-3333-4333-8333-333333333333',callsign:'Dune Four'}],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`;
+  const MIXED = `{friends:[{id:'00000000-0000-4000-8000-00000000001d',callsign:'Crater Two',online:false},{id:'00000000-0000-4000-8000-00000000001c',callsign:'Bunker Nine',online:true},{id:'00000000-0000-4000-8000-000000000021',callsign:'Fjord Six',online:true}],requests:{in:[{id:'00000000-0000-4000-8000-00000000001e',callsign:'Dune Four'}],out:[]},blocked:[],friendCode:'ABC234',callsign:'Anvil Six'}`;
   await arm(MIXED);
   const sqf = await ev(`(() => {
     Bay.show('home');
@@ -2215,8 +2215,8 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
     const out = { box: rows('#bay .sqx .sqbf .sqfr'), head: (document.querySelector('#bay .sqx .sqbf .sqh') || {}).textContent };
     document.querySelector('#bay .sqx [data-go="squad"]').click();
     out.scr1 = $('bay').dataset.scr;
-    handle({ type: 'squad', op: 'state', code: 'QK7T', leader: '00000000-0000-4000-8000-0000000000aa', mode: 'duel', tees: null, max: null, you: 0, held: true,
-      members: [{ id: '00000000-0000-4000-8000-0000000000aa', rid: 'a1000000000000000000000000000000', callsign: 'Anvil Six', guest: false, online: true, ready: false, dropped: false }],
+    handle({ type: 'squad', op: 'state', code: 'QK7T', leader: '00000000-0000-4000-8000-000000000006', mode: 'duel', tees: null, max: null, you: 0, held: true,
+      members: [{ id: '00000000-0000-4000-8000-000000000006', rid: 'a1000000000000000000000000000000', callsign: 'Anvil Six', guest: false, online: true, ready: false, dropped: false }],
       fits: { duel: false, ffa: false, boss: true, aliens: true, golf: true } });
     const seat = document.querySelector('#bay .sqopen [data-sq="sheet:friends"]');
     if (seat) seat.click();
@@ -2237,7 +2237,7 @@ for (const [w, h] of [[932, 430], [667, 375]]) {
     ok(`${V}: the box lists the friends online with Invite; the window's invite sheet lists every friend online first, with Invite, and the request; Add friend opens Friends, whose Back returns to the sheet`);
   else fail(`${V}: squad friends ${JSON.stringify(sqf)}`);
   // The same frames as this screen's own Accept and Ignore.
-  const DUNE = '33333333-3333-4333-8333-333333333333';
+  const DUNE = '00000000-0000-4000-8000-00000000001e';
   await ev(`(window.__tx.length = 0, true)`);
   await click(`#sqWin-friends [data-sq="decline:${DUNE}"]`); await sleep(40);
   const winDec = await calls('friend');

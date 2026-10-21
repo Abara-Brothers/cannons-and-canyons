@@ -99,9 +99,9 @@ const ev = async (expr) => { const r = await send('Runtime.evaluate', { expressi
 await send('Page.enable');
 await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__ccNoIntro = true;' });
 
-const ME = '00000000-0000-4000-8000-0000000000aa';
+const ME = '00000000-0000-4000-8000-000000000006';
 const LINKED = `{ id: '${ME}', anonymous: false, google: true, apple: false, email: 'me@example.com', accounts: [{ provider: 'google', email: 'me@example.com' }] }`;
-const GUEST  = `{ id: '00000000-0000-4000-8000-0000000000bb', anonymous: true, google: false, apple: false, email: null, accounts: [] }`;
+const GUEST  = `{ id: '00000000-0000-4000-8000-000000000007', anonymous: true, google: false, apple: false, email: null, accounts: [] }`;
 const ACC = { in: LINKED, guest: GUEST, out: 'null' };
 
 // The socket becomes a recorder. The real one is closed with its handlers
@@ -608,7 +608,7 @@ if (want('t8')) try {
     //      id-less frame. A box that only reads its own answers never sees a
     //      friend join.
     const push = async (patch) => { await ev(`(handle(Object.assign({ type: 'squad' }, ${JSON.stringify(patch)})), true)`); await sleep(80); };
-    const THIRD = M({ id: '00000000-0000-4000-8000-0000000000cc', callsign: 'Steel Mule' });
+    const THIRD = M({ id: '00000000-0000-4000-8000-000000000008', callsign: 'Steel Mule' });
     await push({ ...SNAP, members: [...SNAP.members, THIRD] });
     const p1 = await box();
     if (p1 && p1.count === '3/4' && p1.text.includes('Steel Mule') && JSON.stringify(await slot()) === '{"code":"BKPQ","n":3}')
@@ -1033,7 +1033,7 @@ if (want('t8')) try {
     // (f) A PLAYER WITH NO ACCOUNT WHO ENTERS A SQUAD CODE IS IN IT (D11), and
     //     sees it. With no squad in hand such a player asks nothing: their
     //     squad is keyed to the socket they joined on.
-    const GSNAP = { ...SNAP, you: 1, members: [M({ id: '00000000-0000-4000-8000-0000000000cc', callsign: 'Steel Mule' }), M({ guest: true })] };
+    const GSNAP = { ...SNAP, you: 1, members: [M({ id: '00000000-0000-4000-8000-000000000008', callsign: 'Steel Mule' }), M({ guest: true })] };
     await clearTx(); await setWho('out');
     const outAsk = await squads();
     await enterCode('BKPQ'); await codeReply({ kind: 'squad' });
@@ -1087,7 +1087,7 @@ if (want('t8')) try {
     // cloudBoot BEFORE app.js sends the new identity's hello, and the server
     // answers a frame for whoever the socket was when it arrived: a resume sent
     // on the account event is answered for the account being left.
-    const OTHER = `{ id: '00000000-0000-4000-8000-0000000000cc', anonymous: false, google: true, apple: false, email: 'other@example.com', accounts: [{ provider: 'google', email: 'other@example.com' }] }`;
+    const OTHER = `{ id: '00000000-0000-4000-8000-000000000008', anonymous: false, google: true, apple: false, email: 'other@example.com', accounts: [{ provider: 'google', email: 'other@example.com' }] }`;
     const flipTo = (acc) => ev(`(() => { const b = $('accountBtn'); b.classList.remove('hidden'); b.dataset.state = 'in';
       window.CC_ACCOUNT = ${acc}; document.dispatchEvent(new CustomEvent('cc:account'));
       for (const f of window.__tx.filter((x) => x.type === 'friends')) handle({ type: 'friends', error: 'unavailable', id: f.id });
@@ -1426,8 +1426,8 @@ if (want('t8')) try {
 // A roster in these checks carries `held: true`, as every roster this server
 // puts in the slot does (D-UI-1): the box gates every squad control on it.
 if (want('t9')) try {
-  const T9_MULE = '00000000-0000-4000-8000-0000000000cc';
-  const T9_PIKE = '00000000-0000-4000-8000-0000000000dd';
+  const T9_MULE = '00000000-0000-4000-8000-000000000008';
+  const T9_PIKE = '00000000-0000-4000-8000-000000000009';
   // D-UI-3 (task 9's fix pass): EVERY ROW CARRIES `rid`, the server's handle
   // for that row, kept while the row stands and never given to another. A
   // fixture row that is the SAME ROW across pushes keeps its handle -- the three
@@ -1822,7 +1822,7 @@ if (want('t9')) try {
     //      player nobody can report. A GUEST row has no id to report, but the
     //      leader can still remove it.
     const A7G = T9R('e7');
-    await t9state({ members: [T9YOU({ ready: true }), T9M({ id: '00000000-0000-4000-8000-0000000000ee', callsign: null }), T9M({ guest: true, rid: A7G })] });
+    await t9state({ members: [T9YOU({ ready: true }), T9M({ id: '00000000-0000-4000-8000-00000000000a', callsign: null }), T9M({ guest: true, rid: A7G })] });
     const a7 = await t9box();
     if (a7 && a7.rows.length === 3 && a7.rows[1].name === 'No callsign' && a7.rows[1].menu && a7.rows[1].anon && a7.rows[1].kick
         && a7.rows[2].name === 'No callsign' && !a7.rows[2].menu && a7.rows[2].kick && a7.rows[2].kick.v === 'kick:' + A7G
@@ -1932,7 +1932,7 @@ if (want('t9')) try {
     else fail(`${V}: row without a rid ${JSON.stringify(a7b && a7b.rows[1])}`);
 
     // ---- A8. EVERY NAME GOES THROUGH esc(). Markup in a callsign arrives as text.
-    await t9state({ members: [T9YOU({ ready: true }), T9M({ id: '00000000-0000-4000-8000-0000000000ff', callsign: '<img src=x onerror=1>' })] });
+    await t9state({ members: [T9YOU({ ready: true }), T9M({ id: '00000000-0000-4000-8000-00000000000d', callsign: '<img src=x onerror=1>' })] });
     const a8 = await t9box();
     if (a8 && a8.rows.length === 2 && a8.rows[1].name === '<img src=x onerror=1>' && a8.rows[1].imgs === 0)
       ok(`${V}: a callsign carrying markup renders as text, not as an element`);
@@ -2102,7 +2102,7 @@ if (want('t9')) try {
     //      member_offline is also what a live row gets while the server checks
     //      the blocks of a player who just signed in (task 6), so it must not
     //      say anyone disconnected.
-    const NAMELESS = '00000000-0000-4000-8000-0000000000ee';
+    const NAMELESS = '00000000-0000-4000-8000-00000000000a';
     const says = [
       ['member_offline', 1, "Steel Mule isn't ready to start yet."],
       ['member_offline', 2, "A player isn't ready to start yet."],
@@ -2354,7 +2354,7 @@ if (want('t9')) try {
     //      (that squad could not be joined now anyway). A friend's invite
     //      (no id) and an id that is not an account id's shape get no menu.
     //      A block aimed at anybody else leaves the card where it is.
-    const STR = '0000000a-000b-400c-800d-00000000000e', OTHER = '0000000a-000b-400c-800d-00000000000f';
+    const STR = '00000000-0000-4000-8000-00000000001a', OTHER = '00000000-0000-4000-8000-00000000001b';
     const c2bCard = () => ev(`(() => { Bay.show('squad'); const i = document.querySelector('#bay .sqi'); if (!i || !i.getClientRects().length) return null;
       const m = i.querySelector('[data-pmenu]'); const r = (e) => e ? e.getBoundingClientRect() : null; const jb = r(i.querySelector('[data-sq^="join:"]')), mb = r(m);
       return { t: (i.querySelector('.sqit') || {}).textContent, menu: m ? { key: m.dataset.pmenu, kind: m.dataset.pmkind, label: m.getAttribute('aria-label'), h: +mb.height.toFixed(1), jh: +jb.height.toFixed(1), inside: mb.right <= i.getBoundingClientRect().right + 0.5 } : null,
@@ -2775,7 +2775,7 @@ if (want('t9')) try {
     //      rows a player can act on are the home box's, the friends online:
     //      there an Invite still creates the squad first. t9fr reads the sheet
     //      (opening it as a player does), or, given 'box', the home box.
-    const T9_NIA = '00000000-0000-4000-8000-000000000011', T9_GHOST = '00000000-0000-4000-8000-000000000012';
+    const T9_NIA = '00000000-0000-4000-8000-000000000003', T9_GHOST = '00000000-0000-4000-8000-000000000004';
     const FR9 = { friends: [{ id: T9_MULE, callsign: 'Steel Mule', online: true }, { id: T9_PIKE, callsign: 'Ridge Pike', online: false },
       { id: T9_GHOST, callsign: null, online: true }], requests: { in: [{ id: T9_NIA, callsign: 'Nia Vale' }], out: [] },
       blocked: [], friendCode: 'AB12CD', callsign: null };
@@ -3415,8 +3415,8 @@ if (want('t9')) try {
 // delegated listener. Frames are filtered by TYPE, never counted whole: a
 // sign-in also starts a friends read that lands in the same recorder.
 if (want('t11')) try {
-  const T11_MULE = '00000000-0000-4000-8000-0000000000cc';
-  const T11_PIKE = '00000000-0000-4000-8000-0000000000dd';
+  const T11_MULE = '00000000-0000-4000-8000-000000000008';
+  const T11_PIKE = '00000000-0000-4000-8000-000000000009';
   const T11R = (tag) => (tag + '0'.repeat(32)).slice(0, 32);
   const t11m = (id, callsign, rid, o) => Object.assign({ id, rid: T11R(rid), callsign, guest: false, online: true, ready: false, dropped: false }, o);
   const T11YOU = (o) => t11m(ME, 'Dusty Crag', 'a1', o);
@@ -4051,7 +4051,7 @@ if (want('t11')) try {
 // shown RED with the matching part of the fix reverted. One viewport: these are
 // behaviours, not layout.
 if (want('w')) try {
-  const W2_MULE = '00000000-0000-4000-8000-0000000000cc';
+  const W2_MULE = '00000000-0000-4000-8000-000000000008';
   const W2R = (tag) => (tag + '0'.repeat(32)).slice(0, 32);
   const W2GK = 'ab'.repeat(16);
   const w2m = (id, callsign, rid, o) => Object.assign({ id, rid: W2R(rid), callsign, guest: id === null, online: true, ready: false, dropped: false }, o);
@@ -4215,9 +4215,9 @@ if (want('w')) try {
 // roster goes in through the real handle(), every tap through the real
 // delegated listener.
 if (want('u3')) try {
-  const U3_MULE = '00000000-0000-4000-8000-0000000000cc';
-  const U3_PIKE = '00000000-0000-4000-8000-0000000000dd';
-  const U3_NAMELESS = '00000000-0000-4000-8000-0000000000ee';
+  const U3_MULE = '00000000-0000-4000-8000-000000000008';
+  const U3_PIKE = '00000000-0000-4000-8000-000000000009';
+  const U3_NAMELESS = '00000000-0000-4000-8000-00000000000a';
   const U3R = (tag) => (tag + '0'.repeat(32)).slice(0, 32);
   const u3m = (id, callsign, rid, o) => Object.assign({ id, rid: U3R(rid), callsign, guest: false, online: true, ready: false, dropped: false }, o);
   const U3YOU = (o) => u3m(ME, 'Dusty Crag', 'a1', o);
@@ -4486,10 +4486,10 @@ if (want('u3')) try {
 // 874x402 (iPhone landscape) and 667x375 (the smallest). Every roster goes in
 // through the real handle(), every tap through the real delegated listener.
 if (want('u4')) try {
-  const U4_MULE = '00000000-0000-4000-8000-0000000000cc';
-  const U4_PIKE = '00000000-0000-4000-8000-0000000000dd';
-  const U4_NIA = '00000000-0000-4000-8000-000000000011';
-  const U4_KIT = '00000000-0000-4000-8000-000000000013';
+  const U4_MULE = '00000000-0000-4000-8000-000000000008';
+  const U4_PIKE = '00000000-0000-4000-8000-000000000009';
+  const U4_NIA = '00000000-0000-4000-8000-000000000003';
+  const U4_KIT = '00000000-0000-4000-8000-000000000005';
   const U4R = (tag) => (tag + '0'.repeat(32)).slice(0, 32);
   const u4m = (id, callsign, rid, o) => Object.assign({ id, rid: U4R(rid), callsign, guest: false, online: true, ready: false, dropped: false }, o);
   const U4YOU = (o) => u4m(ME, 'Dusty Crag', 'a1', o);
@@ -4830,8 +4830,8 @@ if (want('u4')) try {
 //   F6  the window's dead Copy and Share look dead;
 //   F7  the field manual's player counts are the modes' own (golf 1-4).
 if (want('u8')) try {
-  const U8_MULE = '00000000-0000-4000-8000-0000000000cc';
-  const U8_PIKE = '00000000-0000-4000-8000-0000000000dd';
+  const U8_MULE = '00000000-0000-4000-8000-000000000008';
+  const U8_PIKE = '00000000-0000-4000-8000-000000000009';
   const U8R = (tag) => (tag + '0'.repeat(32)).slice(0, 32);
   const u8m = (id, callsign, rid, o) => Object.assign({ id, rid: U8R(rid), callsign, guest: false, online: true, ready: false, dropped: false }, o);
   const U8YOU = (o) => u8m(ME, 'Dusty Crag', 'a1', o);
@@ -5254,10 +5254,10 @@ if (want('v3')) try {
   // is never the focused window, and a field's focusin is what starts the
   // keyboard lift (P8).
   await send('Emulation.setFocusEmulationEnabled', { enabled: true });
-  const V3_MULE = '00000000-0000-4000-8000-0000000000cc';
-  const V3_PIKE = '00000000-0000-4000-8000-0000000000dd';
-  const V3_NIA = '00000000-0000-4000-8000-000000000011';
-  const V3_KIT = '00000000-0000-4000-8000-000000000013';
+  const V3_MULE = '00000000-0000-4000-8000-000000000008';
+  const V3_PIKE = '00000000-0000-4000-8000-000000000009';
+  const V3_NIA = '00000000-0000-4000-8000-000000000003';
+  const V3_KIT = '00000000-0000-4000-8000-000000000005';
   const V3R = (tag) => (tag + '0'.repeat(32)).slice(0, 32);
   const v3m = (id, callsign, rid, o) => Object.assign({ id, rid: V3R(rid), callsign, guest: false, online: true, ready: false, dropped: false }, o);
   const V3YOU = (o) => v3m(ME, 'Dusty Crag', 'a1', o);
@@ -5740,8 +5740,8 @@ if (want('v3')) try {
 // of Rajdhani -- far wider -- and must hold there too, its status lines
 // wrapping where they must: a row that only fits by a pixel fails.
 if (want('sp')) try {
-  const SP_MULE = '00000000-0000-4000-8000-0000000000cc', SP_PIKE = '00000000-0000-4000-8000-0000000000dd';
-  const SP_NIA = '00000000-0000-4000-8000-000000000011', SP_WIDE = '00000000-0000-4000-8000-000000000012', SP_KIT = '00000000-0000-4000-8000-000000000013';
+  const SP_MULE = '00000000-0000-4000-8000-000000000008', SP_PIKE = '00000000-0000-4000-8000-000000000009';
+  const SP_NIA = '00000000-0000-4000-8000-000000000003', SP_WIDE = '00000000-0000-4000-8000-000000000004', SP_KIT = '00000000-0000-4000-8000-000000000005';
   const W16 = 'WWWWWWWWWWWWWWWW';
   const SPR = (tag) => (tag + '0'.repeat(32)).slice(0, 32);
   const spm = (id, callsign, rid, o) => Object.assign({ id, rid: SPR(rid), callsign, guest: false, online: true, ready: false, dropped: false }, o);

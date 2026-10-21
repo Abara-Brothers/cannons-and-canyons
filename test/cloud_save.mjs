@@ -26,7 +26,7 @@ const ok = (m) => console.log('  ok — ' + m);
 const fail = (m) => { out.errors.push(m); console.error('FAIL ' + m); };
 const SRC = fs.readFileSync(new URL('../public/cloud.js', import.meta.url), 'utf8');
 const SB = 'https://proj.supabase.co';
-const UID = '11111111-1111-4111-8111-111111111111';
+const UID = '00000000-0000-4000-8000-00000000001c';
 
 function mkStore() {
   const m = new Map();

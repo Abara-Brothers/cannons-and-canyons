@@ -67,9 +67,9 @@ const iso = (t) => new Date(t).toISOString();
 let seed = 12345;
 const pick = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
 
-const U1 = '11111111-1111-4111-8111-111111111111';
-const U2 = '22222222-2222-4222-8222-222222222222';
-const U3 = '33333333-3333-4333-8333-333333333333';
+const U1 = '00000000-0000-4000-8000-00000000001c';
+const U2 = '00000000-0000-4000-8000-00000000001d';
+const U3 = '00000000-0000-4000-8000-00000000001e';
 
 // ---- the fake table ------------------------------------------------------------
 // name_reservations as the migration makes it: name_key, secret_hash and
@@ -322,16 +322,16 @@ const secretOf = (r) => (r && typeof r.secret === 'string' ? r.secret : null);
     ok('C: an account with no row reserves its name on a row the account alone holds: no device secret is issued for it');
   else fail('C: new account row: ' + JSON.stringify({ n2, r2 }));
   // An account's row reserved elsewhere never takes this device's secret.
-  rowFor(w.table, 'Bold Coyote', { user_id: '44444444-4444-4444-8444-444444444444', linked: true });
+  rowFor(w.table, 'Bold Coyote', { user_id: '00000000-0000-4000-8000-00000000001f', linked: true });
   await w.res.refresh();
-  const n3 = await w.res.claim({ userId: '44444444-4444-4444-8444-444444444444', linked: true, name: 'Bold Coyote' });
+  const n3 = await w.res.claim({ userId: '00000000-0000-4000-8000-00000000001f', linked: true, name: 'Bold Coyote' });
   if (n3.name === 'Bold Coyote' && !n3.secret && byName(w.table, 'Bold Coyote').secret_hash === null && !w.table.calls.some(([c]) => c === 'attach'))
     ok('C: an account\'s row from another device is answered as it is, and no device secret is ever written onto it');
   else fail('C: no attach: ' + JSON.stringify({ n3, row: byName(w.table, 'Bold Coyote') }));
   // A row that still carries both (a table from before the check): its
   // secret is not believed for it.
   const both = 'B'.repeat(43);
-  w.table.rows.push({ id: ++w.table.seq, name: 'Lone Fuse', name_key: 'lone fuse', secret_hash: hashSecret(both), user_id: '55555555-5555-4555-8555-555555555555', linked: true, created_at: iso(clock), last_seen_at: iso(clock), reused: true });
+  w.table.rows.push({ id: ++w.table.seq, name: 'Lone Fuse', name_key: 'lone fuse', secret_hash: hashSecret(both), user_id: '00000000-0000-4000-8000-000000000020', linked: true, created_at: iso(clock), last_seen_at: iso(clock), reused: true });
   await w.res.refresh();
   const nb = await w.res.claim({ secret: both, name: 'Lone Fuse' });
   if (nb.ok && nb.name !== 'Lone Fuse' && nb.moved === 'taken' && secretOf(nb) && secretOf(nb) !== both)
@@ -349,7 +349,7 @@ const secretOf = (r) => (r && typeof r.secret === 'string' ? r.secret : null);
     ok('C: a linked account holding a chosen callsign is answered with it, and the row it had is released: one name per player');
   else fail('C: chosen: ' + JSON.stringify({ n4, rows: w.table.rows.map((r) => r.name) }));
   // An anonymous account is never answered "chosen", whatever the socket says.
-  const n5 = await w.res.claim({ userId: '66666666-6666-4666-8666-666666666666', linked: false, chosen: 'Marguerite Vale', name: 'Quiet Gunner' });
+  const n5 = await w.res.claim({ userId: '00000000-0000-4000-8000-000000000021', linked: false, chosen: 'Marguerite Vale', name: 'Quiet Gunner' });
   if (n5.name === 'Quiet Gunner' && !n5.chosen) ok('C: a chosen name on a guest\'s socket is ignored: only a linked account holds one');
   else fail('C: guest chosen: ' + JSON.stringify(n5));
 }
@@ -986,7 +986,7 @@ function wire(w) {
   const vw = world();
   await vw.res.refresh();
   // An account id with letters in it, so its capitals differ.
-  const UA = 'abcdef01-abcd-4abc-8abc-abcdefabcdef';
+  const UA = '00000000-0000-4000-8000-0000000000ab';
   const d = await vw.res.claim({ name: 'Grim Gulch' });
   const devBefore = vw.res.vouch({ secret: secretOf(d) });
   await vw.res.claim({ userId: UA, linked: true, secret: secretOf(d), name: 'Grim Gulch' });

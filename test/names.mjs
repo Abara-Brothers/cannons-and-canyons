@@ -101,7 +101,7 @@ setTimeout(() => { console.error(`FAIL names overran ${RUN_MS} ms -- a CDP peer 
 // USER_MS, as a real round trip to GoTrue does, so a frame sent straight after
 // a hello lands while the hello is still being verified.
 const USER_MS = 400;
-const CHOSEN_ID = '11111111-1111-4111-8111-111111111111', OTHER_ID = '22222222-2222-4222-8222-222222222222';
+const CHOSEN_ID = '00000000-0000-4000-8000-00000000001c', OTHER_ID = '00000000-0000-4000-8000-00000000001d';
 const CHOSEN = 'Marguerite Vale', OTHER = 'Wren Delacroix';
 const fresh = () => ({
   [CHOSEN_ID]: { id: CHOSEN_ID, callsign: CHOSEN, friend_code: 'ABC234', callsign_key: CHOSEN.toLowerCase(), callsign_set_at: null },
@@ -109,9 +109,9 @@ const fresh = () => ({
 });
 const SB = { rows: fresh(), friendsMs: 0 };
 // An ANONYMOUS account, for part H's move: a guest's first save.
-const ANON_ID = '33333333-3333-4333-8333-333333333333';
+const ANON_ID = '00000000-0000-4000-8000-00000000001e';
 // Two more anonymous accounts, for H7's change of account on one socket.
-const ANON2_ID = '44444444-4444-4444-8444-444444444444', ANON3_ID = '55555555-5555-4555-8555-555555555555';
+const ANON2_ID = '00000000-0000-4000-8000-00000000001f', ANON3_ID = '00000000-0000-4000-8000-000000000020';
 const ANONS = new Set([ANON_ID, ANON2_ID, ANON3_ID]);
 const TOKENS = { 'tok-chosen': CHOSEN_ID, 'tok-other': OTHER_ID, 'tok-late': OTHER_ID, 'tok-slow2': OTHER_ID, 'tok-anon': ANON_ID, 'tok-anon2': ANON2_ID, 'tok-anon3': ANON3_ID };
 // ROUND 3'S TABLE, name_reservations, as the migration makes it: name_key,
@@ -1263,7 +1263,7 @@ try {
       window.__W = { all, widest, faceOf, nodesWith, whole };
       return all.length;
     })()`;
-    const ME_W = '00000000-0000-4000-8000-0000000000aa';
+    const ME_W = '00000000-0000-4000-8000-000000000006';
     const LINKED_W = { id: ME_W, anonymous: false, google: true, apple: false, email: 'me@example.test', accounts: [{ provider: 'google', email: 'me@example.test' }] };
     // Every surface, drawn with `C` (a list of names), checked for each name
     // it should carry. `own` is the device's name. Returns what was cut.
@@ -1386,10 +1386,10 @@ try {
         const note = () => { for (const [n] of __W.nodesWith(document.body, M)) { const x = __W.faceOf(n.parentElement); f[JSON.stringify(x)] = x; } };
         $('nameInput').value = M; localStorage.setItem('pt_name', M);
         for (const scr of ['home', 'career', 'paint', 'settings', 'setup']) { Bay.show(scr); note(); }
-        window.CC_SOCIAL = { friends: [{ id: '00000000-0000-4000-8000-000000000101', callsign: M, online: true }], requests: { in: [{ id: '00000000-0000-4000-8000-000000000200', callsign: M }], out: [] }, blocked: [], friendCode: 'AB12CD', callsign: null };
+        window.CC_SOCIAL = { friends: [{ id: '00000000-0000-4000-8000-00000000000e', callsign: M, online: true }], requests: { in: [{ id: '00000000-0000-4000-8000-00000000000f', callsign: M }], out: [] }, blocked: [], friendCode: 'AB12CD', callsign: null };
         document.dispatchEvent(new Event('cc:social')); Bay.show('friends'); note();
         handle({ type: 'squad', op: 'state', code: 'QK7T', leader: '${ME_W}', mode: 'ffa', tees: null, max: null, you: 0, held: true,
-          members: [{ id: '${ME_W}', rid: 'r'.repeat(32), callsign: M, guest: false, online: true, ready: false, dropped: false }, { id: '00000000-0000-4000-8000-000000000101', rid: 's'.repeat(32), callsign: M, guest: false, online: true, ready: true, dropped: false }],
+          members: [{ id: '${ME_W}', rid: 'r'.repeat(32), callsign: M, guest: false, online: true, ready: false, dropped: false }, { id: '00000000-0000-4000-8000-00000000000e', rid: 's'.repeat(32), callsign: M, guest: false, online: true, ready: true, dropped: false }],
           fits: { duel: true, ffa: true, boss: true, aliens: true, golf: true } });
         Bay.show('home'); note(); Bay.show('squad'); note(); handle({ type: 'squad', op: 'ended', reason: 'left' });
         renderLobby({ code: 'ABCD', mode: 'ffa', max: 2, you: 0, host: 0, players: [{ name: M, handle: null }, { name: M, handle: 'h1' }] }); Bay.show('lobby'); note();

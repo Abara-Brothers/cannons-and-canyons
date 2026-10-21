@@ -67,20 +67,20 @@ const freePort = () => new Promise((res, rej) => {
 
 // Real uuids: server/store.js's mustUuid refuses anything else, so the readable
 // placeholder ids the older push suites use would throw before a query was made.
-const ALICE = '11111111-1111-4111-8111-111111111111';
-const BOB   = '22222222-2222-4222-8222-222222222222';
-const CAROL = '33333333-3333-4333-8333-333333333333';   // joins Bob's squad, is no friend of Alice
-const DAVE  = '44444444-4444-4444-8444-444444444444';   // Bob's friend, never enabled notifications
-const ERIN  = '55555555-5555-4555-8555-555555555555';   // Bob's friend, a browser and an iPhone only
-const FRANK = '66666666-6666-4666-8666-666666666666';   // Bob's friend, an Android phone only
-const GREG  = '77777777-7777-4777-8777-777777777777';   // Bob's friend, fifteen devices, three hostile browsers
-const HANK  = '88888888-8888-4888-8888-888888888888';   // Bob's friend, two iPhones Apple answers awkwardly
-const IVY   = '99999999-9999-4999-8999-999999999999';   // Bob's friend, two browsers at a host that is no push service
-const JADE  = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';   // Bob's friend, three browsers whose push services refuse
-const KAI   = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';   // Bob's friend, one browser behind 24 newer rows no host can use
-const LIV   = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';   // Bob's friend, one Android phone FCM says is gone
-const MAX   = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';   // the same, and blocks Carol: every invite to MAX is dropped
-const NED   = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';   // twelve Android phones, and a browser that is only the seat's
+const ALICE = '00000000-0000-4000-8000-00000000001c';
+const BOB   = '00000000-0000-4000-8000-00000000001d';
+const CAROL = '00000000-0000-4000-8000-00000000001e';   // joins Bob's squad, is no friend of Alice
+const DAVE  = '00000000-0000-4000-8000-00000000001f';   // Bob's friend, never enabled notifications
+const ERIN  = '00000000-0000-4000-8000-000000000020';   // Bob's friend, a browser and an iPhone only
+const FRANK = '00000000-0000-4000-8000-000000000021';   // Bob's friend, an Android phone only
+const GREG  = '00000000-0000-4000-8000-000000000022';   // Bob's friend, fifteen devices, three hostile browsers
+const HANK  = '00000000-0000-4000-8000-000000000024';   // Bob's friend, two iPhones Apple answers awkwardly
+const IVY   = '00000000-0000-4000-8000-000000000025';   // Bob's friend, two browsers at a host that is no push service
+const JADE  = '00000000-0000-4000-8000-000000000027';   // Bob's friend, three browsers whose push services refuse
+const KAI   = '00000000-0000-4000-8000-00000000002a';   // Bob's friend, one browser behind 24 newer rows no host can use
+const LIV   = '00000000-0000-4000-8000-00000000002b';   // Bob's friend, one Android phone FCM says is gone
+const MAX   = '00000000-0000-4000-8000-00000000002c';   // the same, and blocks Carol: every invite to MAX is dropped
+const NED   = '00000000-0000-4000-8000-00000000002d';   // twelve Android phones, and a browser that is only the seat's
 const TOKENS = { 'tok-alice': ALICE, 'tok-bob': BOB, 'tok-carol': CAROL, 'tok-ned': NED };
 // displayName() proves a name by re-deriving callsign_key from callsign, so
 // these pairs are what the server is entitled to believe. `state.bobKey` is

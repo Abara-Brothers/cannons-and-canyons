@@ -55,6 +55,20 @@ services:
       # key. Without it, native push is a no-op and web push is unaffected.
       - key: FIREBASE_SERVICE_ACCOUNT
         sync: false
+      # World Boss (build 10). WORLD_BOSS=off is the kill switch: set it on
+      # Render's Environment page and restart, and the schedule, the alerts and
+      # the timer stop for everyone with no code change; unset or `on` means
+      # enabled once its migration is in. WB_DEV_IDS holds the developers' account ids and
+      # WB_REVIEW_IDS App Review's (empty until a submission), comma-separated.
+      # The id lists are set on Render only, never in this file: the repository
+      # is public, an account id is what grants those powers, and house rule 27
+      # refuses any id-shaped string outside the tests.
+      - key: WORLD_BOSS
+        sync: false
+      - key: WB_DEV_IDS
+        sync: false
+      - key: WB_REVIEW_IDS
+        sync: false
 # NOTE (ISSUE-005, partially resolved 2026-08-04): the live service is on the
 # paid Starter plan, so idle spin-down and its 30-60s cold start are gone.
 # STILL OPEN: there is no staging service, and all match state lives in the

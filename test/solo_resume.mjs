@@ -455,7 +455,7 @@ try {
   // own click door after the notice's layer already exists, so the notice must
   // win by its own z-index, not by being the newer element.
   {
-    await ev(`(() => { const b = document.createElement('button'); b.id = 'tpm'; b.dataset.pmenu = '00000000-0000-4000-8000-000000000000'; b.dataset.pmkind = 'id'; b.dataset.pmname = 'Test Pilot';
+    await ev(`(() => { const b = document.createElement('button'); b.id = 'tpm'; b.dataset.pmenu = '00000000-0000-4000-8000-000000000001'; b.dataset.pmkind = 'id'; b.dataset.pmname = 'Test Pilot';
       b.textContent = 'menu'; document.getElementById('bay').appendChild(b); b.click(); return true; })()`);
     const pmUp = `(() => { const p = document.getElementById('pmenu'); return !!(p && !p.hidden && p.querySelector('.pmw')); })()`;
     const before = await ev(pmUp);

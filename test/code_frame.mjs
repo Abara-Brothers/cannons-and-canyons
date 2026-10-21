@@ -327,7 +327,7 @@ async function layerOff() {
 // stays pending), and the friends read model's friendship query (so a friends
 // frame stays running in the socket's queue). Hung requests are held open, not
 // refused, because a hang is the case the client's 12 s waiter cannot survive.
-const LINKED = '00000000-0000-4000-8000-c0de00000001';
+const LINKED = '00000000-0000-4000-8000-000000000019';
 const hung = { auth: 0, friends: 0 };
 const mockHandler = (req, res) => {
   const u = new URL(req.url, 'http://x');

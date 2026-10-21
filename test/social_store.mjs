@@ -22,8 +22,8 @@ const fail = (m) => { out.errors.push(m); console.error('FAIL ' + m); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 const A = '00000000-0000-4000-8000-00000000000a';   // sorts first
-const B = 'ffffffff-0000-4000-8000-00000000000b';   // sorts last
-const C = '7777aaaa-0000-4000-8000-00000000000c';   // sorts between
+const B = '00000000-0000-4000-8000-00000000002e';   // sorts last
+const C = '00000000-0000-4000-8000-000000000023';   // sorts between
 const COLS = 'id,callsign,friend_code,callsign_key,callsign_set_at';
 
 const ALL = [];                                     // every call any case made

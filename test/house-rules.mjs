@@ -2054,5 +2054,87 @@ for (const file of ['public/game-core.js', 'public/room-engine.js']) {
   else ok(`only the live game gets the live database: ${LIVE.length} live pages reach it, ${ELSEWHERE.length} others keep every call on their own origin, and all ${launchers} Chrome launchers under test/ and tools/ resolve no host but this machine`);
 }
 
+// ---- 27. NO ACCOUNT ID IN THE PUBLIC REPOSITORY (World Boss, 2026-10-21) ----
+// The World Boss (spec 9.9) gives a few accounts powers no player has: the
+// developers' (WB_DEV_IDS) start test fights and move the next spawn, and App
+// Review's (WB_REVIEW_IDS) opens a private test fight. An account id is what
+// grants them, and this repository is public. A public rule cannot name the
+// real ids it keeps out without publishing them itself, so it bans every
+// id-shaped string instead, in any case and inside anything (a template
+// string, braces, a comment):
+//   (a) a tracked file outside test/ and tools/ holds none at all;
+//   (b) a tracked file under test/ or tools/ holds only the obviously
+//       synthetic 00000000-0000-4000-8000-0000000000NN, so a real id pasted
+//       into a fixture stands out the day it is committed;
+//   (c) render.yaml lists WORLD_BOSS, WB_DEV_IDS and WB_REVIEW_IDS, each with
+//       `sync: false` and no `value:`, so Render asks the owner for them and
+//       the file never holds one;
+//   (d) no tracked file but this one sets WB_DEV_IDS or WB_REVIEW_IDS to
+//       anything id-like but the synthetic shape. The suites that start a
+//       server as a developer pass a synthetic id, and that is allowed.
+// A finding names the file and the line, never the string: this rule's output
+// lands in CI logs, which are public as well. Images, fonts and archives are
+// skipped by extension, because their bytes are not text and an image's
+// metadata can carry id-shaped document ids that are nobody's account.
+{
+  const bad = [];
+  const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+  const SYNTHETIC = /^00000000-0000-4000-8000-0000000000[0-9a-f]{2}$/;
+  const BINARY = /\.(?:png|jpe?g|webp|gif|ico|woff2?|jar|keystore|car|pdf|zip|mp4)$/i;
+  const SETS = /WB_(?:DEV|REVIEW)_IDS['"`]?\s*[=:]\s*['"`]?([0-9a-f]{8}[0-9a-f-]*(?:\s*,\s*[0-9a-f-]+)*)/gi;
+  // Every id-shaped run on a line, overlapping ones included, so a synthetic
+  // id cannot hide a real one that starts inside it.
+  const idsIn = (line) => {
+    const found = [];
+    ID.lastIndex = 0;
+    for (let m = ID.exec(line); m; m = ID.exec(line)) { found.push(m[0].toLowerCase()); ID.lastIndex = m.index + 1; }
+    return found;
+  };
+  let tracked = [];
+  try { tracked = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean); }
+  catch (e) { bad.push(`git ls-files failed, so no file was checked: ${e.message}`); }
+  if (!tracked.includes('public/app.js') || !tracked.includes('test/house-rules.mjs')) bad.push('git ls-files did not list public/app.js and this file; the search is broken');
+  let scanned = 0;
+  for (const rel of tracked) {
+    // A file deleted from the working tree but not yet from the index has
+    // nothing left here to leak; what it held was checked when it was committed.
+    if (BINARY.test(rel) || !existsSync(path.join(ROOT, rel))) continue;
+    let lines;
+    try { lines = read(rel).split('\n'); } catch (e) { bad.push(`${rel} could not be read (${e.code || e.message}), so it was not checked`); continue; }
+    scanned++;
+    const tests = rel.startsWith('test/') || rel.startsWith('tools/');
+    lines.forEach((line, i) => {
+      const ids = idsIn(line);
+      if (ids.length && !tests) bad.push(`${rel}:${i + 1} holds an id-shaped string; outside test/ and tools/ none is allowed`);
+      else if (ids.some((x) => !SYNTHETIC.test(x))) bad.push(`${rel}:${i + 1} holds an id that is not the synthetic 00000000-0000-4000-8000-0000000000NN`);
+      if (rel === 'test/house-rules.mjs') return;
+      for (const m of line.matchAll(SETS)) {
+        if (m[1].split(',').map((v) => v.trim().toLowerCase()).some((v) => v && !SYNTHETIC.test(v)))
+          bad.push(`${rel}:${i + 1} sets WB_DEV_IDS or WB_REVIEW_IDS to an id; those are set on Render only`);
+      }
+    });
+  }
+  // (c) Each key once, as a list entry whose own lines (up to the next entry,
+  // or the first line no deeper than its dash) hold `sync: false` and no
+  // `value:`. Comments are not read: they say nothing to Render.
+  const RY = existsSync(path.join(ROOT, 'render.yaml')) ? read('render.yaml').split('\n').map((l) => l.replace(/(?:^|\s)#.*$/, '').trimEnd()) : null;
+  const indent = (l) => l.length - l.trimStart().length;
+  if (!RY) bad.push('render.yaml is missing, so the World Boss keys could not be checked');
+  else for (const K of ['WORLD_BOSS', 'WB_DEV_IDS', 'WB_REVIEW_IDS']) {
+    const at = RY.flatMap((l, i) => (new RegExp(`^-\\s+key:\\s*${K}$`).test(l.trim()) ? [i] : []));
+    if (at.length !== 1) { bad.push(`render.yaml lists ${K} ${at.length} times; it must list it once, with sync: false and no value`); continue; }
+    const own = [];
+    for (let i = at[0] + 1; i < RY.length; i++) {
+      if (!RY[i].trim()) continue;
+      if (indent(RY[i]) <= indent(RY[at[0]]) || /^-\s/.test(RY[i].trim())) break;
+      own.push(RY[i].trim());
+    }
+    if (!own.some((l) => /^sync:\s*false$/.test(l))) bad.push(`render.yaml:${at[0] + 1} ${K} is not sync: false, so Render would not ask for it`);
+    if (own.some((l) => /^value\s*:/.test(l))) bad.push(`render.yaml:${at[0] + 1} ${K} has a value: in the file; it is set on Render only`);
+  }
+  if (bad.length) fail(`an account id could reach the public repository:\n      ${bad.join('\n      ')}`);
+  else ok(`no account id outside the synthetic test shape in ${scanned} tracked files, and the developer ids come only from Render (WB_DEV_IDS, WB_REVIEW_IDS, sync: false)`);
+}
+
 console.log(out.errors.length ? `\n${out.errors.length} FAILED` : '\nALL GOOD');
 process.exit(out.errors.length ? 1 : 0);

@@ -31,8 +31,8 @@ const ledgerWrites = [];
 // ONE ACCOUNT PER TOKEN, so a row can be checked for WHO played and who won,
 // not just that it exists. A token this map does not know verifies as nobody.
 const ACCT = {
-  'tok-a': 'aaaaaaaa-0000-4000-8000-00000000000a',
-  'tok-b': 'bbbbbbbb-0000-4000-8000-00000000000b',
+  'tok-a': '00000000-0000-4000-8000-000000000026',
+  'tok-b': '00000000-0000-4000-8000-000000000029',
 };
 const verified = [];
 const mockPort = await freePort();
