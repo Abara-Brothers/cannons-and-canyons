@@ -17,9 +17,10 @@
 //     that changes what the client holds is always sent, so a client is never
 //     left with a boss, a tank or a shell the server no longer has. A socket
 //     that fell that far behind is sent a fresh snap once it catches up, and
-//     one that falls further still is let go and comes back with a snap. Over
-//     all the World Boss sockets together the process keeps a budget, because
-//     the server's memory (512 MB, 5.14) is shared with every room.
+//     one that falls further still is let go from its arena and comes back
+//     with a snap. Over all the sockets seated in an arena the process keeps
+//     a budget, because the server's memory (512 MB, 5.14) is shared with
+//     every room.
 //
 // Frames are the protocol's own ({type: 'wb', op, ...}), in the shapes the
 // plan pins (Shared shapes) and Plan C's client reads field for field. A
@@ -206,13 +207,15 @@ export function stateFrame({ on, next, live, dev, now }) {
 //   arena(sockets, frame)  a frame for everyone in an arena, turned into text
 //                          once (and not at all when no socket takes it);
 //   one(ws, frame)         a player's own frame (you, endYou, snap, a notice);
-//   drained(ws)            true once, when a socket that went past 96 KB is
-//                          below 32 KB again: the caller sends it a fresh snap
-//                          (through one; any snap sent pays what is owed);
-//   sweep()                lets go every socket past 256 KB, then keeps the
-//                          budget: when the World Boss sockets hold more than
-//                          `hi` bytes between them, the largest are let go
-//                          first until they hold under `lo`;
+//   drained(ws)            true once, when a seated socket that went past
+//                          96 KB is below 32 KB again: the caller sends it a
+//                          fresh snap (through one; any snap sent pays what
+//                          is owed);
+//   forget(ws)             the socket no longer has a seat in an arena;
+//   sweep()                lets go every seated socket past 256 KB, then
+//                          keeps the budget: when the seated sockets hold
+//                          more than `hi` bytes between them, the largest are
+//                          let go first until they hold under `lo`;
 //   stats()                {framesSkipped, socketsDetached, outboundMB} for
 //                          /health (5.13) and the developers' status (5.11).
 // A socket is let go with close 4031 'slow', and onDetach(ws) is told, after
@@ -220,6 +223,21 @@ export function stateFrame({ on, next, live, dev, now }) {
 // the disconnect hold, and a reconnect resumes with a snap). The runtime calls
 // sweep often (S18); a socket past 256 KB is still sent every frame that
 // changes state until then, as 5.12 says.
+//
+// The sweep, the budget and the snap owed are only ever about sockets seated
+// in an arena. 5.12 lets a slow socket go "from its arena", and 5.14 has the
+// server close no other socket. Every wb1 socket is sent the state, on its
+// hello and at each broadcast, and a ping or a record is answered with no
+// seat at all; that same connection may be in a normal match, whose room
+// frames fill its buffer, and a 4031 there would end the match. A socket is
+// seated by the snap that seats it: a snap is built only for an identity with
+// a seat (snapFrame), and every join and every resume sends one. It stays
+// seated until it is let go, it is found closed, or the caller forgets it.
+// The event and the runtime call forget(ws) wherever a socket stops having a
+// seat in an arena: it left, for whatever reason (a leave, a room, a squad,
+// an identity change, idle removal), a second socket took its seat over, its
+// arena closed, or it closed. A forgotten socket is still sent what it is
+// sent; it is only out of the sweep, the budget and the snap owed.
 //
 // A socket is anything with ws's readyState (1 is open), bufferedAmount,
 // send(text) and close(code, reason). Only an open socket is sent anything,
@@ -231,8 +249,8 @@ export function createOut({ budget = { hi: 32 << 20, lo: 24 << 20 }, onDetach = 
   }
   if (onDetach !== null && typeof onDetach !== 'function') throw new TypeError('createOut: onDetach is a function, or absent');
 
-  const known = new Set();          // every open socket sent to, for the budget and stats
-  const needsSnap = new WeakSet();  // went past 96 KB: a fresh snap is owed once it drains
+  const seated = new Set();         // open sockets seated in an arena: the sweep's, the budget's and the stats'
+  const needsSnap = new WeakSet();  // seated, went past 96 KB: a fresh snap is owed once it drains
   const snapping = new WeakSet();   // a fresh snap is still in its buffer
   const gone = new WeakSet();       // let go: never sent anything again
   let framesSkipped = 0;
@@ -242,11 +260,12 @@ export function createOut({ budget = { hi: 32 << 20, lo: 24 << 20 }, onDetach = 
   // Open and not let go; a socket that is neither is forgotten here.
   function reachable(ws) {
     if (ws && ws.readyState === 1 && !gone.has(ws)) return true;
-    if (ws) known.delete(ws);
+    if (ws) seated.delete(ws);
     return false;
   }
   // A socket's buffer, read whenever it is sent to or asked after. Past
-  // 96 KB a fresh snap is owed, except while the last snap sent is still in
+  // 96 KB a seated socket is owed a fresh snap (one with no seat has no
+  // arena to be shown afresh), except while the last snap sent is still in
   // the buffer (until the buffer is next seen under 32 KB): that snap is the
   // fresh state, every frame that changes state follows it, and only ticks
   // and pops wait behind it. A snap late in a fight is larger than 64 KB, so
@@ -255,7 +274,7 @@ export function createOut({ budget = { hi: 32 << 20, lo: 24 << 20 }, onDetach = 
   function look(ws) {
     const b = buffered(ws);
     if (b < DRAINED_BELOW) snapping.delete(ws);
-    else if (b > COSMETIC_SKIP && !snapping.has(ws)) needsSnap.add(ws);
+    else if (b > COSMETIC_SKIP && seated.has(ws) && !snapping.has(ws)) needsSnap.add(ws);
     return b;
   }
   // Whether this socket takes a frame of this op now.
@@ -279,7 +298,7 @@ export function createOut({ budget = { hi: 32 << 20, lo: 24 << 20 }, onDetach = 
   }
   function detach(ws, list) {
     gone.add(ws);
-    known.delete(ws);
+    seated.delete(ws);
     needsSnap.delete(ws);
     socketsDetached++;
     try { ws.close(SLOW_CODE, SLOW_WHY); } catch {}
@@ -292,7 +311,6 @@ export function createOut({ budget = { hi: 32 << 20, lo: 24 << 20 }, onDetach = 
       let text = null;
       for (const ws of sockets) {
         if (!reachable(ws)) continue;
-        known.add(ws);
         if (!takes(ws, op)) { framesSkipped++; continue; }
         if (text === null) text = JSON.stringify(frame);
         put(ws, text);
@@ -301,12 +319,12 @@ export function createOut({ budget = { hi: 32 << 20, lo: 24 << 20 }, onDetach = 
     one(ws, frame) {
       const op = checked(frame, 'one');
       if (!reachable(ws)) return;
-      known.add(ws);
       if (!takes(ws, op)) { framesSkipped++; return; }
       put(ws, JSON.stringify(frame));
-      // A snap sent for any reason (a join, a resume, a drain) pays the snap
-      // owed, and its own bytes owe none (look).
+      // A snap sent for any reason (a join, a resume, a drain) seats the
+      // socket, pays the snap owed, and its own bytes owe none (look).
       if (op === 'snap') {
+        seated.add(ws);
         needsSnap.delete(ws);
         snapping.add(ws);
       }
@@ -318,13 +336,19 @@ export function createOut({ budget = { hi: 32 << 20, lo: 24 << 20 }, onDetach = 
       needsSnap.delete(ws);
       return true;
     },
+    // Idempotent, and harmless for a socket never seated: the caller calls it
+    // wherever a seat ends, without asking whether the sender knew of one.
+    forget(ws) {
+      seated.delete(ws);
+      needsSnap.delete(ws);
+    },
     sweep() {
       const letGo = [];
-      for (const ws of [...known]) if (reachable(ws) && buffered(ws) > DETACH_PAST) detach(ws, letGo);
+      for (const ws of [...seated]) if (reachable(ws) && buffered(ws) > DETACH_PAST) detach(ws, letGo);
       let total = 0;
-      for (const ws of known) total += buffered(ws);
+      for (const ws of seated) total += buffered(ws);
       if (total > hi) {
-        const largest = [...known].sort((p, q) => buffered(q) - buffered(p));
+        const largest = [...seated].sort((p, q) => buffered(q) - buffered(p));
         for (const ws of largest) {
           if (total < lo) break;
           total -= buffered(ws);
@@ -335,7 +359,7 @@ export function createOut({ budget = { hi: 32 << 20, lo: 24 << 20 }, onDetach = 
     },
     stats() {
       let total = 0;
-      for (const ws of [...known]) if (reachable(ws)) total += buffered(ws);
+      for (const ws of [...seated]) if (reachable(ws)) total += buffered(ws);
       return { framesSkipped, socketsDetached, outboundMB: Math.round((total / 1048576) * 100) / 100 };
     },
   };

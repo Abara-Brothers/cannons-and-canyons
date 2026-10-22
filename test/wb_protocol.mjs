@@ -66,6 +66,19 @@ function sock(name, buffered = 0) {
 }
 const ops = (s) => s.sent.map((x) => JSON.parse(x).op);
 
+// A socket seated in an arena, as the sender learns of one: sent the snap of
+// its join, then seen with an empty buffer once that snap has gone (a tick at
+// 0 bytes), so a case starts from a seated socket that owes nothing and has
+// no snap in flight. Its sent list starts empty, at `buffered` bytes.
+function seated(out, name, buffered = 0) {
+  const s = sock(name);
+  out.one(s, { type: 'wb', op: 'snap' });
+  out.arena([s], { type: 'wb', op: 'tick', t: 0, m: [], all: 0, hp: 1, endsAt: 2, mn: [] });
+  s.sent = [];
+  s.bufferedAmount = buffered;
+  return s;
+}
+
 // A Cannon shell lobbed a short way out behind the player's own tank (f is
 // their side), far from the boss: it lands on open ground and digs a crater.
 const POKE = { w: 'cannon', a: 600, p: 8 };
@@ -545,7 +558,7 @@ t.case('end shared, endYou private', async () => {
 
 // ---- 7 ------------------------------------------------------------------------------
 t.case('backpressure tiers', async () => {
-  const { createOut, STATE_CHANGING, COSMETIC } = await need();
+  const { createOut, stateFrame, STATE_CHANGING, COSMETIC } = await need();
   eq([...STATE_CHANGING].sort(), ['shot', 'impact', 'reend', 'atk', 'hit', 'phase', 'grow', 'mega', 'join', 'left', 'respawn', 'minion', 'crate', 'end', 'endYou', 'you', 'state'].sort(),
     'the state-changing frames are the spec\'s seventeen (5.12)');
   eq([...COSMETIC], ['volley'], 'the cosmetic frame is volley');
@@ -554,7 +567,7 @@ t.case('backpressure tiers', async () => {
   const tick = { type: 'wb', op: 'tick', t: 1, m: [], all: 0, hp: 1, endsAt: 2, mn: [] };
   const impact = { type: 'wb', op: 'impact', id: 1, k: 0, by: 'AB', dmg: 0, weak: false, volley: null, hp: 1, max: 1, crater: null, burst: null, minion: null, fz: 1 };
   const volley = { type: 'wb', op: 'volley', n: 3, hs: ['AB', 'CD', 'EF'], at: 1 };
-  const s = sock('s');
+  const s = seated(out, 's');
 
   // 40 KB: the tick is skipped, the impact and the volley sent.
   s.bufferedAmount = 40 * KB;
@@ -584,7 +597,7 @@ t.case('backpressure tiers', async () => {
   eq(ops(s).pop(), 'tick', 'at 20 KB the tick is sent again');
 
   // The edges: skipped only past each limit; drained only below 32 KB.
-  const e = sock('edge');
+  const e = seated(out, 'edge');
   e.bufferedAmount = 32 * KB; out.arena([e], tick);
   e.bufferedAmount = 32 * KB + 1; out.arena([e], tick);
   e.bufferedAmount = 96 * KB; out.arena([e], volley);
@@ -597,7 +610,7 @@ t.case('backpressure tiers', async () => {
   e.bufferedAmount = 32 * KB - 1;
   eq(out.drained(e), true, 'one byte below 32 KB is drained');
   // A private frame past 96 KB also owes a snap.
-  const p = sock('private', 97 * KB);
+  const p = seated(out, 'private', 97 * KB);
   out.one(p, { type: 'wb', op: 'you', ammo: {}, cdUntil: 0, fuel: 4500, stun: 0 });
   p.bufferedAmount = 0;
   eq(out.drained(p), true, 'a socket that went past 96 KB with a private frame is owed a snap too');
@@ -607,7 +620,7 @@ t.case('backpressure tiers', async () => {
   // 40 KB four minutes into a mega fight), so a socket just under 32 KB is past
   // 96 KB with the snap alone, and would otherwise be sent snap after snap,
   // one each time it drained.
-  const z = sock('snapped', 120 * KB);
+  const z = seated(out, 'snapped', 120 * KB);
   out.arena([z], tick);
   z.bufferedAmount = 20 * KB;
   eq(out.drained(z), true, 'past 96 KB, then drained: a snap is owed');
@@ -621,7 +634,7 @@ t.case('backpressure tiers', async () => {
   out.arena([z], tick);
   z.bufferedAmount = 10 * KB;
   eq(out.drained(z), true, 'past 96 KB again after the snap drained: a new one is owed');
-  const y = sock('paid', 100 * KB);
+  const y = seated(out, 'paid', 100 * KB);
   out.arena([y], tick);
   out.one(y, { type: 'wb', op: 'snap' });         // a resume's snap, say
   y.bufferedAmount = 0;
@@ -643,6 +656,48 @@ t.case('backpressure tiers', async () => {
   eq(out.drained(s), false, 'and is never owed a snap');
   out.sweep();
   eq(detached, ['s'], 'and is not detached twice');
+
+  // Only a socket seated in an arena is the sweep's to let go: 5.12 detaches
+  // a socket "from its arena", and 5.14 has the server close no other. Every
+  // wb1 socket is sent the state, on its hello and at each broadcast, and a
+  // ping or a record is answered with no seat at all; the same connection may
+  // be in a normal match, whose room frames (a room's join is about 345 KB)
+  // fill its buffer, and a 4031 there would end that match.
+  const st = stateFrame({ on: true, next: null, live: null, now: 1 });
+  const home = sock('home');
+  out.one(home, st);
+  out.arena([home], st);
+  out.one(home, { type: 'wb', op: 'pong', c: 1, now: 2 });
+  out.one(home, { type: 'wb', op: 'record', rec: null });
+  home.bufferedAmount = 345 * KB;
+  out.arena([home], st);
+  eq(ops(home), ['state', 'state', 'pong', 'record', 'state'], 'a socket with no seat is sent the state, its pong and its record');
+  out.sweep();
+  eq(home.closed, null, 'at 345 KB, a socket only ever sent state, pong and record is not detached');
+  home.bufferedAmount = 0;
+  eq(out.drained(home), false, 'nor owed a snap');
+  // A fighter who left is forgotten by the caller: its buffer is no longer
+  // the sweep's, and the snap it owed goes with its seat.
+  const leaver = seated(out, 'left');
+  leaver.bufferedAmount = 100 * KB;
+  out.arena([leaver], tick);
+  out.forget(leaver);
+  leaver.bufferedAmount = 345 * KB;
+  out.sweep();
+  eq(leaver.closed, null, 'a socket forgotten when it left is not detached at 345 KB');
+  leaver.bufferedAmount = 0;
+  eq(out.drained(leaver), false, 'and the snap it owed is forgotten with its seat');
+  out.one(leaver, st);
+  eq(ops(leaver), ['state'], 'a forgotten socket is still sent its frames');
+  // Seated again by its next join's snap, it is the sweep's once more.
+  out.one(leaver, { type: 'wb', op: 'snap' });
+  leaver.bufferedAmount = 300 * KB;
+  out.sweep();
+  eq(leaver.closed, { code: 4031, reason: 'slow' }, 'seated again by a snap, it is let go past 256 KB');
+  eq(detached, ['s', 'left'], 'onDetach is told of seated sockets only');
+  out.forget(null);
+  out.forget(sock('never'));
+  eq(out.stats().socketsDetached, 2, 'forgetting a socket never seated, or none, changes nothing');
 });
 
 // ---- 8 ------------------------------------------------------------------------------
@@ -658,7 +713,7 @@ t.case('process budget detaches the largest first', async () => {
   {
     const gone = [];
     const out = createOut({ onDetach: (ws) => gone.push(ws.name) });
-    const socks = Array.from({ length: 12 }, (_, i) => sock(`big${i}`, 3 * MB));
+    const socks = Array.from({ length: 12 }, (_, i) => seated(out, `big${i}`, 3 * MB));
     out.arena(socks, st);
     out.sweep();
     eq(gone.length, 12, 'twelve sockets at 3 MB: each past 256 KB, all twelve detached');
@@ -669,7 +724,7 @@ t.case('process budget detaches the largest first', async () => {
     const gone = [];
     const out = createOut({ budget: { hi: 2 * MB, lo: 1.5 * MB }, onDetach: (ws) => gone.push(ws.name) });
     const order = [7, 2, 11, 0, 5, 9, 3, 1, 10, 6, 4, 8];
-    const socks = order.map((k) => sock(`k${k}`, 192 * KB - k));
+    const socks = order.map((k) => seated(out, `k${k}`, 192 * KB - k));
     out.arena(socks, st);
     out.sweep();
     eq(gone, ['k0', 'k1', 'k2', 'k3'], 'over budget: the 4 largest detached, the largest first');
@@ -684,7 +739,7 @@ t.case('process budget detaches the largest first', async () => {
     // A total landing exactly on the low mark is not under it: one more goes.
     const gone = [];
     const out = createOut({ budget: { hi: 2 * MB, lo: 1.5 * MB }, onDetach: (ws) => gone.push(ws.name) });
-    const socks = Array.from({ length: 12 }, (_, i) => sock(`e${i}`, 192 * KB));
+    const socks = Array.from({ length: 12 }, (_, i) => seated(out, `e${i}`, 192 * KB));
     out.arena(socks, st);
     out.sweep();
     eq(gone.length, 5, '12 x 192 KB: four leave exactly 1.5 MB, which is not under it, so five go');
@@ -693,7 +748,7 @@ t.case('process budget detaches the largest first', async () => {
     // At exactly the high mark nothing goes: the budget acts above it.
     const gone = [];
     const out = createOut({ budget: { hi: 2 * MB, lo: 1.5 * MB }, onDetach: (ws) => gone.push(ws.name) });
-    const socks = Array.from({ length: 8 }, (_, i) => sock(`h${i}`, 256 * KB));
+    const socks = Array.from({ length: 8 }, (_, i) => seated(out, `h${i}`, 256 * KB));
     out.arena(socks, st);
     out.sweep();
     eq(gone.length, 0, 'eight sockets at 256 KB add to exactly 2 MB: nobody detached');
@@ -702,7 +757,7 @@ t.case('process budget detaches the largest first', async () => {
     // The real budget: 160 sockets, 230 KB less 0..159 bytes each, 35.9 MB.
     const gone = [];
     const out = createOut({ onDetach: (ws) => gone.push(ws) });
-    const socks = Array.from({ length: 160 }, (_, i) => sock(`r${i}`, 230 * KB - i));
+    const socks = Array.from({ length: 160 }, (_, i) => seated(out, `r${i}`, 230 * KB - i));
     out.arena(socks, st);
     const was = out.stats().outboundMB;
     ok(was > 32, `the World Boss sockets hold more than 32 MB (${was} MB)`);
@@ -719,13 +774,47 @@ t.case('process budget detaches the largest first', async () => {
     // Closed sockets are not counted and are forgotten.
     const gone = [];
     const out = createOut({ budget: { hi: 2 * MB, lo: 1.5 * MB }, onDetach: (ws) => gone.push(ws.name) });
-    const socks = Array.from({ length: 12 }, (_, i) => sock(`c${i}`, 192 * KB));
+    const socks = Array.from({ length: 12 }, (_, i) => seated(out, `c${i}`, 192 * KB));
     out.arena(socks, st);
     for (const s of socks.slice(0, 6)) s.readyState = 3;
     ok(Math.abs(out.stats().outboundMB - (6 * 192 * KB) / MB) < 0.01, `before any sweep, stats count only the open six (${out.stats().outboundMB} MB)`);
     out.sweep();
     eq(gone, [], 'six closed sockets are not part of the budget: 1.1 MB is under it');
     ok(Math.abs(out.stats().outboundMB - (6 * 192 * KB) / MB) < 0.01, 'and stats count only the open six');
+  }
+  {
+    // The budget is the seated sockets' alone. 160 sockets with no seat (sent
+    // the state and a pong, as on the home screen) hold 35.9 MB between them,
+    // as players busy in normal matches could: none is detached or counted.
+    // The ten seated sockets' 2.25 MB is all the budget sees.
+    const gone = [];
+    const out = createOut({ onDetach: (ws) => gone.push(ws.name) });
+    const home = Array.from({ length: 160 }, (_, i) => sock(`home${i}`, 230 * KB - i));
+    const fighters = Array.from({ length: 10 }, (_, i) => seated(out, `f${i}`, 230 * KB));
+    out.arena([...home, ...fighters], st);
+    for (const s of home) out.one(s, { type: 'wb', op: 'pong', c: 1, now: 2 });
+    ok(Math.abs(out.stats().outboundMB - (10 * 230 * KB) / MB) < 0.01, `stats count the seated sockets only (${out.stats().outboundMB} MB)`);
+    out.sweep();
+    eq(gone, [], 'nobody detached: the sockets with no seat are not the budget\'s');
+    ok(home.every((s) => s.closed === null), 'no socket with no seat is closed');
+  }
+  {
+    // Seated sockets over the budget beside a larger socket with no seat and
+    // a larger one forgotten when it left: the four largest seated go, as
+    // above, and the other two are neither counted nor touched.
+    const gone = [];
+    const out = createOut({ budget: { hi: 2 * MB, lo: 1.5 * MB }, onDetach: (ws) => gone.push(ws.name) });
+    const home = sock('home', 250 * KB);
+    out.one(home, st);
+    const left = seated(out, 'left');
+    out.forget(left);
+    left.bufferedAmount = 250 * KB;
+    const order = [7, 2, 11, 0, 5, 9, 3, 1, 10, 6, 4, 8];
+    order.map((k) => seated(out, `k${k}`, 192 * KB - k));
+    out.arena([home, left], st);
+    out.sweep();
+    eq(gone, ['k0', 'k1', 'k2', 'k3'], 'the 4 largest seated sockets go, not the larger one with no seat or forgotten');
+    eq([home.closed, left.closed], [null, null], 'those two stay open');
   }
   let threw = 0;
   for (const budget of [{ hi: 1, lo: 2 }, { hi: 0, lo: 0 }, { hi: NaN, lo: 1 }, { hi: 10 }]) {
