@@ -286,14 +286,32 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     return lanes ? { side, lane: lanes[0] } : null;
   }
 
+  // The tank a player sits down in. A new player's is whole. A player coming
+  // back finds theirs as they left it, so leaving and joining again is never
+  // a way to skip a respawn, mend a tank, fill it up or shake off a stun: a
+  // tank still waiting out its 10 s comes back destroyed on the same timer,
+  // its 5 s fallback still counted from when it was destroyed (R12); a living
+  // one keeps its health and its stun, and its fuel refills from when its
+  // drive was let go, as if it had stood parked. Only a tank whose respawn
+  // fell due while its player was away comes back whole, as that respawn
+  // would have left it.
+  function tankFor(back) {
+    if (back && (back.alive || back.respawnAt > t)) {
+      const { hp, alive, diedAt, respawnAt, fuelBase, releasedAt, stunUntil } = back;
+      return { hp, alive, diedAt, respawnAt, fuelBase, releasedAt, stunUntil };
+    }
+    return { hp: TANK_HP, alive: true, diedAt: null, respawnAt: null, fuelBase: FUEL_MAX, releasedAt: t, stunUntil: 0 };
+  }
+
   function seatUp(p, back, side, lane, h) {
     const x = laneX(arena, side, lane);
+    const tank = tankFor(back);
     const s = {
       id: p.id, h, name: p.name == null ? null : p.name, skin: WB_SKINS.includes(p.skin) ? p.skin : 'olive',
       squad: p.squad == null ? null : p.squad, sq: squadNo(p.squad), bot: !!p.bot,
       side, lane, x, y: surfaceAt(terrain, x), facing: -side, aim: 450,
-      hp: TANK_HP, alive: true, diedAt: null, respawnAt: null,
-      fuel: FUEL_MAX, fuelBase: FUEL_MAX, releasedAt: t, d: 0, nextDriveAt: null, stunUntil: 0,
+      hp: tank.hp, alive: tank.alive, diedAt: tank.diedAt, respawnAt: tank.respawnAt,
+      fuel: tank.fuelBase, fuelBase: tank.fuelBase, releasedAt: tank.releasedAt, d: 0, nextDriveAt: null, stunUntil: tank.stunUntil,
       // A player who left and came back keeps their specials as they were,
       // their reload and their numbers (2.18), so leaving is never a way to
       // refill a rack or skip a reload.
@@ -306,6 +324,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
         joinedAt: t, firstShotAt: null, secondsIn: 0,
       },
     };
+    settleFuel(s);
     seats.set(s.id, s);
     left.delete(s.id);
     return s;
@@ -313,14 +332,19 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
 
   // A seat goes: its player left, idled out, stayed away past the hold, or
   // their socket changed identity or moved (S14). Their numbers stay in the
-  // left list for the card (S11) and for their coming back. The arena is told
-  // who went; only the leaver is told why.
+  // left list for the card (S11) and for their coming back, and so does their
+  // tank as it stands (tankFor): a drive still held is let go here, so its
+  // fuel refills from the moment the seat went. The arena is told who went;
+  // only the leaver is told why.
   function unseat(s, why) {
     s.totals.secondsIn += (t - s.seatedAt) / 1000;
     seats.delete(s.id);
+    const held = s.d !== 0;
     left.set(s.id, {
       id: s.id, h: s.h, name: s.name, skin: s.skin, squad: s.squad, side: s.side, lane: s.lane,
       totals: s.totals, lastFireAt: s.lastFireAt, firedAt: s.firedAt, ammo: s.ammo,
+      hp: s.hp, alive: s.alive, diedAt: s.diedAt, respawnAt: s.respawnAt, stunUntil: s.stunUntil,
+      fuelBase: held ? s.fuel : s.fuelBase, releasedAt: held ? t : s.releasedAt,
     });
     out({ type: 'wb', op: 'left', h: s.h }, null);
     out({ type: 'wb', op: 'left', h: s.h, why }, s.id);

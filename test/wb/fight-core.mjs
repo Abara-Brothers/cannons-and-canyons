@@ -411,6 +411,103 @@ export async function run(t) {
     A.step(450);
     eq(s.x, 22740, 'it comes back standing still');
     eq(A.fire(ID(1), CANNON).ok, true, 'and can fire');
+
+    // Leaving and joining again is never a way round the 10 s: a tank
+    // destroyed at T whose player leaves at T+100 and joins again at once
+    // sits down destroyed, on the same timer.
+    {
+      const B = makeArena();
+      B.join(ID(1));
+      B.join(ID(2));
+      B.step(3000);
+      eq(B.fire(ID(1), CANNON).ok, true, 'a shot 5 s before T, so the reload is open by T+100');
+      B.step(5000);
+      const T = B.clock.now();
+      B.fight.hooks.damageTank(ID(1), 150, 'test');
+      B.step(100);
+      B.fight.leave(ID(1), B.clock.now(), 'leave');
+      const was = B.fight.left.find((e) => e.id === ID(1));
+      eq(was && [was.alive, was.hp, was.diedAt, was.respawnAt], [false, 0, T, T + 10000], 'the left list keeps the tank destroyed, with its timer');
+      const h = was && was.h;
+      eq(B.join(ID(1)), { ok: true, h, side: -1, lane: 1 }, 'back at T+100 with its handle, in its own lane');
+      const b = B.fight.seatOf(ID(1));
+      eq([b.alive, b.hp, b.diedAt, b.respawnAt, b.totals.deaths], [false, 0, T, T + 10000, 1], 'still destroyed, back at T+10000, one death');
+      eq(B.fire(ID(1), CANNON).why, 'dead', 'it cannot fire at T+100');
+      eq(B.fight.hooks.damageTank(ID(1), 10, 'test'), null, 'nor be hit');
+      B.drive(ID(1), -1);
+      B.step(9899);
+      eq([b.alive, b.x], [false, 22740], 'not back at T+9999, and never driven');
+      eq(sent(B, null, 'respawn').length, 0, 'no respawn frame yet');
+      B.step(1);
+      eq([b.alive, b.hp, b.fuel, b.x, b.lane, b.respawnAt], [true, 150, 4500, 22740, 1, null], 'back at T+10000 in its own lane, whole');
+      eq(lastOf(B, null, 'respawn'), { type: 'wb', op: 'respawn', h, x: 22740, lane: 1 }, 'the arena is told');
+      eq(B.fire(ID(1), CANNON).ok, true, 'and it fires');
+    }
+    // Left while it waited for a safe lane (R12): the fallback is still 5 s
+    // after the respawn fell due, counted from when the tank was destroyed.
+    {
+      const B = makeArena();
+      B.join(ID(1));
+      B.join(ID(2));
+      B.step(3000);
+      const T = B.clock.now();
+      B.fight.hooks.damageTank(ID(1), 150, 'test');
+      B.fight.hooks.addRecord(attack('m1', T, T + 60000, [{ k: 'strip', x0: 0, x1: 23000 }]));
+      B.step(12200);
+      B.fight.leave(ID(1), B.clock.now(), 'leave');
+      eq(B.join(ID(1)).ok, true, 'back at T+12200, while it waited');
+      const b = B.fight.seatOf(ID(1));
+      eq([b.alive, b.diedAt, b.respawnAt], [false, T, T + 12500], 'still destroyed, its next look at T+12500');
+      B.step(2799);
+      eq(b.alive, false, 'not back at T+14999');
+      B.step(1);
+      eq([b.alive, b.x, b.side, b.lane], [true, 22740, -1, 1], 'T+15000: its own lane regardless');
+    }
+    // Away until its respawn fell due: it sits down as that respawn would have
+    // left it (at exactly T+10000 included).
+    {
+      const B = makeArena();
+      B.join(ID(1));
+      B.join(ID(2));
+      B.step(3000);
+      B.drive(ID(1), -1);
+      B.step(450);
+      const T = B.clock.now();
+      B.fight.hooks.stun(ID(1), 3000);
+      B.fight.hooks.damageTank(ID(1), 150, 'test');
+      B.step(100);
+      B.fight.leave(ID(1), B.clock.now(), 'leave');
+      B.step(9900);
+      eq(B.join(ID(1)).ok, true, 'back at T+10000');
+      const b = B.fight.seatOf(ID(1));
+      eq([b.alive, b.hp, b.fuel, b.stunUntil, b.diedAt, b.respawnAt, b.x], [true, 150, 4500, 0, null, null, 22740], 'whole, unstunned, in its own lane');
+      eq(b.totals.deaths, 1, 'one death');
+    }
+    // A living tank comes back as it left: its health, its stun, and its fuel
+    // refilling from when its drive was let go, as if it had stood parked.
+    {
+      const B = makeArena();
+      B.join(ID(1));
+      B.join(ID(2));
+      B.step(3000);
+      B.drive(ID(1), -1);
+      B.step(450);                                      // 600 driven, fuel 3900, the drive still held
+      const L = B.clock.now();
+      B.fight.hooks.damageTank(ID(1), 100, 'test');
+      B.fight.hooks.stun(ID(1), 3000);
+      B.fight.leave(ID(1), L, 'leave');
+      eq(B.fight.left.find((e) => e.id === ID(1)).alive, true, 'it left alive');
+      B.step(1300);
+      eq(B.join(ID(1)).ok, true, 'back at L+1300');
+      const b = B.fight.seatOf(ID(1));
+      eq([b.alive, b.hp, b.fuel, b.stunUntil, b.d, b.x], [true, 50, 4350, L + 3000, 0, 22740],
+        'its health and stun as they were, its fuel 3900 refilled from the leave (800 ms, then 900 a second), standing still in its own lane');
+      B.drive(ID(1), -1);
+      B.step(3000 - 1300 - 1);
+      eq(b.x, 22740, 'still stunned at L+2999: it does not move');
+      B.step(101);
+      ok(b.x < 22740, 'it drives once the stun is over');
+    }
   });
 
   t.case('respawn with no safe lane falls back to own lane after 5 s', () => {
