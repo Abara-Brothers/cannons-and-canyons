@@ -101,10 +101,10 @@ const SEED_RANGE = 0x7fffffff;
 // one that re-arms itself without moving on; it throws, as the fight does.
 const STEP_MAX = 10000;
 
-// Two of the body attacks land on both sides at once (Temple Stomp's wave
-// from the dais, the Sun Chakrams across the near flanks), so their markers
-// come from sides(), below. Every other attack, body or thrown, lays one
-// marker set per target (3.0) from markersFor().
+// Two of the body attacks land as a pair, one area on each side at once
+// (Temple Stomp's wave from the dais, the Sun Chakrams across the near
+// flanks), so their markers come from sides(), below. Every other attack,
+// body or thrown, lays one marker set per target (3.0) from markersFor().
 const EACH_SIDE = new Set(['temple_stomp', 'sun_chakrams']);
 
 const tenth = (v) => Math.round(v * 10) / 10;
@@ -201,21 +201,32 @@ function markersFor(w, tank, mr, arena) {
   }
 }
 
-// Temple Stomp and the Sun Chakrams land on both sides at once: a strip or
-// circle over each of their targets, in the order they were chosen (one
-// marker set per target, 3.0), and, on a side with no target, one where the
-// other side's first target's lands, mirrored across the boss. So both sides
-// always have one, and two targets, one a side, get the weapon's own pair.
-// PROPOSAL (plan S): the spec gives the pair and one marker set per target,
-// not where the other side's goes.
+// Temple Stomp and the Sun Chakrams lay their pair and nothing more: Temple
+// Stomp "a strip on each side", the Titan "two visible chakrams" (3.5), and
+// the chakrams have no marker, so their area is only where the two land
+// (3.0). A third circle would hit where no chakram is drawn. So they take
+// at most one target a side (pairOf(), below): its strip or circle lands
+// over it, and on a side with none, over the same spot on the other side,
+// mirrored across the boss. PROPOSAL (plan S): where the mirrored one lands.
 function sides(w, tanks) {
   const W = WEAPONS[w];
   const make = (x) => (W.marker === 'strip' ? strip(x, W.len) : circle(x, W.r));
+  const left = tanks.filter((tk) => tk.x < BOSS_X), right = tanks.filter((tk) => tk.x >= BOSS_X);
+  if (left.length > 1 || right.length > 1) throw new RangeError(`attacks: ${w} lands one area a side, so it takes one target a side at most`);
   const out = tanks.map((tk) => make(tk.x));
-  const left = tanks.find((tk) => tk.x < BOSS_X), right = tanks.find((tk) => tk.x >= BOSS_X);
-  if (!left) out.push(make(mirror(right.x)));
-  if (!right) out.push(make(mirror(left.x)));
+  if (!left.length) out.push(make(mirror(right[0].x)));
+  if (!right.length) out.push(make(mirror(left[0].x)));
   return out;
+}
+
+// The pair's targets: of the targets inside the frame, the first on each
+// side of the boss, in the order they were chosen. PROPOSAL (plan S): every
+// other target inside the frame gets the boss's ranged attack, as one in an
+// extension lane does (3.0's reach rule, so the approved pair stays as it
+// is and every target still has an attack aimed at it, with its own warning).
+function pairOf(tanks) {
+  const left = tanks.find((tk) => tk.x < BOSS_X), right = tanks.find((tk) => tk.x >= BOSS_X);
+  return tanks.filter((tk) => tk === left || tk === right);
 }
 
 // ---- The boss's attacks -----------------------------------------------------------
@@ -358,10 +369,13 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
   // attack's own look, marker, area and damage. Every target inside the
   // frame gets the body attack itself: one record carrying each one's marker
   // set (3.0: "one marker set per target"; the substitute only "for a target
-  // in an extension lane"). Whether a tank is in the frame is where it
-  // stands now. Every record one attack lays shares one count of the tanks
-  // it has hit, so a tank under the body attack and its substitute, or under
-  // Regolith Spit's two records, is hit once ("max one").
+  // in an extension lane"), except that Temple Stomp and the Sun Chakrams
+  // land only their pair, at the first target inside the frame on each side
+  // (pairOf(), above), and the others get the substitute too. Whether a tank
+  // is in the frame is where it stands now. Every record one attack lays
+  // shares one count of the tanks it has hit, so a tank under the body
+  // attack and its substitute, or under Regolith Spit's two records, is hit
+  // once ("max one").
   function start(t0) {
     const w = forced ? forced.w : draw();
     const W = WEAPONS[w];
@@ -377,8 +391,10 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
     let recs;
     if (!W.body) recs = thrown(w, tanks, t0);
     else {
-      const near = tanks.filter((tk) => inFrame(tk.x)), far = tanks.filter((tk) => !inFrame(tk.x));
-      recs = [...(near.length ? [record(w, near, t0)] : []), ...(far.length ? thrown(SUBSTITUTE[w], far, t0) : [])];
+      const near = tanks.filter((tk) => inFrame(tk.x));
+      const own = EACH_SIDE.has(w) ? pairOf(near) : near;
+      const rest = tanks.filter((tk) => !own.includes(tk));
+      recs = [...(own.length ? [record(w, own, t0)] : []), ...(rest.length ? thrown(SUBSTITUTE[w], rest, t0) : [])];
     }
     const hits = new Map();
     for (const a of recs) {

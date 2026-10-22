@@ -44,6 +44,7 @@ const BOSS_IDS = Object.keys(BOSSES);
 const ARENA = (boss) => BOSSES[boss].arena;
 const LEVEL = (boss) => BOSSES[boss].level;
 const FRAME_X0 = WB_FX, FRAME_X1 = WB_FX + WB_FW;
+const inFrame = (x) => x >= FRAME_X0 && x <= FRAME_X1;
 // A Napalm bomblet's fire (game-core): its own time, from which a fire's lit
 // moment is read back.
 const WEAPON_HAZ = WEAPON_BY_ID.napalm.split.hazard;
@@ -499,6 +500,33 @@ export async function run(t) {
     };
     eq(Object.keys(WEAPONS).filter((w) => [...counts[w]].sort().join() !== want(w).join()).map((w) => `${w}: ${[...counts[w]].sort().join()}`), [], 'each weapon lays its own count of markers, every count of its range seen');
     eq(sameWay, [], 'crossing beams sweep in turn opposite ways');
+    // With a crowd too, Temple Stomp and the Sun Chakrams lay their pair and
+    // nothing more: one strip or circle a side (3.5). The mega form's k 5
+    // among eight tanks inside the frame and two outside: the pair at two
+    // targets, the ranged attack at the other three, every target in one
+    // record and under one of its areas.
+    const mid = (m) => (m.k === 'strip' ? (m.x0 + m.x1) / 2 : m.x);
+    for (const w of ['temple_stomp', 'sun_chakrams']) {
+      const a = ARENA(WEAPONS[w].boss);
+      const crowd = [-1, 1].flatMap((side) => [1, 2, 3, 4, 9].map((n) => tankAt(a, side, n)));
+      const F = lone({ boss: WEAPONS[w].boss, tanks: crowd, nAct: 25, mega: true, seed: 9 });
+      const wrong = [];
+      let extra = 0;
+      for (let i = 0; i < 200; i++) {
+        F.ai.force(w);
+        const recs = F.one();
+        const own = recs.filter((r) => r.weapon === w), rest = recs.filter((r) => r.weapon !== w);
+        const hs = recs.flatMap((r) => r.targets);
+        const xOf = (h) => F.seats.find((s) => s.h === h).x;
+        if (hs.filter((h) => inFrame(xOf(h))).length > 2) extra++;
+        const pairOk = own.length === 1 && own[0].markers.length === 2 && own[0].markers.filter((m) => mid(m) < BOSS_X).length === 1;
+        const restOk = rest.length <= 1 && rest.every((r) => r.weapon === SUBSTITUTE[w]);
+        const eachOk = hs.length === 5 && new Set(hs).size === 5 && recs.every((r) => r.targets.every((h) => r.markers.some((m) => within(m, xOf(h)))));
+        if (!pairOk || !restOk || !eachOk) wrong.push(recs.map((r) => `${r.weapon} ${r.targets.join('')} ${r.markers.length}`).join(' + '));
+      }
+      ok(extra >= 150, `${w}: more than two targets inside the frame in ${extra} of 200 attacks`);
+      eq(wrong.slice(0, 3), [], `${w}: its two areas, one a side, every time; every other target the ranged attack`);
+    }
     // The draw: the phase's weapons by their weights, and once merged the
     // mega form's 40% of the time. One tank inside the frame, so every
     // attack is the weapon drawn; 1,000 attacks a phase and form.
@@ -745,9 +773,10 @@ export async function run(t) {
     const MS = lone({ boss: 'cratermaw', tanks: [L1, R1] });
     MS.ai.force('moon_slam', [L1.id, R1.id]);
     eq(MS.one().map((a) => [a.weapon, a.targets, a.markers]), [['moon_slam', [L1.h, R1.h], [{ k: 'circle', x: 23340, r: 1100 }, { k: 'circle', x: 26460, r: 1100 }]]], 'Moon Slam at a tank on each side: a circle at the spot nearer each');
-    // Temple Stomp lands on both sides at once: a strip over each target,
-    // and, on a side with none, the other side's first one mirrored across
-    // the boss.
+    // Temple Stomp lands on both sides at once, its pair of strips (3.5: "a
+    // strip on each side"): over the first target on each side, and, on a
+    // side with none, over the same spot on the other side, mirrored across
+    // the boss. A second target on one side gets the ranged attack.
     const wl = tankAt('eclipse', -1, 2), wr = tankAt('eclipse', 1, 1), wl3 = tankAt('eclipse', -1, 3);
     const T = lone({ boss: 'warden', tanks: [wl, wr, wl3] });
     T.ai.force('temple_stomp', [wl.id, wr.id]);
@@ -759,8 +788,21 @@ export async function run(t) {
     T.ai.force('temple_stomp', [wr.id]);
     eq(T.one()[0].markers, [{ k: 'strip', x0: wr.x - 1000, x1: wr.x + 1000 }, { k: 'strip', x0: 2 * BOSS_X - wr.x - 1000, x1: 2 * BOSS_X - wr.x + 1000 }], 'one on the right: the same, the other way');
     T.ai.force('temple_stomp', [wl.id, wl3.id]);
-    const [t2] = T.one();
-    eq([t2.targets, t2.markers], [[wl.h, wl3.h], [{ k: 'strip', x0: wl.x - 1000, x1: wl.x + 1000 }, { k: 'strip', x0: wl3.x - 1000, x1: wl3.x + 1000 }, { k: 'strip', x0: 2 * BOSS_X - wl.x - 1000, x1: 2 * BOSS_X - wl.x + 1000 }]], 'two on one side: a strip over each, and the first one\'s mirrored');
+    const t2 = T.one();
+    eq(t2.map((a) => [a.weapon, a.targets, a.show]), [['temple_stomp', [wl.h], true], ['sunfire_orbs', [wl3.h], true]], 'two on one side: Temple Stomp at the first, Sunfire Orbs at the second');
+    eq(t2[0].markers, [{ k: 'strip', x0: wl.x - 1000, x1: wl.x + 1000 }, { k: 'strip', x0: 2 * BOSS_X - wl.x - 1000, x1: 2 * BOSS_X - wl.x + 1000 }], 'still its pair: the first one\'s strip and the same spot on the other side');
+    ok(t2.length === 2 && t2[1].markers.some((m) => within(m, wl3.x)), 'and the Sunfire Orbs land on the second');
+    // The Eclipse Titan's two chakrams the same way: two circles, never a
+    // third that no chakram draws (the Sun Chakrams have no marker, so their
+    // area is where the chakrams land, 3.0). Three targets inside the frame,
+    // two on the left: the chakrams at the first on each side, the Black Sun
+    // at the other.
+    const el1 = tankAt('eclipse', -1, 1), el2 = tankAt('eclipse', -1, 2), er1 = tankAt('eclipse', 1, 1), er2 = tankAt('eclipse', 1, 2);
+    const SC3 = lone({ boss: 'warden', tanks: [el1, el2, er1, er2], mega: true });
+    SC3.ai.force('sun_chakrams', [el1.id, el2.id, er1.id]);
+    eq(SC3.one().map((a) => [a.weapon, a.targets, a.show, a.markers]), [['sun_chakrams', [el1.h, er1.h], false, [{ k: 'circle', x: el1.x, r: 500 }, { k: 'circle', x: er1.x, r: 500 }]], ['black_sun', [el2.h], true, [{ k: 'circle', x: el2.x, r: 1600 }]]], 'three inside the frame: two chakrams, one a side, and the Black Sun at the other');
+    SC3.ai.force('sun_chakrams', [er1.id, er2.id]);
+    eq(SC3.one().map((a) => [a.weapon, a.targets, a.markers]), [['sun_chakrams', [er1.h], [{ k: 'circle', x: er1.x, r: 500 }, { k: 'circle', x: 2 * BOSS_X - er1.x, r: 500 }]], ['black_sun', [er2.h], [{ k: 'circle', x: er2.x, r: 1600 }]]], 'two on the right: the chakrams at the first and its mirror, the Black Sun at the second');
     // A body attack's area stays inside the approved frame, sliding inward
     // and still covering its tank.
     const L4 = tankAt('lunar', -1, 4);
