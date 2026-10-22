@@ -5,10 +5,12 @@
 // clock: a 3 s entrance, then 10:00 of fighting, then the end. This file
 // keeps everything that happens in it: the states, the clock, the seats and
 // their lanes, each player's reload, driving and fuel, a destroyed tank's
-// respawn, idling out and the disconnect hold. Later tasks add the shots and
-// their arrivals (S6), damage and the final blow (S7), the crowd and the merge
-// (S8), the boss's attacks (S9), minions and crates (S10), the end card (S11)
-// and the restart snapshot (S18), all in this same fight.
+// respawn, idling out and the disconnect hold, and every shell from its fire
+// to its arrival: where it lands, in what order, its crater or burst, the
+// fires it lights, and its re-test when the boss moves (S6). Later tasks add
+// damage and the final blow (S7), the crowd and the merge (S8), the boss's
+// attacks (S9), minions and crates (S10), the end card (S11) and the restart
+// snapshot (S18), all in this same fight.
 //
 // Pure, like the rest of the fight code: it never reads a clock and never
 // draws an unseeded number. Every call is given `now`, and the fight is a
@@ -25,7 +27,10 @@
 //   seed     every random draw of this arena comes from it (rng.js);
 //   openAt   the moment the arena opens: the entrance runs from here;
 //   tuning   server/worldboss/tuning.json, for the crowd and the boss (S8, S9);
-//   script, volumes   the boss script module and its hit volumes (S6);
+//   script   the boss script module (public/wb/boss-script.js: createScript,
+//            applyRecord, poseAt, weakSpotAt, MOVES), whose pose every shell
+//            is tested against;
+//   volumes  its hit volumes (public/wb/hit-volumes.js HIT);
 //   out(frame, to)    sends a frame, to one identity or (to null) to the arena;
 //   test     a developer test arena (S14).
 //
@@ -34,13 +39,15 @@
 // squad key or an account id: players are their two-character handles here,
 // and a squad is a small number.
 
-import { surfaceAt, LOADOUT_POOL, AIM_MIN, AIM_MAX } from '../../public/game-core.js';
-import { band, baseTerrain, laneX } from '../../public/wb/arena-ground.js';
+import { surfaceAt, simulateShot, LOADOUT_POOL, AIM_MIN, AIM_MAX, WEAPON_BY_ID, FIRE_TICK } from '../../public/game-core.js';
+import { band, baseTerrain, digCrater, laneX } from '../../public/wb/arena-ground.js';
 import {
   BOSSES, ENTRANCE_MS, CLOCK_MS, ESCAPE_MS, COOLDOWN_MS, COOLDOWN_TOL_MS, ARENA_CAP,
   FUEL_MAX, FUEL_REFILL, FUEL_IDLE_MS, DRIVE_TICK_MS, DRIVE_STEP, TANK_HP,
   RESPAWN_MS, IDLE_MS, DISCONNECT_HOLD_MS, SPECIALS, SPECIAL_SHOTS, SPECIAL_EXCLUDED, WB_SKINS,
+  PLAYBACK_HZ, HAZARDS_MAX,
 } from '../../public/wb/wb-const.js';
+import { shotState, makeIntercept, wellsAt, pointTime } from '../../public/wb/shot-state.js';
 import { makeRng } from './rng.js';
 import { pickSide, pickLanes, laneSafe } from './lanes.js';
 
@@ -106,12 +113,27 @@ function rackAmmo(rack) {
   return ammo;
 }
 
+// Two contacts settle alike when they are the same kind and, on the boss, the
+// same part and weak flag, or, on a minion, the same minion. Either may be
+// null (no contact).
+function sameContact(a, b) {
+  if (!a || !b) return a === b;
+  if (a.kind !== b.kind) return false;
+  return a.kind === 'boss' ? a.part === b.part && a.weak === b.weak : a.id === b.id;
+}
+
 export function createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test = false }) {
   const bossId = bossOf(level);
   const arena = BOSSES[bossId].arena;
   if (!Number.isInteger(idx) || idx < 1) throw new RangeError(`createFight: idx is 1 or more, not ${String(idx)}`);
   if (!Number.isFinite(openAt)) throw new RangeError(`createFight: openAt must be a time in milliseconds, not ${String(openAt)}`);
   if (typeof out !== 'function') throw new TypeError('createFight: out(frame, to) is required');
+  // A fight with no boss script, or no hit volumes for its boss, could not
+  // tell a hit from a miss; that is a wiring fault, not a fight.
+  if (!script || !['createScript', 'applyRecord', 'poseAt', 'weakSpotAt'].every((f) => typeof script[f] === 'function') || !script.MOVES) {
+    throw new TypeError('createFight: script is the boss script module (createScript, applyRecord, poseAt, weakSpotAt, MOVES)');
+  }
+  if (!volumes || !volumes[bossId]) throw new TypeError(`createFight: volumes are the hit volumes, with the ${bossId}'s`);
   const rng = makeRng(seed);                 // throws on a seed that is not a safe whole number
   const handleRng = rng.fork('handles');
 
@@ -130,10 +152,19 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // attacks and the merge are recorded by the tasks that make them (S8, S9).
   const rec = { seed, openAt, startAt, size: [], phases: [], attacks: [], megaAt: null, end: null, gen: 0 };
 
+  // The boss's pose comes from the boss script, a pure function of time and
+  // the records the fight gives it (5.8): every client builds its own from the
+  // same records and asks it the same questions, so the server and the
+  // clients see the boss in the same place at the same moment. `view` is the
+  // script as the shot test reads it (shot-state.js).
+  const bossScript = script.createScript({ bossId, seed, openAt });
+  const view = Object.freeze({ bossId, s: bossScript, poseAt: script.poseAt, weakSpotAt: script.weakSpotAt, HIT: volumes });
+
   // The ground tanks stand on: this arena's own copy of the untouched
-  // heightmap, which the shots will dig (S6). The floor never changes, so the
-  // shared one is read as it is.
+  // heightmap, which arriving shells dig (dig, below). The floor never
+  // changes, so the shared one is read as it is.
   const terrain = Int16Array.from(baseTerrain(arena).terrain);
+  const guard = baseTerrain(arena).guard;
   const STRETCHES = { [-1]: stretchesOf(band(arena, -1)), [1]: stretchesOf(band(arena, 1)) };
 
   const seats = new Map();      // identity -> seat, in the order they sat down
@@ -393,6 +424,271 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     out(you(s, { hp: s.hp, alive: true }), s.id);
   }
 
+  // ---- Shells (5.7) -------------------------------------------------------------------
+  // A shell is flown once, the moment it is fired, by game-core's own
+  // simulateShot with the state shot-state.js builds: over a scratch copy of
+  // the arena's ground as it is at that moment, through the boss as the
+  // script poses it at each point's own time (t0 + i / 115 s), with the
+  // arena's gravity and any Black Sun wells. Every client flies it the same
+  // way from the shot frame. Nothing is settled then: each projectile is
+  // queued to arrive when every client shows its last point, t0 + (its
+  // offset + its end index) / 115 s to the millisecond, and only then does it
+  // land: its crater dug on the real ground, its burst, its fire, its impact
+  // frame. So shells land in the order they arrive, not the order they were
+  // fired; a shell fired before another lands flies over the ground without
+  // that crater, on every screen alike; and a hit that a re-test cancels
+  // never digs or damages anything.
+  //
+  // A shot in flight is {id, by (the firer's identity), h, w, a, p, f, firer
+  // {x, y, facing}, t0, wells, digs (the craters dug before it was fired),
+  // gen, proj}, and each of its projectiles {offset, path, end, endIndex,
+  // det, blast, contact, at, arrived, dropped}: its path and end as
+  // simulateShot gave them, what the interceptor stopped it on (null for
+  // nothing), and its arrival time.
+  let shotSeq = 0;
+  const shots = new Map();      // shot id -> shot, in firing order
+  const arrivals = [];          // {at, id, k}: every projectile still to land
+
+  // Minions are S10's; until then there are none for a shell to touch.
+  const NO_MINIONS = Object.freeze([]);
+  const minionsAt = () => NO_MINIONS;
+
+  // R18: arrivals in the same millisecond settle in order of shot id, then
+  // of projectile index. The queue is kept in that order, so its head is
+  // always the next to land, however a re-test moves an arrival.
+  function queue(at, id, k) {
+    let lo = 0, hi = arrivals.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1, e = arrivals[mid];
+      if (e.at < at || (e.at === at && (e.id < id || (e.id === id && e.k < k)))) lo = mid + 1;
+      else hi = mid;
+    }
+    arrivals.splice(lo, 0, { at, id, k });
+  }
+  function unqueue(id, k) {
+    const i = arrivals.findIndex((e) => e.id === id && e.k === k);
+    if (i >= 0) arrivals.splice(i, 1);
+  }
+
+  // ---- The ground a shell was fired over ------------------------------------------------
+  // A shell keeps flying over the ground as it was when it was fired, also
+  // when a re-test flies it again. Rather than keep a 100 KB copy of the
+  // ground for every shell in the air, the fight keeps, for each crater dug,
+  // the heights it replaced: undoing the craters dug since a shell was fired,
+  // newest first, gives that shell's ground back exactly. A crater dug before
+  // the oldest shell still in flight was fired is never needed again and is
+  // let go.
+  let digs = 0;                 // craters dug so far
+  let undo = [];                // {n, x0, prev}: crater n replaced terrain[x0..] with prev
+
+  function groundAt(n) {
+    const g = Int16Array.from(terrain);
+    for (let j = undo.length - 1; j >= 0 && undo[j].n > n; j--) g.set(undo[j].prev, undo[j].x0);
+    return g;
+  }
+  function prune() {
+    let oldest = Infinity;
+    for (const sh of shots.values()) if (sh.digs < oldest) oldest = sh.digs;
+    let gone = 0;
+    while (gone < undo.length && undo[gone].n <= oldest) gone++;
+    if (gone) undo = undo.slice(gone);
+  }
+
+  // Every change to the arena's ground is a crater dug here, with
+  // digCrater (arena-ground.js), the call every client makes from the impact
+  // frame, so the ground stays the same everywhere. A crater never reaches
+  // further than 1.5 radii from its centre (game-core's bowl and its ejecta
+  // rim), so the heights within that, and a little more, are kept first.
+  // Tanks standing on the span it changed settle onto the ground as it now
+  // is, as game-core settles them after a shot, so the next shell a tank
+  // fires leaves its muzzle where every client draws it.
+  function dig(crater) {
+    const [x, , r] = crater;
+    const reach = Math.ceil(r * 1.5) + 2;
+    const x0 = Math.max(0, Math.floor(x) - reach), x1 = Math.min(terrain.length - 1, Math.ceil(x) + reach);
+    digs++;
+    undo.push({ n: digs, x0, prev: terrain.slice(x0, x1 + 1) });
+    const span = digCrater(terrain, guard, crater);
+    for (const s of seats.values()) if (s.x >= span.x0 && s.x <= span.x1) s.y = surfaceAt(terrain, s.x);
+  }
+
+  // One shot flown over `ground`, a scratch copy the flight may dig into (its
+  // own craters, for its later projectiles, as in every mode). In a re-test,
+  // `was` is the shot's projectiles as they stand: for every point the
+  // clients have already shown (its time at or before now), and every point
+  // of a projectile that has landed, the interceptor gives the answer it
+  // gave before, so a re-test changes only what is still to come.
+  function simulate(sh, ground, was) {
+    const contacts = [];
+    let told = null;
+    const st = shotState({
+      arenaId: arena, terrain: ground, guard, script: view, minions: minionsAt,
+      firer: sh.firer, t0: sh.t0, wells: sh.wells, onContact: (p, i, c) => { told = c; },
+    });
+    const fresh = st.intercept;
+    st.intercept = (x, y, i, p) => {
+      const q = was && was[p];
+      if (q && !q.dropped && (q.arrived || pointTime(sh.t0, i) <= t)) {
+        const j = i - q.offset, last = q.path.length - 1;
+        const pt = j >= 1 && j <= last ? q.path[j] : null;
+        if (pt && pt[0] === x && pt[1] === y) {
+          if (j < last) return null;
+          if (q.contact) { contacts[p] = q.contact; return 'burst'; }
+          if (q.end === 'vanish') return 'vanish';
+        }
+      }
+      told = null;
+      const said = fresh(x, y, i, p);
+      if (said === 'burst') contacts[p] = told;
+      return said;
+    };
+    const res = simulateShot(st, { by: 0, weapon: sh.w, angle: sh.a / 10, power: sh.p, dir: sh.f });
+    return res.projectiles.map((q, k) => {
+      const offset = q.delay || 0;
+      return {
+        offset, path: q.path, end: q.end, endIndex: q.endIndex, det: q.det, blast: q.blast, contact: contacts[k] || null,
+        at: sh.t0 + Math.round(((offset + q.endIndex) * 1000) / PLAYBACK_HZ), arrived: false, dropped: false,
+      };
+    });
+  }
+
+  // The shot frame (5.9): the inputs, where the firing tank stood (x, y: the
+  // tank, from which game-core places the muzzle, so a client flies the shot
+  // from the frame alone), t0, the pose generation its ends were tested at,
+  // and each projectile's provisional end [endX, endY, endIndex, end]. Built
+  // afresh each time, so a frame already handed out never changes.
+  function shotFrame(sh) {
+    return {
+      type: 'wb', op: 'shot', id: sh.id, h: sh.h, w: sh.w, a: sh.a, p: sh.p, f: sh.f, x: sh.firer.x, y: sh.firer.y, t0: sh.t0, gen: sh.gen,
+      ends: sh.proj.filter((q) => !q.dropped).map((q) => [q.path[q.endIndex][0], q.path[q.endIndex][1], q.endIndex, q.end]),
+    };
+  }
+
+  // ---- The re-test (5.8; ruling RL-7) ------------------------------------------------------
+  // A record that changes where the boss or a part of it will be starts a new
+  // pose generation (rec.gen), and every shell in flight is tested again. The
+  // interceptor is asked once more at exactly the points it was asked at when
+  // the shell was flown and that the clients have still to show: every point
+  // of its path but the first and the last, and the last too when it was the
+  // interceptor that ended the flight (a burst on the boss or a minion, or a
+  // vanish). A shell whose answers all stand is untouched. One whose answers
+  // change is flown again, from its own fire time over its own fire-time
+  // ground, with what it has already shown kept as it was; each projectile
+  // whose end moved is announced in one reend frame and its arrival moves
+  // with it, so the clients cut or extend the paths they draw. A projectile
+  // that has landed is final. One whose parent no longer opens (a cluster
+  // shell that now vanishes) is dropped with no impact: the clients' own
+  // flight of the shot drops it too.
+  function stale(sh) {
+    let told = null;
+    const ask = makeIntercept({ arenaId: arena, script: view, minions: minionsAt, t0: sh.t0, onContact: (p, i, c) => { told = c; } });
+    for (let k = 0; k < sh.proj.length; k++) {
+      const q = sh.proj[k];
+      if (q.arrived || q.dropped) continue;
+      const last = q.path.length - 1;
+      const upTo = q.contact || q.end === 'vanish' ? last : last - 1;
+      for (let j = 1; j <= upTo; j++) {
+        const i = q.offset + j;
+        if (pointTime(sh.t0, i) <= t) continue;
+        told = null;
+        const said = ask(q.path[j][0], q.path[j][1], i, k);
+        const before = j < last ? null : q.contact ? 'burst' : 'vanish';
+        if (said !== before || (said === 'burst' && !sameContact(told, q.contact))) return true;
+      }
+    }
+    return false;
+  }
+  function retest() {
+    for (const sh of shots.values()) {
+      if (stale(sh)) {
+        const next = simulate(sh, groundAt(sh.digs), sh.proj);
+        const ends = [], proj = [];
+        for (let k = 0; k < Math.max(next.length, sh.proj.length); k++) {
+          const was = sh.proj[k] || null, now = next[k] || null;
+          if (was && (was.arrived || was.dropped)) { proj.push(was); continue; }
+          if (!now) { unqueue(sh.id, k); proj.push({ ...was, dropped: true }); continue; }
+          proj.push(now);
+          const [x, y] = now.path[now.endIndex];
+          if (was) {
+            const [wx, wy] = was.path[was.endIndex];
+            // The same end: its arrival stands (a changed contact, such as
+            // the weak spot now under it, is simply kept for the arrival).
+            if (was.offset === now.offset && was.endIndex === now.endIndex && was.end === now.end && wx === x && wy === y) continue;
+            unqueue(sh.id, k);
+          }
+          queue(now.at, sh.id, k);
+          ends.push([k, x, y, now.endIndex, now.end]);
+        }
+        sh.proj = proj;
+        if (ends.length) out({ type: 'wb', op: 'reend', id: sh.id, gen: rec.gen, ends }, null);
+      }
+      sh.gen = rec.gen;
+    }
+  }
+
+  // A record for the boss script (FightRecords). The script gets its own
+  // copy, never the fight's object, so one record is never counted twice
+  // (ruling RL-7). A record that moves the boss or a part of it (an attack in
+  // the script's MOVES, and every phase, size, merge and end record) starts a
+  // new pose generation and the re-test.
+  function scriptRecord(r, moves) {
+    script.applyRecord(bossScript, structuredClone(r));
+    if (moves) {
+      rec.gen++;
+      retest();
+    }
+  }
+  const movesBoss = (weapon) => Object.prototype.hasOwnProperty.call(script.MOVES, weapon) && script.MOVES[weapon] === true;
+
+  // ---- Player hazards (4.1, 5.7) --------------------------------------------------------------
+  // A Napalm bomblet or a Toxic Gas shell leaves its weapon's own hazard where
+  // it detonated, when it lands (never at fire time): fire bites 8, three
+  // times, gas 6, five times. They bite on the game's own 2 s beat, as fire
+  // does in every mode: the beat starts 2 s after a hazard is lit while none
+  // burns, each beat every hazard burning spends a bite, and a hazard with no
+  // bite left, or past its time, goes out. An arena keeps at most 12 (5.12);
+  // one more puts out the oldest. What a bite does to the boss is S7's.
+  const hazards = [];           // {type, x, y, r, by, h, dmg, bites, until}
+  let biteAt = null;            // the next beat, or null while nothing burns
+
+  function light(sh, x, y) {
+    const w = WEAPON_BY_ID[sh.w];
+    const hz = w.hazard || (w.split && w.split.hazard);
+    if (!hz) return;
+    hazards.push({ type: hz.type, x, y, r: hz.r, by: sh.by, h: sh.h, dmg: hz.dmg, bites: hz.bites, until: t + hz.ms });
+    if (hazards.length > HAZARDS_MAX) hazards.splice(0, hazards.length - HAZARDS_MAX);
+    if (biteAt === null) biteAt = t + FIRE_TICK;
+  }
+  function bite() {
+    for (const hz of hazards) if (hz.bites > 0) hz.bites--;
+    for (let i = hazards.length - 1; i >= 0; i--) if (hazards[i].bites <= 0 || hazards[i].until <= t) hazards.splice(i, 1);
+    biteAt = hazards.length ? t + FIRE_TICK : null;
+  }
+
+  // ---- A shell lands (5.7, "At arrival") ---------------------------------------------------
+  // A ground end digs its crater, [x, y, r, mode] with the Bunker Buster's
+  // extra depth folded into y; a burst in the air (on the boss or a minion,
+  // or a split shell opening at its apex) digs nothing; a vanish or an exit
+  // leaves nothing at all. A detonation lights its fire or gas where it went
+  // off. Every projectile's landing is one impact frame, which the clients
+  // play in the order it comes. Damage, the weak spot, volleys and the
+  // boss's health are settled here by S7, which fills dmg, weak, volley, hp,
+  // max and minion; until then they are empty.
+  function arrive({ id, k }) {
+    const sh = shots.get(id);
+    const q = sh.proj[k];
+    q.arrived = true;
+    const [x, y] = q.path[q.endIndex];
+    let crater = null, burst = null;
+    if (q.det && q.end === 'ground') crater = [x, y + q.blast.dig, q.det.r, q.det.kind];
+    else if (q.det && q.end === 'burst') burst = [x, y, q.det.r];
+    if (crater) dig(crater);
+    if ((crater || burst) && q.det.hz) light(sh, x, y);
+    out({ type: 'wb', op: 'impact', id, k, by: sh.h, dmg: 0, weak: false, volley: null, hp: null, max: null, crater, burst, minion: null }, null);
+    if (sh.proj.every((p) => p.arrived || p.dropped)) shots.delete(id);
+    prune();
+  }
+
   // ---- The arena's states (5.5) ------------------------------------------------------
   // open (the 3 s entrance) -> fighting -> ending -> closed. Nobody fires in
   // the entrance, and the boss does nothing in it. At 0:00 a boss still alive
@@ -401,15 +697,18 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   function escape() {
     state = 'ending';
     rec.end = { kind: 'escape', at: t };
-    rec.gen++;               // an end record moves the boss (ruling RL-7)
     closeAt = t + ESCAPE_MS;
+    scriptRecord({ kind: 'end', end: rec.end }, true);   // an end record moves the boss (ruling RL-7)
   }
 
   // ---- Bringing the fight up to a moment (R21) ----------------------------------------
-  // Everything due by `now` runs in time order: the arena's clock first, then
-  // each seat in the order it sat down, and within a seat its disconnect hold,
-  // its idling out, then its respawn or drive tick. An earlier `now` than the
-  // fight has reached changes nothing: the fight's time never runs backwards.
+  // Everything due by `now` runs in time order. At one moment the arena's
+  // clock goes first (a shell landing as the clock reaches 0:00 lands after
+  // the end), then the hazards' beat (a fire lit in that same moment waits
+  // for the next one), then the next shell to land, then each seat in the
+  // order it sat down, and within a seat its disconnect hold, its idling out,
+  // then its respawn or drive tick. An earlier `now` than the fight has
+  // reached changes nothing: the fight's time never runs backwards.
   function nextDue() {
     let at = Infinity, run = null;
     const consider = (when, fn) => { if (when !== null && when < at) { at = when; run = fn; } };
@@ -417,6 +716,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     else if (state === 'fighting') consider(endsAt(), escape);
     else if (state === 'ending') consider(closeAt, () => { state = 'closed'; });
     if (state !== 'closed') {
+      consider(biteAt, bite);
+      if (arrivals.length) consider(arrivals[0].at, () => arrive(arrivals.shift()));
       for (const s of seats.values()) {
         if (!s.connected) consider(s.discAt + DISCONNECT_HOLD_MS, () => unseat(s, 'gone'));
         consider(s.lastInputAt + IDLE_MS, () => {
@@ -449,8 +750,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   //   damageTank(id, dmg, src) -> { dmg /* taken, never past 0 */, hp, dead } | null
   //   stun(id, ms)             the tank does not drive until ms from now
   //   addRecord(a)             an attack record (Shared shapes: AttackRecord);
-  //                            its markers are live until impactAt. S9 adds the
-  //                            boss script, gen and the atk frame.
+  //                            its markers are live until impactAt. The boss
+  //                            script gets its copy, and an attack that moves
+  //                            the boss is a new pose generation that re-tests
+  //                            every shell in flight. S9 adds the atk frame.
   const hooks = Object.freeze({
     damageTank(id, dmg, src) {
       if (!(Number.isFinite(dmg) && dmg >= 0)) throw new RangeError(`fight ${idx} damageTank: dmg is a number of 0 or more, not ${String(dmg)}`);
@@ -469,6 +772,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     addRecord(a) {
       if (!a || !Array.isArray(a.markers) || !Number.isFinite(a.impactAt)) throw new TypeError(`fight ${idx} addRecord: an attack record has markers and an impactAt`);
       rec.attacks.push(a);
+      scriptRecord({ kind: 'atk', a }, movesBoss(a.weapon));
     },
   });
 
@@ -574,6 +878,15 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
         out(you(s), id);
         return { ok: false, cdUntil: cdUntil(s), why };
       }
+      // The shell is flown before anything is taken from the player, so a
+      // fault in its flight leaves the reload and the rack as they were. It
+      // leaves from the tank as it stands, with the wells of a Black Sun
+      // pulling now (ruling RL-8).
+      const sh = {
+        id: shotSeq + 1, by: s.id, h: s.h, w: shot.w, a: shot.a, p: shot.p, f: shot.f,
+        firer: { x: s.x, y: s.y, facing: shot.f }, t0: t, wells: wellsAt(rec.attacks, t), digs, gen: rec.gen, proj: null,
+      };
+      sh.proj = simulate(sh, Int16Array.from(terrain), null);
       s.lastFireAt = s.lastFireAt === null ? t : Math.max(t, s.lastFireAt + COOLDOWN_MS);
       s.firedAt = t;
       if (shot.w !== 'cannon') s.ammo[shot.w]--;
@@ -582,7 +895,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       s.lastInputAt = t;
       s.totals.shots++;
       if (s.totals.firstShotAt === null) s.totals.firstShotAt = t;
-      // The shell itself flies from here (S6).
+      shotSeq = sh.id;
+      shots.set(sh.id, sh);
+      sh.proj.forEach((q, k) => queue(q.at, sh.id, k));
+      out(shotFrame(sh), null);
       out(you(s), id);
       return { ok: true, cdUntil: cdUntil(s) };
     },
@@ -621,6 +937,23 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     seatOf(id) { return seats.get(id) || null; },
     // Every seat, in the order they sat down.
     seats() { return [...seats.values()]; },
+
+    // The arena's ground as it now stands, for reading only (a snap's dug
+    // stretches, S13).
+    get terrain() { return terrain; },
+    // Every shot with a projectile still to land, in firing order: its shot
+    // frame as it now stands (a snap's shells, S13) and its projectiles.
+    shells() {
+      return [...shots.values()].map((sh) => ({
+        frame: shotFrame(sh),
+        proj: sh.proj.map((q, k) => ({
+          k, offset: q.offset, end: q.end, endIndex: q.endIndex, endX: q.path[q.endIndex][0], endY: q.path[q.endIndex][1],
+          at: q.at, arrived: q.arrived, dropped: q.dropped, contact: q.contact ? { ...q.contact } : null,
+        })),
+      }));
+    },
+    // The fire and gas burning now, oldest first.
+    hazards() { return hazards.map((hz) => ({ ...hz })); },
   };
   return fight;
 }

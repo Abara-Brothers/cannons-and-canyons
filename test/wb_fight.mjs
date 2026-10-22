@@ -11,11 +11,14 @@
 //   fight-lanes  sides, lanes, squad blocks and the safe-lane test (S4)
 //   fight-core   the arena: states, clock, seats, reload, driving, respawn,
 //                idle and disconnect (S5)
+//   fight-shots  the fire path, arrivals in landing order, craters, roof gaps,
+//                hazards and the re-test when the boss moves (S6)
 import { makeSuite } from './wb/kit.mjs';
 import * as fightData from './wb/fight-data.mjs';
 import * as fightLanes from './wb/fight-lanes.mjs';
 import * as fightCore from './wb/fight-core.mjs';
+import * as fightShots from './wb/fight-shots.mjs';
 
 const t = makeSuite('wb_fight');
-for (const section of [fightData, fightLanes, fightCore]) await section.run(t);
+for (const section of [fightData, fightLanes, fightCore, fightShots]) await section.run(t);
 await t.run();
