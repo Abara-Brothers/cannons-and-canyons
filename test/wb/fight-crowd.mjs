@@ -90,6 +90,10 @@ function arena({ n = 0, tuning = TUNING } = {}) {
     level: LEVEL, idx: 1, seed: 1, openAt: clock.now(), tuning, script: STUB, volumes: STUB.HIT,
     out: (frame, to) => frames.push({ at: clock.now(), to, frame }),
   });
+  // These cases are about the crowd, not the boss's attacks: it holds them,
+  // so the only attacks a merge waits for or cancels are the ones a case
+  // lays (S9; the attacks' own cases are in fight-attacks.mjs).
+  fight.hooks.holdAttacks();
   const seatOf = (k) => fight.seatOf(ID(k)) || fight.left.find((l) => l.id === ID(k));
   const A = {
     fight, clock, frames,
@@ -627,7 +631,10 @@ export async function run(t) {
     eq([A.fire(1, CROWN_L).ok, A.fire(2, CROWN_R).ok], [true, true], 'players 1 and 2 fire at the boss');
     A.to(T0 + 2000);
     eq(A.fight.boss, { max: 130, hp: 80 }, 'both hit: 80 of base(13) = 130 left');
-    const T = A.to(T0 + 3000);
+    // 80 of 130 is below 66%: phase 2's 2 s transition plays from the second
+    // hit (S9), and the merge never begins inside one, so the fifteenth comes
+    // in after it.
+    const T = A.to(T0 + 4000);
     eq(A.pokeAll([14, 15]), true, 'two more fire, fifteen in all');
     A.to(T);
     const merge = A.fight.merge;

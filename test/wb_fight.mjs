@@ -17,6 +17,8 @@
 //                final blow (S7)
 //   fight-crowd  the active crowd, the boss's health and size, and the mega
 //                merge (S8)
+//   fight-attacks the boss's attacks, markers, impacts, the reach rule and
+//                phases (S9)
 import { makeSuite } from './wb/kit.mjs';
 import * as fightData from './wb/fight-data.mjs';
 import * as fightLanes from './wb/fight-lanes.mjs';
@@ -24,7 +26,8 @@ import * as fightCore from './wb/fight-core.mjs';
 import * as fightShots from './wb/fight-shots.mjs';
 import * as fightDamage from './wb/fight-damage.mjs';
 import * as fightCrowd from './wb/fight-crowd.mjs';
+import * as fightAttacks from './wb/fight-attacks.mjs';
 
 const t = makeSuite('wb_fight');
-for (const section of [fightData, fightLanes, fightCore, fightShots, fightDamage, fightCrowd]) await section.run(t);
+for (const section of [fightData, fightLanes, fightCore, fightShots, fightDamage, fightCrowd, fightAttacks]) await section.run(t);
 await t.run();

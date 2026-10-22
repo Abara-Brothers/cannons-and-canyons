@@ -9,10 +9,11 @@
 // to its arrival: where it lands, in what order, its crater or burst, the
 // fires it lights, and its re-test when the boss moves (S6); what it does to
 // the boss when it lands, the weak spot, volleys, each player's part of the
-// bar and the final blow (S7); and the crowd the boss is sized for, its
-// health and size, and the mega merge (S8). Later tasks add the boss's
-// attacks (S9), minions and crates (S10), the end card (S11) and the restart
-// snapshot (S18), all in this same fight.
+// bar and the final blow (S7); the crowd the boss is sized for, its health
+// and size, and the mega merge (S8); and the boss's phases, with its attacks
+// run by its own AI (attacks.js), which this fight owns and steps in time
+// with everything else (S9). Later tasks add minions and crates (S10), the
+// end card (S11) and the restart snapshot (S18), all in this same fight.
 //
 // Pure, like the rest of the fight code: it never reads a clock and never
 // draws an unseeded number. Every call is given `now`, and the fight is a
@@ -54,6 +55,7 @@ import { shotState, makeIntercept, bossCirclesAt, wellsAt, pointTime } from '../
 import { makeRng } from './rng.js';
 import { pickSide, pickLanes, laneSafe } from './lanes.js';
 import { splashToCircles, barPart, createVolleys } from './score.js';
+import { createBossAI } from './attacks.js';
 
 // ---- Fixed rules ----------------------------------------------------------------
 // R12: a respawn with no safe lane looks again every 500 ms, and after 5 s
@@ -80,6 +82,11 @@ const sizeFor = (n) => (n >= SIZE_L ? 'L' : n >= SIZE_M ? 'M' : 'S');
 // R17: the merge waits for the boss's attacks landing within 2 s of the
 // moment it is called; those landing later are cancelled.
 const MERGE_WAIT_MS = 2000;
+// 2.6: phase 2 once the boss's health is below 66% of its bar, phase 3 below
+// 33%. A bar standing exactly on a tick has not crossed it yet.
+const PHASE_2_BELOW = 0.66;
+const PHASE_3_BELOW = 0.33;
+const phaseFor = (ratio) => (ratio < PHASE_3_BELOW ? 3 : ratio < PHASE_2_BELOW ? 2 : 1);
 // The protocol's handle alphabet (5.9): no 0/O, 1/I/L, so a handle read off a
 // card can be said and typed back without a mix-up. 31 x 31 = 961 handles.
 const HANDLE_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -234,6 +241,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   const volleys = createVolleys();
   const tally = { volleys: 0, minions: 0, weak: 0 };
   let finalBlow = null;
+  // The boss's phase, 1 to 3 (Phases, below), and when the next one starts
+  // while a transition is still playing (null when none waits).
+  let phase = 1;
+  let phaseDue = null;
 
   // The ground tanks stand on: this arena's own copy of the untouched
   // heightmap, which arriving shells dig (dig, below). The floor never
@@ -859,7 +870,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // as it spends a bite: its own damage (8 for fire, 6 for gas), never
   // doubled and never part of a volley, credited to whoever lit it. A bite
   // that takes the last health is the final blow; the fires still to bite in
-  // that beat burn on without harming anything.
+  // that beat burn on without harming anything; any other bite may take the
+  // boss past a phase tick.
   function bite() {
     for (const hz of hazards) {
       if (hz.bites <= 0) continue;
@@ -871,7 +883,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       if (boss.hp <= 0) {
         blow(hz.by, hz.h, hz.from.id, hz.from.k, hz.from.frame, hz.type);
         defeat();
-      }
+      } else checkPhase();
     }
     for (let i = hazards.length - 1; i >= 0; i--) if (hazards[i].bites <= 0 || hazards[i].until <= t) hazards.splice(i, 1);
     biteAt = hazards.length ? t + FIRE_TICK : null;
@@ -887,7 +899,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // comes, with what it took, whether it was a weak hit, the volley it is in,
   // and the bar after it; a hit that makes a volley or brings a player into
   // it is followed by the volley frame. A hit that takes the last health is
-  // the final blow, and the boss is defeated.
+  // the final blow, and the boss is defeated; any other hit may take the boss
+  // past a phase tick (Phases, below).
   //
   // Once the fight stops taking damage (the final blow has landed, or the
   // clock has run out), a shell still in flight fizzles when it arrives: no
@@ -920,7 +933,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       if (boss.hp <= 0) {
         blow(sh.by, sh.h, id, k, shotFrame(sh), null);
         defeat();
-      }
+      } else checkPhase();
     }
     if (sh.proj.every((p) => p.arrived || p.dropped)) shots.delete(id);
     prune();
@@ -1039,8 +1052,11 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // Called once per fight (regather), the merge first waits for the boss's
   // attacks landing within 2 s and cancels those landing later: each is
   // sent again as atk with cancel, and does no damage. When the last it
-  // waited for has landed (at once if none), it begins: every shell still in
-  // flight fizzles, the minions retreat (S10), and for 6 s the clock and
+  // waited for has landed (at once if none), and no phase transition is
+  // playing (2.9: never mid-transition; a phase that changes while it waits
+  // makes it wait for that transition too), it begins: every shell still in
+  // flight fizzles, the boss's flame patches go out and its pull lets go,
+  // the minions retreat (S10), and for 6 s the clock and
   // every fire pause while all the players see the boss fuse. xm is the bar
   // the boss had left at that moment, and HP_mega is M times its maximum
   // then; the mega frame tells the clients both and the clock's new end. The
@@ -1073,22 +1089,17 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     return [...byId.values()].filter((a) => !a.cancel && a.impactAt >= t);
   }
 
-  // R17: a cancelled attack is a second record with its id and cancel: 1,
+  // R17: the boss's AI cancels every attack landing more than 2 s from now
+  // (attacks.js cancelBeyond): a second record with its id and cancel: 1,
   // which replaces the first for the boss script and every client; its
-  // markers are gone at once. A cancelled attack that would have moved the
-  // boss now does not, so it starts a new pose generation.
-  function cancelAttack(a) {
-    const c = { ...structuredClone(a), cancel: 1 };
-    rec.attacks.push(c);
-    scriptRecord({ kind: 'atk', a: c }, movesBoss(c.weapon), () => ({ type: 'wb', op: 'atk', a: structuredClone(c), gen: rec.gen }));
-  }
-
+  // markers are gone at once, and it does nothing. A cancelled attack that
+  // would have moved the boss now does not, so it starts a new pose
+  // generation. The merge then waits for the rest to land; while it waits
+  // the boss starts no new attack (the AI's calm).
   function callMerge() {
     merge = { due: t, at: null, endsAt: null, xm: null, max: null, filled: false };
-    for (const a of attacksInFlight()) {
-      if (a.impactAt - t <= MERGE_WAIT_MS) merge.due = Math.max(merge.due, a.impactAt);
-      else cancelAttack(a);
-    }
+    ai.cancelBeyond(t, MERGE_WAIT_MS);
+    for (const a of attacksInFlight()) merge.due = Math.max(merge.due, a.impactAt);
   }
 
   // Every projectile still in flight fizzles where it is: one impact frame
@@ -1108,6 +1119,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   function beginMerge() {
     const at = t;
     fizzleAll();
+    ai.clear();
     merge.at = at;
     merge.xm = boss.hp / boss.max;
     merge.max = ct.M * boss.max;
@@ -1160,17 +1172,50 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     scriptRecord({ kind: 'end', end: rec.end }, true);
   }
 
+  // ---- Phases (2.6, 3.0; R6) ------------------------------------------------------------
+  // The boss fights in three phases: from the start, from below 66% of its
+  // bar, and from below 33%. Each change plays a 2 s transition, the boss's
+  // own transition move, in which it starts no attack and the merge does not
+  // begin; it is a record for the boss script, so it starts a new pose
+  // generation (ruling RL-7), and a phase frame tells the arena. Only damage
+  // lowers the bar's percentage (a change of the maximum keeps it, 4.2), so
+  // the phase is looked at after every hit and every bite that leaves the
+  // boss alive. A phase never steps back (R6): the merge's refill fills the
+  // bar, and the boss stays in the phase it had reached. One hit that crosses
+  // both ticks plays phase 2's transition, then phase 3's the moment it ends,
+  // and so does a hit that crosses 33% while phase 2's is still playing.
+  function nextPhase() {
+    phaseDue = null;
+    if (state !== 'fighting' || phaseFor(boss.hp / boss.max) <= phase) return;
+    phase++;
+    const at = t, reached = phase;
+    rec.phases.push({ phase: reached, at });
+    scriptRecord({ kind: 'phase', phase: reached, at }, true, () => ({ type: 'wb', op: 'phase', phase: reached, at }));
+    if (phaseFor(boss.hp / boss.max) > phase) phaseDue = at + TRANSITION_MS;
+  }
+  function checkPhase() {
+    if (phaseDue !== null || phaseFor(boss.hp / boss.max) <= phase) return;
+    const busy = transitionEnd();
+    if (busy === null) nextPhase();
+    else phaseDue = busy;
+  }
+
   // ---- Bringing the fight up to a moment (R21) ----------------------------------------
   // Everything due by `now` runs in time order. At one moment the arena's
   // clock goes first (a shell landing as the clock reaches 0:00 lands after
   // the end), with the merge's own beats (the bar full at 4.6 s, the fight
-  // back at 6 s); then the crowd; then the hazards' beat (a fire lit in that
-  // same moment waits for the next one), then the next shell to land, then
-  // each seat in the order it sat down, and within a seat its disconnect
-  // hold, its idling out, then its respawn or drive tick. A merge begins
+  // back at 6 s); then a phase waiting on a transition; then the crowd; then
+  // the hazards' beat (a fire lit in that same moment waits for the next
+  // one), then the next shell to land, then the boss's own attacks (a shell
+  // landing that moment can start a phase or end the fight before the boss
+  // starts an attack), then each seat in the order it sat down, and within a
+  // seat its disconnect hold, its idling out, then its respawn or drive tick
+  // (an attack landing that moment lands on the tanks where they stood, and
+  // a tank comes back clear of a marker laid that moment). A merge begins
   // last of all at its moment, so what it waited for, and a shell landing
-  // that same millisecond, has landed first. An earlier `now` than the fight
-  // has reached changes nothing: the fight's time never runs backwards.
+  // that same millisecond, has landed first; and never inside a phase
+  // transition. An earlier `now` than the fight has reached changes nothing:
+  // the fight's time never runs backwards.
   function nextDue() {
     let at = Infinity, run = null;
     const consider = (when, fn) => { if (when !== null && when < at) { at = when; run = fn; } };
@@ -1180,10 +1225,12 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       if (!merge.filled) consider(merge.at + MERGE_FILL_TO_MS, fillMerge);
       consider(merge.at + MERGE_MS, endMerge);
     } else if (state === 'ending') consider(closeAt, () => { state = 'closed'; });
+    if (state === 'fighting') consider(phaseDue, nextPhase);
     if (state === 'fighting' || state === 'merging') consider(crowdAt, regather);
     if (state !== 'closed') {
       consider(biteAt, bite);
       if (arrivals.length) consider(arrivals[0].at, () => arrive(arrivals.shift()));
+      if (state === 'fighting') consider(ai.due(t), () => ai.step(t));
       for (const s of seats.values()) {
         if (!s.connected) consider(s.discAt + DISCONNECT_HOLD_MS, () => unseat(s, 'gone'));
         consider(s.lastInputAt + IDLE_MS, () => {
@@ -1194,7 +1241,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
         else consider(s.nextDriveAt, () => driveTick(s));
       }
     }
-    if (state === 'fighting' && merge && merge.at === null) consider(merge.due, beginMerge);
+    if (state === 'fighting' && merge && merge.at === null) {
+      const busy = transitionEnd();
+      consider(busy === null ? merge.due : Math.max(merge.due, busy), beginMerge);
+    }
     return run ? { at, run } : null;
   }
   function advance(now) {
@@ -1211,16 +1261,92 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   }
 
   // ---- What happens to tanks from outside the players' inputs ---------------------------
-  // The boss's attacks (S9) destroy and stun tanks and lay markers through
-  // these, at the fight's own time; until S9 the suites use them to stand in
-  // for the boss.
+  // The boss's attacks (attacks.js) hurt, stun and drag tanks and lay their
+  // records through these, at the fight's own time:
   //   damageTank(id, dmg, src) -> { dmg /* taken, never past 0 */, hp, dead } | null
-  //   stun(id, ms)             the tank does not drive until ms from now
-  //   addRecord(a)             an attack record (Shared shapes: AttackRecord);
+  //   stunTank(id, ms, tell)   the tank does not drive until ms from now; with
+  //                            tell, its player is sent you with the stun
+  //   pullTank(id, towardX, dist)  the Black Sun drags the tank up to dist
+  //                            toward x, along its own stretch of band (it
+  //                            stops at the stretch's ends, as driving does)
+  //                            and never past x; no fuel is spent
+  //   addAttack(a)             an attack record (Shared shapes: AttackRecord);
   //                            its markers are live until impactAt. The boss
-  //                            script gets its copy, and an attack that moves
-  //                            the boss is a new pose generation that re-tests
-  //                            every shell in flight. S9 adds the atk frame.
+  //                            script gets its copy, an attack that moves the
+  //                            boss is a new pose generation that re-tests
+  //                            every shell in flight, and the arena is sent
+  //                            atk {a, gen}: after the generation is counted
+  //                            and before the re-test's reend frames, so a
+  //                            client has the record before it is told to fly
+  //                            a shell again against it.
+  function damageTank(id, dmg, src) {
+    if (!(Number.isFinite(dmg) && dmg >= 0)) throw new RangeError(`fight ${idx} damageTank: dmg is a number of 0 or more, not ${String(dmg)}`);
+    const s = seats.get(id);
+    if (!s || !s.alive) return null;
+    const taken = Math.min(s.hp, dmg);
+    s.hp -= taken;
+    if (s.hp <= 0) destroy(s);
+    return { dmg: taken, hp: s.hp, dead: !s.alive };
+  }
+  function stunTank(id, ms, tell) {
+    if (!(Number.isFinite(ms) && ms >= 0)) throw new RangeError(`fight ${idx} stun: ms is a number of 0 or more, not ${String(ms)}`);
+    const s = seats.get(id);
+    if (!s || !s.alive) return;
+    s.stunUntil = Math.max(s.stunUntil, t + ms);
+    if (tell) out(you(s), s.id);
+  }
+  function pullTank(id, towardX, dist) {
+    const s = seats.get(id);
+    if (!s || !s.alive || !(dist > 0) || s.x === towardX) return;
+    const [a, b] = stretchOf(s.side, s.x);
+    const x = Math.min(b, Math.max(a, s.x + Math.sign(towardX - s.x) * Math.min(dist, Math.abs(towardX - s.x))));
+    if (x === s.x) return;
+    s.x = x;
+    s.y = surfaceAt(terrain, x);
+  }
+  function addAttack(a) {
+    if (!a || !Array.isArray(a.markers) || !Number.isFinite(a.impactAt)) throw new TypeError(`fight ${idx} addRecord: an attack record has markers and an impactAt`);
+    rec.attacks.push(a);
+    scriptRecord({ kind: 'atk', a }, movesBoss(a.weapon), () => ({ type: 'wb', op: 'atk', a: structuredClone(a), gen: rec.gen }));
+  }
+
+  // ---- The boss's AI (attacks.js) ---------------------------------------------------------
+  // It draws from this arena's own attack stream (fork('atk')), so its draws
+  // never shift the handles' or any other stream's. It sees the fight only
+  // through this view. It may start an attack only while the fight is
+  // fighting, outside a phase transition, and not while a merge waits for
+  // its moment (calm); it is stepped in time with everything else (nextDue).
+  const ai = createBossAI({
+    boss: bossId, level, rng: rng.fork('atk'), tuning,
+    fight: Object.freeze({
+      arena,
+      seats: () => [...seats.values()],
+      nAct: (now) => activeAt(now),
+      get phase() { return phase; },
+      get mega() { return rec.megaAt !== null; },
+      get fighting() { return state === 'fighting'; },
+      calm: () => (merge && merge.at === null ? Infinity : transitionEnd()),
+      rec,
+      addRecord: addAttack,
+      damageTank,
+      stun: (id, ms) => stunTank(id, ms, true),
+      pull: pullTank,
+      out: (frame) => out(frame, null),
+    }),
+  });
+
+  // What a suite may reach into, to stand in for what it is not testing:
+  //   damageTank, stun         as the boss's attacks do (stun tells nobody)
+  //   addRecord(a)             lays an attack record as the boss would, for
+  //                            the boss script and the live markers; it sends
+  //                            no atk frame, so a suite's atk frames are the
+  //                            boss's own, and nothing lands when it is due.
+  //                            The merge cancels it as any other (R17)
+  //   forceAttack(w, ids?)     the boss's next attack throws w, at those
+  //                            identities when given (attacks.js force)
+  //   holdAttacks()            the boss starts no attack from now on; the
+  //                            suites written before it attacked hold it, so
+  //                            their tanks stay whole (attacks.js hold)
   //   setMax(max)              the boss's maximum health is now max, keeping
   //                            the bar's percentage, and grow is sent; and
   //                            from then on the crowd is held: it no longer
@@ -1232,25 +1358,15 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   //                            growing under it or merging (setMax with the
   //                            maximum it has holds the bar as it is).
   const hooks = Object.freeze({
-    damageTank(id, dmg, src) {
-      if (!(Number.isFinite(dmg) && dmg >= 0)) throw new RangeError(`fight ${idx} damageTank: dmg is a number of 0 or more, not ${String(dmg)}`);
-      const s = seats.get(id);
-      if (!s || !s.alive) return null;
-      const taken = Math.min(s.hp, dmg);
-      s.hp -= taken;
-      if (s.hp <= 0) destroy(s);
-      return { dmg: taken, hp: s.hp, dead: !s.alive };
-    },
-    stun(id, ms) {
-      if (!(Number.isFinite(ms) && ms >= 0)) throw new RangeError(`fight ${idx} stun: ms is a number of 0 or more, not ${String(ms)}`);
-      const s = seats.get(id);
-      if (s && s.alive) s.stunUntil = Math.max(s.stunUntil, t + ms);
-    },
+    damageTank,
+    stun(id, ms) { stunTank(id, ms, false); },
     addRecord(a) {
       if (!a || !Array.isArray(a.markers) || !Number.isFinite(a.impactAt)) throw new TypeError(`fight ${idx} addRecord: an attack record has markers and an impactAt`);
       rec.attacks.push(a);
       scriptRecord({ kind: 'atk', a }, movesBoss(a.weapon));
     },
+    forceAttack(w, ids = null) { ai.force(w, ids); },
+    holdAttacks() { ai.hold(); },
     setMax(max) {
       changeMax(max);
       held = true;
@@ -1279,8 +1395,11 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     // max, filled}, with at, endsAt, xm and max null until it begins.
     get merge() { return merge && { ...merge }; },
     // Whether the boss has merged (from the merge's first moment): its mega
-    // weapons join the draw once the pause is over (S9).
+    // weapons join the draw once the pause is over.
     get mega() { return rec.megaAt !== null; },
+    // The boss's phase, 1-3, and when it began (null for phase 1).
+    get phase() { return phase; },
+    get phaseAt() { return phase === 1 ? null : rec.phases.filter((p) => p.phase === phase).pop().at; },
     // The arena's counts: {volleys, minions, weak}.
     get tally() { return { ...tally }; },
     // The final blow once the boss is defeated, else null: {at, by (the

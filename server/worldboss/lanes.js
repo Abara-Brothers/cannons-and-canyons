@@ -204,8 +204,10 @@ export function laneSafe({ arena, side, n, markers, minions, tanks }) {
 // file cannot read it: an unknown shape, or a size that is missing or not a
 // number. An unreadable marker counts as covering every lane, so a marker
 // shape added later without teaching it here holds tanks back for a moment
-// rather than putting one down under an attack.
-function footprint(m) {
+// rather than putting one down under an attack. The boss's impacts read the
+// same footprint (attacks.js), so the lane a tank is kept out of and the area
+// an attack hurts are one and the same.
+export function footprint(m) {
   if (!m || typeof m !== 'object') return null;
   let a, b;
   switch (m.k) {

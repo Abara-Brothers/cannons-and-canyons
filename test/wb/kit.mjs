@@ -182,13 +182,19 @@ export const KIT_RACK = Object.freeze(['mortar', 'cluster', 'napalm']);
 //   step(ms) moves the clock on by ms and brings the fight up to it, and
 //            answers the new time;
 //   to(id)   the frames one identity was sent, in order (null: the arena's).
-export function makeArena({ level = 1, idx = 1, seed = 1, test = false, t0, openAt } = {}) {
+// The boss holds its attacks (fight.hooks.holdAttacks) unless `attacks` is
+// true: the arena's own cases (the seats, the reload, driving, shells) were
+// written for a boss that never hurts a tank, and a boss attacking under
+// them would test its attacks by accident. Its attacks have cases of their
+// own (fight-attacks.mjs).
+export function makeArena({ level = 1, idx = 1, seed = 1, test = false, t0, openAt, attacks = false } = {}) {
   const clock = makeClock(t0);
   const frames = [];
   const fight = createFight({
     level, idx, seed, openAt: openAt === undefined ? clock.now() : openAt, tuning: TUNING,
     script: STUB, volumes: STUB.HIT, out: (frame, to) => frames.push({ to, frame }), test,
   });
+  if (!attacks) fight.hooks.holdAttacks();
   return {
     fight, clock, frames,
     join(id, extra = {}) { return fight.join({ id, name: `Tank ${String(id).slice(-2)}`, squad: null, rack: KIT_RACK, skin: 'olive', ...extra }, clock.now()); },

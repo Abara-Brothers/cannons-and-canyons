@@ -105,6 +105,9 @@ function arena({ n = 3, racks = {}, exposed = null, script = null, volumes = STU
   // a second player's first fire does not grow the boss under them (S8; the
   // crowd's own cases are in fight-crowd.mjs).
   fight.hooks.setMax(fight.boss.max);
+  // Nor about the boss's attacks: it holds them, so no tank is hurt but by
+  // what a case does (S9; the attacks' own cases are in fight-attacks.mjs).
+  fight.hooks.holdAttacks();
   const A = {
     fight, clock, frames, script: sc, volumes,
     join(k) { return fight.join({ id: ID(k), name: `Tank ${k}`, squad: null, rack: racks[k] || ['mortar', 'cluster', 'napalm'], skin: 'olive' }, clock.now()); },
