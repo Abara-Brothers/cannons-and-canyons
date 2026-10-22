@@ -270,6 +270,12 @@ run wb_ground node test/wb_ground.mjs
 # So far the boss data held to spec 3.1-3.5, the starting tuning, the cadence
 # with the crowd and the seeded random streams.
 run wb_fight node test/wb_fight.mjs
+# The World Boss aim solver and computer tanks (spec 4.4, 4.5, 5.11): the
+# solver held to game-core's own flight at the Lunar Rim's gravity and the
+# normal one, lane 25 reaching the boss, the seeded aim error, the time a
+# solve takes, and a computer tank in the real fight firing on its reload,
+# keeping its lane, dodging and taking crates. Headless: both are pure.
+run wb_aim node test/wb_aim.mjs
 # The World Boss client's clock (spec 6.14): the server-time offset from the
 # lowest round trip of the last 8 pongs, the 10:00 clock held through the merge
 # without a jump, the FIRE ring run to cdUntil, and the MM:SS and HH:MM:SS
