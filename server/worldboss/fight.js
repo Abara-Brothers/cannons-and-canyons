@@ -16,7 +16,11 @@
 // stepped the same way, with the supply crates they leave (S10); and the
 // end: the final blow or the escape, the score card, each player's own
 // numbers, achievements and record, and the results rows (S11). A later
-// task adds the restart snapshot (S18), in this same fight.
+// task adds the restart snapshot (S18), in this same fight. The protocol
+// (protocol.js, S13) gives this fight its handles, and builds a joining
+// player's snap and the ticks from what the fight shows of itself (the reads
+// at the end of this file), so it keeps the newest craters and the last 8 s
+// of events for them.
 //
 // Pure, like the rest of the fight code: it never reads a clock and never
 // draws an unseeded number. Every call is given `now`, and the fight is a
@@ -76,6 +80,7 @@ import {
   heldTheLine, newAchievements, resultRow, foldRecord, recordView,
 } from './score.js';
 import { createBossAI, createMinions } from './attacks.js';
+import { newHandle } from './protocol.js';
 
 // ---- Fixed rules ----------------------------------------------------------------
 // R12: a respawn with no safe lane looks again every 500 ms, and after 5 s
@@ -107,10 +112,20 @@ const MERGE_WAIT_MS = 2000;
 const PHASE_2_BELOW = 0.66;
 const PHASE_3_BELOW = 0.33;
 const phaseFor = (ratio) => (ratio < PHASE_3_BELOW ? 3 : ratio < PHASE_2_BELOW ? 2 : 1);
-// The protocol's handle alphabet (5.9): no 0/O, 1/I/L, so a handle read off a
-// card can be said and typed back without a mix-up. 31 x 31 = 961 handles.
-const HANDLE_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const HANDLES = HANDLE_ABC.length * HANDLE_ABC.length;
+// A snap carries the newest 32 craters dug, for their scorch and embers (5.9,
+// 6.4); the ground itself goes as the dug stretches.
+const CRATERS_KEPT = 32;
+// A snap carries the arena's recent events, the last 8 s, the span the arena
+// art draws them over (6.4). PROPOSAL (plan S): the spec names "recent
+// events" and not their shape or a cap. Each is [k, x, y, at] in world units
+// and server ms, with the damage taken as a fifth entry on an impact (the art's
+// power is min(2, damage / 25)); k is 'impact' (a shell that dug a crater or
+// burst), 'weak', 'volley' or 'minion' (one downed). The boss's own attacks
+// are not repeated: a client has their records in the snap's boss script.
+// At most 128 are kept, the newest, so a storm of split shells cannot grow a
+// snap past its size.
+const RECENT_MS = 8000;
+const RECENT_MAX = 128;
 // fire's `a` is the angle in tenths of a degree, an integer (5.9), over the
 // game's whole aim range.
 const AIM_LO = AIM_MIN * 10;
@@ -299,16 +314,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // A handle is random and never given twice in one arena, even after its
   // player leaves: a report or a block names a player by it until 30 minutes
   // after the end (S14), so it must mean one person for the arena's whole
-  // life. A player who comes back gets their own handle again.
-  const handleAt = (k) => HANDLE_ABC[Math.floor(k / HANDLE_ABC.length)] + HANDLE_ABC[k % HANDLE_ABC.length];
-  function newHandle() {
-    if (handles.size >= HANDLES) return null;
-    let k = handleRng.int(HANDLES);
-    while (handles.has(handleAt(k))) k = (k + 1) % HANDLES;   // ends: a handle is free
-    const h = handleAt(k);
-    handles.add(h);
-    return h;
-  }
+  // life. The protocol gives them (protocol.js newHandle), from this arena's
+  // own handle stream, into `handles`. A player who comes back gets their own
+  // handle again.
+  //
   // A squad is shown as a small number, in order of first appearance, never
   // its code: a squad code lets anyone join that squad, and a stranger in a
   // public fight must never learn it (5.9).
@@ -624,6 +633,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     if (gone) undo = undo.slice(gone);
   }
 
+  // The newest craters dug, oldest first, as their impact frames gave them
+  // ([x, y, r, mode]), for a snap (CRATERS_KEPT).
+  const craterLog = [];
+
   // Every change to the arena's ground is a crater dug here, with
   // digCrater (arena-ground.js), the call every client makes from the impact
   // frame, so the ground stays the same everywhere. A crater never reaches
@@ -640,6 +653,18 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     undo.push({ n: digs, x0, prev: terrain.slice(x0, x1 + 1) });
     const span = digCrater(terrain, guard, crater);
     for (const s of seats.values()) if (s.x >= span.x0 && s.x <= span.x1) s.y = surfaceAt(terrain, s.x);
+    craterLog.push([...crater]);
+    if (craterLog.length > CRATERS_KEPT) craterLog.shift();
+  }
+
+  // ---- The arena's recent events (a snap's events; RECENT_MS) -----------------------
+  // Kept as the shells land, so a player who joins in the middle of a volley
+  // sees its last 8 s drawn as everyone else does. Older ones go as new ones
+  // come; the snap reads only those still inside the 8 s.
+  const recent = [];
+  function noteEvent(e) {
+    recent.push(e);
+    while (recent.length && (recent.length > RECENT_MAX || recent[0][3] <= t - RECENT_MS)) recent.shift();
   }
 
   // One shot flown over `ground`, a scratch copy the flight may dig into (its
@@ -1044,6 +1069,13 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
         out({ type: 'wb', op: 'minion', ev: 'down', m, by: sh.h }, null);
         dropCrate(m.x);
       }
+      // The same landing as the arena's recent events, each where the frames
+      // above put it, for a player who joins in the next 8 s.
+      const ex = Math.round(x), ey = Math.round(y);
+      if (crater || burst) noteEvent(['impact', ex, ey, t, hit.dmg]);
+      if (hit.weak) noteEvent(['weak', ex, ey, t]);
+      if (hit.volley && hit.volley.added.length) noteEvent(['volley', ex, ey, t]);
+      for (const m of downed) noteEvent(['minion', Math.round(m.x), Math.round(m.y), t]);
       // While the fight is on the boss has health left, so health gone here
       // was taken by this projectile. Its shot frame is read before the
       // defeat's re-test can change the shell's other ends.
@@ -1788,7 +1820,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       const back = left.get(p.id) || null;
       const spot = placeFor(p.squad, back);
       if (!spot) return { ok: false, why: 'side' };
-      const h = back ? back.h : newHandle();
+      const h = back ? back.h : newHandle(handles, handleRng);
       if (h === null) return { ok: false, why: 'full' };
       const s = seatUp(p, back, spot.side, spot.lane, h);
       out({ type: 'wb', op: 'join', p: [s.h, s.name, s.skin, s.side, s.lane, s.x, s.facing, s.sq] }, null);
@@ -1923,9 +1955,19 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     // Every seat, in the order they sat down.
     seats() { return [...seats.values()]; },
 
+    // The event this arena belongs to, its id, or null (a fight with no
+    // event: the tuning harness, a suite) (a snap's ev, S13).
+    get evId() { return ev ? ev.id : null; },
     // The arena's ground as it now stands, for reading only (a snap's dug
     // stretches, S13).
     get terrain() { return terrain; },
+    // The newest 32 craters dug, oldest first, each [x, y, r, mode] as its
+    // impact frame gave it (a snap's craters, S13). A copy.
+    craters() { return craterLog.map((c) => [...c]); },
+    // The arena's events of the 8 s before `now`, oldest first, each
+    // [k, x, y, at] and an impact's damage taken (RECENT_MS; a snap's events,
+    // S13). A copy.
+    events(now) { return recent.filter((e) => e[3] > now - RECENT_MS).map((e) => [...e]); },
     // Every shot with a projectile still to land, in firing order: its shot
     // frame as it now stands (a snap's shells, S13) and its projectiles.
     shells() {

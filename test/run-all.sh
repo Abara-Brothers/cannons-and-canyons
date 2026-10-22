@@ -276,6 +276,12 @@ run wb_fight node test/wb_fight.mjs
 # solve takes, and a computer tank in the real fight firing on its reload,
 # keeping its lane, dodging and taking crates. Headless: both are pure.
 run wb_aim node test/wb_aim.mjs
+# The World Boss protocol (spec 5.9, 5.12): the snap, tick and state frames in
+# their pinned shapes, the two-character handles, an arena's frame stringified
+# once for every socket, no identity, account id or squad code in any frame,
+# the backpressure tiers and the process-wide outbound budget. Headless: the
+# fights are the real one on a virtual clock and the sockets are stand-ins.
+run wb_protocol node test/wb_protocol.mjs
 # The World Boss client's clock (spec 6.14): the server-time offset from the
 # lowest round trip of the last 8 pongs, the 10:00 clock held through the merge
 # without a jump, the FIRE ring run to cdUntil, and the MM:SS and HH:MM:SS
