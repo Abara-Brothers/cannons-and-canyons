@@ -480,6 +480,61 @@ export async function run(t) {
     SC.to(Math.max(...called.map((q) => q.at)) + 1);
     eq(SC.list('impact').map((e) => [e.frame.k, e.at, e.frame.crater, e.frame.burst]), [[0, lost[0].at, null, null]], 'one impact, the beacon\'s, and no bomb ever lands');
     eq([C.fight.shells().length, firstDiff(C.fight.terrain, baseTerrain('skyline').terrain)], [0, -1], 'nothing in flight, nothing dug');
+    // A dropped bomb is not gone for good. Here the boss leaps away and, 40 ms
+    // later, back home, both before the beacon gets there: the first leap
+    // drops the bombs, and after the second the beacon bursts on the boss
+    // after all and calls them. Every client flying the shot again with both
+    // records has all six, so the server has them too: the second reend names
+    // the beacon and each bomb that came back with its end, and they land.
+    const D = fighting('skyline', 2, { 2: ['airstrike', 'mortar', 'napalm'] });
+    const SD = stamped(D);
+    const D0 = D.clock.now();
+    const sky = baseTerrain('skyline');
+    eq(SD.fire(ID(2), strike).ok, true, 'the same Air Strike, in a second arena');
+    const fd = shotFrames(SD)[0];
+    SD.to(D0 + 300);
+    const flee = atkRec('ms1', 'moon_slam', D0 + 300, D0 + 320, [{ k: 'circle', x: 26460, r: 1100 }]);
+    D.fight.hooks.addRecord(flee);
+    const gone = fly('skyline', sky.terrain, { x: fd.x, y: fd.y, facing: -1 }, D0, strike, [flee]).proj;
+    ok(gone.length === 1 && gone[0].end === 'vanish', 'a quick leap away: the beacon falls into a gap and calls nothing');
+    eq(SD.list('reend').map((e) => [e.at, e.frame.gen, e.frame.ends]), [[D0 + 300, 1, [[0, gone[0].x, gone[0].y, gone[0].endIndex, 'vanish']]]], 'the first reend names the beacon');
+    eq(D.fight.shells()[0].proj.map((q) => q.dropped), [false, true, true, true, true, true], 'and the five bombs are dropped');
+    SD.to(D0 + 340);
+    const home = atkRec('ms2', 'moon_slam', D0 + 340, D0 + 360, [{ k: 'circle', x: 24900, r: 1100 }]);
+    D.fight.hooks.addRecord(home);
+    const back = fly('skyline', sky.terrain, { x: fd.x, y: fd.y, facing: -1 }, D0, strike, [flee, home]).proj;
+    ok(back.length === 6 && back[0].end === 'burst' && back[0].contact && back[0].contact.kind === 'boss' && back.every((q) => q.at > D0 + 340),
+      'a quick leap home: the beacon bursts on the boss again and five bombs follow, none landed yet');
+    eq(SD.list('reend').slice(1).map((e) => [e.at, e.frame.gen, e.frame.ends]), [[D0 + 340, 2, back.map((q) => [q.k, q.x, q.y, q.endIndex, q.end])]],
+      'the second reend names the beacon and every bomb that came back, with its end');
+    const again = D.fight.shells()[0];
+    eq([again.frame.gen, again.frame.ends, again.proj.map((q) => [q.dropped, q.at, q.contact])],
+      [2, back.map((q) => [q.x, q.y, q.endIndex, q.end]), back.map((q) => [false, q.at, q.contact])], 'the shell carries all six again, each with its arrival');
+    // A projectile that has landed is final. The beacon bursts at its time;
+    // then, with the bombs still in the air, the boss leaps a little way off.
+    // The re-test keeps the beacon as it landed and moves only the bombs whose
+    // end moved; the one still bursting where it did keeps the arrival the
+    // reend above gave it. Every bomb lands once, at its time.
+    SD.to(back[0].at);
+    eq(SD.list('impact').map((e) => [e.frame.k, e.at, e.frame.burst]), [[0, back[0].at, [back[0].x, back[0].y, back[0].det.r]]], 'the beacon bursts on the boss at its time');
+    const T3 = back[0].at + 100;
+    SD.to(T3);
+    const off = atkRec('ms3', 'moon_slam', T3, T3 + 20, [{ k: 'circle', x: 26300, r: 1100 }]);
+    D.fight.hooks.addRecord(off);
+    const late = fly('skyline', sky.terrain, { x: fd.x, y: fd.y, facing: -1 }, D0, strike, [flee, home, off]).proj;
+    const endOf = (q) => [q.x, q.y, q.endIndex, q.end];
+    const moved = late.filter((q) => JSON.stringify(endOf(q)) !== JSON.stringify(endOf(back[q.k])));
+    ok(late.length === 6 && moved.length > 0 && moved.length < 5 && moved.some((q) => q.end === 'ground') && moved.every((q) => q.k > 0 && q.at > T3),
+      'a third leap, after the beacon has burst: some bombs still in the air now miss the boss and fall to the ground, one is untouched');
+    eq(SD.list('reend').slice(2).map((e) => [e.at, e.frame.gen, e.frame.ends]), [[T3, 3, moved.map((q) => [q.k, ...endOf(q)])]], 'the reend names the bombs whose end moved, and never the beacon');
+    eq(D.fight.shells()[0].proj.map((q) => [q.k, q.arrived, q.end, q.at]), late.map((q) => [q.k, q.k === 0, q.end, q.at]), 'the beacon stays landed, and each bomb has its new arrival');
+    const landing = [...late].sort((p, q) => p.at - q.at || p.k - q.k);
+    SD.to(landing[landing.length - 1].at);
+    eq(SD.list('impact').map((e) => [e.frame.k, e.at, e.frame.crater, e.frame.burst]),
+      landing.map((q) => [q.k, q.at, q.end === 'ground' ? craterOf(q) : null, q.end === 'burst' ? [q.x, q.y, q.det.r] : null]), 'all six land once, each at its own time');
+    const dugD = Int16Array.from(sky.terrain);
+    for (const q of landing) if (q.end === 'ground') digCrater(dugD, sky.guard, craterOf(q));
+    eq([D.fight.shells().length, firstDiff(D.fight.terrain, dugD)], [0, -1], 'nothing left in flight, and the ground has the bombs\' craters only');
   });
 
   t.case('gen change re-tests: a miss becomes a hit', () => {

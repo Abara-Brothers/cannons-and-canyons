@@ -578,7 +578,12 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // with it, so the clients cut or extend the paths they draw. A projectile
   // that has landed is final. One whose parent no longer opens (a cluster
   // shell that now vanishes) is dropped with no impact: the clients' own
-  // flight of the shot drops it too.
+  // flight of the shot drops it too. A drop is not final: when a later
+  // re-test opens the parent again (the boss is back in the beacon's way),
+  // the flight has the projectile once more, and so does every client's, so
+  // it is back, named in that reend with its end, and lands at its arrival.
+  // A dropped projectile's own points are not asked here: it can come back
+  // only through its parent, whose points are.
   function stale(sh) {
     let told = null;
     const ask = makeIntercept({ arenaId: arena, script: view, minions: minionsAt, t0: sh.t0, onContact: (p, i, c) => { told = c; } });
@@ -605,11 +610,14 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
         const ends = [], proj = [];
         for (let k = 0; k < Math.max(next.length, sh.proj.length); k++) {
           const was = sh.proj[k] || null, now = next[k] || null;
-          if (was && (was.arrived || was.dropped)) { proj.push(was); continue; }
+          if (was && was.arrived) { proj.push(was); continue; }
           if (!now) { unqueue(sh.id, k); proj.push({ ...was, dropped: true }); continue; }
           proj.push(now);
           const [x, y] = now.path[now.endIndex];
-          if (was) {
+          // A dropped projectile that the flight has again is back: it is not
+          // in the queue, and the clients last had it gone, so it is queued
+          // and named whatever its end.
+          if (was && !was.dropped) {
             const [wx, wy] = was.path[was.endIndex];
             // The same end: its arrival stands (a changed contact, such as
             // the weak spot now under it, is simply kept for the arrival).
