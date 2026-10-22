@@ -16,10 +16,14 @@
 //   - makeClock(t0) is the virtual clock the fight runs on: the fight code
 //     never reads the time itself (it takes `now`), so a suite drives it by
 //     hand, and a ten-minute fight runs in milliseconds.
-//
-// makeArena (one fight on the stub boss script, its hit volumes and
-// server/worldboss/tuning.json) is added here by task S5, which writes the
-// fight it builds.
+//   - makeArena(opts) is one arena's fight (server/worldboss/fight.js, task
+//     S5) on that clock, with the stub boss script and its hit volumes
+//     (test/fixtures/wb-script-stub.mjs) and server/worldboss/tuning.json,
+//     and every frame the fight sends kept in order, so a case can read what
+//     a player or the whole arena was told.
+import { readFileSync } from 'node:fs';
+import { createFight } from '../../server/worldboss/fight.js';
+import * as STUB from '../fixtures/wb-script-stub.mjs';
 
 const SHOW = 8;          // failed checks printed per case; the rest are counted
 const CLIP = 300;        // characters of a value printed in a message
@@ -152,5 +156,45 @@ export function makeClock(t0 = 1793577600000) {
       t += ms;
       return t;
     },
+  };
+}
+
+// The tuning every arena of a suite fights with: server/worldboss/tuning.json
+// itself, so a solved tuning.json is what the suites test too.
+const TUNING = JSON.parse(readFileSync(new URL('../../server/worldboss/tuning.json', import.meta.url), 'utf8'));
+
+// The rack a player joins with unless a case gives another: the default
+// Armoury rack's first three specials (spec 2.5).
+export const KIT_RACK = Object.freeze(['mortar', 'cluster', 'napalm']);
+
+// One arena's fight, opened when the clock starts (unless `openAt` says
+// otherwise), on the stub boss script.
+//   fight    the fight itself, for its state, its seats and its records;
+//   clock    the virtual clock (makeClock);
+//   frames   every frame the fight sent, in order, as {to, frame}: `to` is the
+//            identity a private frame went to, or null for the whole arena;
+//   join(id, extra?)   seats an identity now as 'Tank <the id's last two
+//            characters>', with KIT_RACK and the olive skin, unless `extra`
+//            says otherwise. The name is never the identity itself: a frame
+//            must never carry an identity, and a kit default that did would
+//            hide a fight that leaked one;
+//   fire(id, shot), drive(id, d)   that player's input, now;
+//   step(ms) moves the clock on by ms and brings the fight up to it, and
+//            answers the new time;
+//   to(id)   the frames one identity was sent, in order (null: the arena's).
+export function makeArena({ level = 1, idx = 1, seed = 1, test = false, t0, openAt } = {}) {
+  const clock = makeClock(t0);
+  const frames = [];
+  const fight = createFight({
+    level, idx, seed, openAt: openAt === undefined ? clock.now() : openAt, tuning: TUNING,
+    script: STUB, volumes: STUB.HIT, out: (frame, to) => frames.push({ to, frame }), test,
+  });
+  return {
+    fight, clock, frames,
+    join(id, extra = {}) { return fight.join({ id, name: `Tank ${String(id).slice(-2)}`, squad: null, rack: KIT_RACK, skin: 'olive', ...extra }, clock.now()); },
+    fire(id, shot) { return fight.fire(id, shot, clock.now()); },
+    drive(id, d) { return fight.drive(id, d, clock.now()); },
+    step(ms) { clock.advance(ms); fight.step(clock.now()); return clock.now(); },
+    to(id) { return frames.filter((e) => e.to === id).map((e) => e.frame); },
   };
 }
