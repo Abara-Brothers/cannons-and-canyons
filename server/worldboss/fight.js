@@ -13,9 +13,10 @@
 // and size, and the mega merge (S8); and the boss's phases, with its attacks
 // run by its own AI (attacks.js), which this fight owns and steps in time
 // with everything else (S9); and its minions (attacks.js createMinions),
-// stepped the same way, with the supply crates they leave (S10). Later
-// tasks add the end card (S11) and the restart snapshot (S18), all in this
-// same fight.
+// stepped the same way, with the supply crates they leave (S10); and the
+// end: the final blow or the escape, the score card, each player's own
+// numbers, achievements and record, and the results rows (S11). A later
+// task adds the restart snapshot (S18), in this same fight.
 //
 // Pure, like the rest of the fight code: it never reads a clock and never
 // draws an unseeded number. Every call is given `now`, and the fight is a
@@ -26,7 +27,7 @@
 // player, an expired disconnect hold, the clock) runs first, in time order,
 // before the input given with it; step(now) runs only that.
 //
-// createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test })
+// createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test, ev })
 //   level    1-5; it names the boss and so the arena (wb-const's BOSSES);
 //   idx      this arena's number in its event (1-6);
 //   seed     every random draw of this arena comes from it (rng.js);
@@ -37,7 +38,20 @@
 //            is tested against;
 //   volumes  its hit volumes (public/wb/hit-volumes.js HIT);
 //   out(frame, to)    sends a frame, to one identity or (to null) to the arena;
-//   test     a developer test arena (S14).
+//   test     a developer test arena (S14);
+//   ev       the event this arena belongs to (S14), or null (the tuning
+//            harness, a suite): what the end needs from beyond the arena,
+//            read when the fight ends:
+//              id          the event's id (the results rows, the fold);
+//              day         its Brisbane day, YYYY-MM-DD (the streak, R19);
+//              playedDays  a Set of the days that had an ended or finishing
+//                          event (R19);
+//              recordOf(identity)  the identity's record as the event holds
+//                          it, loaded when it first joined the event, or
+//                          null (or undefined) when that load failed or has
+//                          not come back (R15);
+//              nextAt()    optional: the next boss's spawn (server ms) for
+//                          the card, or null.
 //
 // Frames are the protocol's own ({type: 'wb', op, ...}, spec 5.9), whole as
 // they go on the wire. A player-facing frame never carries an identity, a
@@ -47,7 +61,7 @@
 import { surfaceAt, simulateShot, LOADOUT_POOL, AIM_MIN, AIM_MAX, WEAPON_BY_ID, FIRE_TICK } from '../../public/game-core.js';
 import { band, baseTerrain, digCrater, laneX } from '../../public/wb/arena-ground.js';
 import {
-  BOSSES, ENTRANCE_MS, CLOCK_MS, ESCAPE_MS, REPLAY_MS, FINALE_MS, COOLDOWN_MS, COOLDOWN_TOL_MS, ARENA_CAP,
+  BOSSES, ENTRANCE_MS, CLOCK_MS, ESCAPE_MS, REPLAY_MS, FINALE_MS, COOLDOWN_MS, COOLDOWN_TOL_MS, ARENA_CAP, ARENAS_MAX,
   FUEL_MAX, FUEL_REFILL, FUEL_IDLE_MS, DRIVE_TICK_MS, DRIVE_STEP, TANK_HP,
   RESPAWN_MS, IDLE_MS, DISCONNECT_HOLD_MS, SPECIALS, SPECIAL_SHOTS, SPECIAL_EXCLUDED, WB_SKINS,
   PLAYBACK_HZ, HAZARDS_MAX, WEAK_MUL, VOLLEY_MUL, WB_FX, WB_FW, WB_H,
@@ -57,7 +71,10 @@ import {
 import { shotState, makeIntercept, bossCirclesAt, wellsAt, pointTime } from '../../public/wb/shot-state.js';
 import { makeRng } from './rng.js';
 import { pickSide, pickLanes, laneSafe } from './lanes.js';
-import { splashToCircles, barPart, createVolleys } from './score.js';
+import {
+  splashToCircles, barPart, createVolleys, shareOf, killCredit, rankRows, shareBp, wholeSeconds,
+  heldTheLine, newAchievements, resultRow, foldRecord, recordView,
+} from './score.js';
 import { createBossAI, createMinions } from './attacks.js';
 
 // ---- Fixed rules ----------------------------------------------------------------
@@ -189,12 +206,24 @@ function sameContact(a, b) {
   return a.kind === 'boss' ? a.part === b.part && a.weak === b.weak : a.id === b.id;
 }
 
-export function createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test = false }) {
+export function createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test = false, ev = null }) {
   const bossId = bossOf(level);
   const arena = BOSSES[bossId].arena;
   if (!Number.isInteger(idx) || idx < 1) throw new RangeError(`createFight: idx is 1 or more, not ${String(idx)}`);
   if (!Number.isFinite(openAt)) throw new RangeError(`createFight: openAt must be a time in milliseconds, not ${String(openAt)}`);
   if (typeof out !== 'function') throw new TypeError('createFight: out(frame, to) is required');
+  // The event is checked now, not at the end: a fault found when the last
+  // shell lands would leave fifty players without their card.
+  if (ev !== null) {
+    if (typeof ev !== 'object') throw new TypeError('createFight: ev is the event ({id, day, playedDays, recordOf, nextAt?}) or null');
+    if (!(Number.isSafeInteger(ev.id) && ev.id > 0)) throw new RangeError(`createFight: ev.id is the event's id, a whole number above 0, not ${String(ev.id)}`);
+    if (typeof ev.day !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(ev.day)) throw new RangeError(`createFight: ev.day is the event's Brisbane day, YYYY-MM-DD, not ${String(ev.day)}`);
+    if (!(ev.playedDays instanceof Set)) throw new TypeError('createFight: ev.playedDays is a Set of the days that had an ended or finishing event');
+    if (typeof ev.recordOf !== 'function') throw new TypeError('createFight: ev.recordOf(identity) is required');
+    if (ev.nextAt != null && typeof ev.nextAt !== 'function') throw new TypeError('createFight: ev.nextAt is a function, or absent');
+    // An event's arena writes results rows, whose arena column is 1-6 (7.2).
+    if (!test && idx > ARENAS_MAX) throw new RangeError(`createFight: an event's arena is 1-${ARENAS_MAX}, not ${idx}`);
+  }
   // A fight with no boss script, or no hit volumes for its boss, could not
   // tell a hit from a miss; that is a wiring fault, not a fight.
   if (!script || !['createScript', 'applyRecord', 'poseAt', 'weakSpotAt'].every((f) => typeof script[f] === 'function') || !script.MOVES) {
@@ -1194,7 +1223,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
 
   // Every projectile still in flight fizzles where it is: one impact frame
   // each, with fz, in the order they would have landed, and nothing else.
-  // No shell is left, so none is tested again for the mega form.
+  // No shell is left, so none is tested again for the mega form (at the
+  // merge), and a closed arena holds none (at the close, S11).
   function fizzleAll() {
     for (const { id, k } of arrivals) {
       const sh = shots.get(id);
@@ -1243,15 +1273,15 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // escapes: the arena plays the escape for 3 s and closes. A boss whose
   // health is gone is defeated at once: the arena plays the final-blow
   // replay and the finale, 7 s, and closes, so its clock never runs out on a
-  // defeated boss. Either way the fight stops taking damage and nobody fires.
-  // The card and the end frames are S11's. The merge's 6 s are 'merging',
-  // between two stretches of fighting: nobody fires, nothing hurts the boss,
-  // and the clock does not run.
+  // defeated boss. Either way the fight stops taking damage and nobody fires,
+  // and the arena is told the end (finish, below). The merge's 6 s are
+  // 'merging', between two stretches of fighting: nobody fires, nothing
+  // hurts the boss, and the clock does not run.
   function escape() {
     state = 'ending';
     rec.end = { kind: 'escape', at: t };
     closeAt = t + ESCAPE_MS;
-    scriptRecord({ kind: 'end', end: rec.end }, true);   // an end record moves the boss (ruling RL-7)
+    finish();
   }
   function defeat() {
     state = 'ending';
@@ -1260,7 +1290,160 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     if (merge && merge.at === null) merge = null;
     rec.end = { kind: 'defeat', at: t };
     closeAt = t + REPLAY_MS + FINALE_MS;
-    scriptRecord({ kind: 'end', end: rec.end }, true);
+    finish();
+  }
+  // The arena closes once the replay and the finale, or the escape, have
+  // played. PROPOSAL (plan S): a shell still in the air then (a high lob
+  // fired just before the end flies for 6 s and more) comes down as a
+  // fizzle at once, as at the merge, so every shell fired here has had its
+  // impact and a closed arena has nothing in flight; the spec says only that
+  // such a shell fizzles. From now on the arena does nothing at all.
+  function close() {
+    state = 'closed';
+    fizzleAll();
+  }
+
+  // ---- The end (2.11, 2.12, 2.14, 5.9, 7.2; S11) ----------------------------------------
+  // The moment the fight ends, everything the boss and its minions had still
+  // to land is called off, so nobody is hurt once nobody can fire, and every
+  // client's markers go: each attack still to land, the boss's and any a
+  // suite laid, is sent again as atk with cancel (attacks.js cancelBeyond,
+  // with a reach of -1 ms: everything landing now or later), its flames go
+  // out and its pull lets go. PROPOSAL (plan S), the spec saying only that
+  // firing stops and the boss leaves or breaks up: the minions leave the
+  // field with whatever they had under way, as at the merge, with no crate
+  // and no credit; a bolt of
+  // theirs still in the air is called off the same way. A minion's record
+  // never goes to the boss script (S10), so its cancel is only sent, and the
+  // minions are sent away first, so cancelBeyond, which reads the fight's
+  // records, finds none of theirs there. The end record is the boss
+  // script's last, after the cancels at the same moment.
+  function stopAttacks() {
+    const bolts = rec.attacks.filter((a) => a.weapon === minionWeapon && !a.cancel && a.impactAt >= t);
+    minions.clear();
+    for (const a of bolts) out({ type: 'wb', op: 'atk', a: { ...structuredClone(a), cancel: 1 }, gen: rec.gen }, null);
+    ai.cancelBeyond(t, -1);
+    ai.clear();
+  }
+  function finish() {
+    stopAttacks();
+    scriptRecord({ kind: 'end', end: rec.end }, true);   // an end record moves the boss (ruling RL-7)
+    tellEnd();
+  }
+
+  // What the end left, fixed at its moment: {kind, at, players}, players
+  // being everyone who sat in the arena in the card's order, each with the
+  // numbers the card, the results row and the record were made from. null
+  // until the fight ends.
+  let ended = null;
+
+  // A player's record after this fight, and the achievements it earned
+  // them, for their card (R15). The record is the one the event loaded when
+  // they first joined it; none (a load that failed or never came back, or no
+  // event at all) shows no achievements and no record, never a guess, and
+  // (PROPOSAL (plan S)) no streak either, which would be a guess as well. A
+  // developer's test boss never counts (2.13): the record stays as it was
+  // and the fight earns nothing. Otherwise this arena's results row is
+  // folded in, as the event's own fold will at its end (7.3), with the
+  // event's day for the streak, so the card shows the streak the record
+  // will hold. A record the event has already folded this event into (a
+  // second arena of the same event) is shown as it stands.
+  function recordAfter(p, outcome, mega) {
+    if (!ev) return { after: null, achievements: null };
+    const got = ev.recordOf(p.id);
+    const before = got !== null && typeof got === 'object' ? got : null;
+    if (!before) return { after: null, achievements: null };
+    if (test) return { after: before, achievements: [] };
+    const after = foldRecord(before, [p.row], { eventId: ev.id, day: ev.day, playedDays: ev.playedDays, at: t, held: p.held }) || before;
+    const achievements = newAchievements({
+      record: before, streak: after.streak,
+      fight: {
+        level, mega, outcome, joinedAt: p.totals.joinedAt, startAt, seatedAtEnd: p.seated,
+        credit: p.credit, finalBlow: p.finalBlow, weak: p.totals.weak, volleys: p.totals.volleys,
+      },
+    });
+    return { after, achievements };
+  }
+
+  // The end, told once (5.9). Everyone who sat in the arena, seated or gone,
+  // is on the card (2.12), ranked by damage dealt, then share, then the
+  // earlier join (rankRows); a seated player's time in the fight runs to
+  // this moment. Each row is [handle, name, damage (whole), share (basis
+  // points), rank, noacct]: noacct is 1 for a player with no account yet
+  // (an 'r:' identity), whom the card offers Report name but not Block. The
+  // share is of the whole fight, 2 - xm with a merge (4.6), and earns the
+  // kill at 1% of a defeated boss. The shared end frame carries the final
+  // blow's shell (who, the name shown, its inputs from where the tank stood
+  // and its ends as the clients had them) for the replay, never an
+  // identity; then each player is sent their own numbers (endYou), in the
+  // card's order. `blocked` is the event's to fill (S14), per recipient.
+  //
+  // The card's header (PROPOSAL (plan S): the spec names these numbers and
+  // not how they are rounded): bossPct is the health the boss kept, a whole
+  // percent, 0 for a defeat; rounded, but never 0 while it has health left
+  // and never 100 once it has lost any, so "It got away with 0%" can never
+  // be shown. secs is the fight's own time, the 10:00 clock's, whole
+  // seconds rounded up: the clock counts down in whole seconds shown
+  // rounded down, so the card's time and the clock's last reading always
+  // add to 10:00. nextAt is the next boss's spawn, for an escape's card.
+  function tellEnd() {
+    const at = t;
+    const { kind } = rec.end;
+    const defeated = kind === 'defeat';
+    const outcome = defeated ? 'defeated' : 'escaped';
+    const mega = rec.megaAt !== null;
+    const xm = merge && merge.at !== null ? merge.xm : null;
+    const all = [...seats.values(), ...left.values()].map((s) => {
+      const seated = seats.has(s.id);
+      const totals = { ...s.totals, secondsIn: s.totals.secondsIn + (seated ? (at - s.seatedAt) / 1000 : 0) };
+      return { id: s.id, h: s.h, name: s.name, seated, totals, damage: totals.damage, share: shareOf(totals.parts, xm), joinedAt: totals.joinedAt };
+    });
+    const ranked = rankRows(all);
+    const n = ranked.length;
+    const players = ranked.map((p, i) => {
+      const rank = i + 1;
+      const credit = killCredit(p.share, defeated);
+      const struck = defeated && finalBlow !== null && finalBlow.by === p.id;
+      const held = heldTheLine({ joinedAt: p.totals.joinedAt, startAt, seatedAtEnd: p.seated });
+      // A results row for every player of an event's arena (7.2); a test
+      // arena writes nothing (7.3), and a fight with no event has nowhere to.
+      const row = ev && !test ? resultRow({
+        eventId: ev.id, arena: idx, identity: p.id, level, mega, outcome, totals: p.totals, share: p.share, credit, finalBlow: struck, rank, players: n,
+      }) : null;
+      const q = { id: p.id, h: p.h, name: p.name, seated: p.seated, totals: p.totals, share: p.share, rank, credit, finalBlow: struck, held, row };
+      const r = recordAfter(q, outcome, mega);
+      q.record = r.after;
+      q.achievements = r.achievements;
+      return q;
+    });
+    ended = { kind, at, players };
+    const hp = Math.max(0, boss.hp);
+    const left01 = hp / boss.max;
+    const bossPct = hp <= 0 ? 0 : left01 >= 1 ? 100 : Math.min(99, Math.max(1, Math.round(left01 * 100)));
+    let nextAt = ev && ev.nextAt ? ev.nextAt() : null;
+    if (!Number.isFinite(nextAt)) nextAt = null;
+    const shooter = finalBlow && (seats.get(finalBlow.by) || left.get(finalBlow.by));
+    const fb = defeated && finalBlow ? {
+      h: finalBlow.h, name: shooter ? shooter.name : null,
+      shot: { ...finalBlow.shot }, ends: finalBlow.ends.map((e) => [...e]),
+    } : null;
+    out({
+      type: 'wb', op: 'end', kind, at, fb,
+      card: {
+        rows: players.map((q) => [q.h, q.name, Math.round(q.totals.damage), shareBp(q.share), q.rank, q.id.startsWith('r:') ? 1 : 0]),
+        players: n, bossPct, secs: Math.ceil((CLOCK_MS - clockLeftAt(at)) / 1000), nextAt,
+      },
+    }, null);
+    for (const q of players) {
+      const tot = q.totals;
+      out({
+        type: 'wb', op: 'endYou', rank: q.rank, of: n, dmg: Math.round(tot.damage), shareBp: shareBp(q.share), credit: q.credit,
+        secs: wholeSeconds(tot.secondsIn), shots: tot.shots, hits: tot.hits, weak: tot.weak, volleys: tot.volleys,
+        minions: tot.minions, deaths: tot.deaths,
+        streak: q.record ? q.record.streak : null, bestStreak: q.record ? q.record.best_streak : null,
+        achievements: q.achievements, record: q.record ? recordView(q.record) : null, blocked: [],
+      }, q.id);
+    }
   }
 
   // ---- Phases (2.6, 3.0; R6) ------------------------------------------------------------
@@ -1317,7 +1500,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     else if (state === 'merging') {
       if (!merge.filled) consider(merge.at + MERGE_FILL_TO_MS, fillMerge);
       consider(merge.at + MERGE_MS, endMerge);
-    } else if (state === 'ending') consider(closeAt, () => { state = 'closed'; });
+    } else if (state === 'ending') consider(closeAt, close);
     if (state === 'fighting') consider(phaseDue, nextPhase);
     if (state === 'fighting' || state === 'merging') consider(crowdAt, regather);
     if (state !== 'closed') {
@@ -1567,6 +1750,17 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     // Everyone who sat in this arena and is not seated now, with their
     // numbers, for the card (S11) and the snapshot (S18).
     get left() { return [...left.values()]; },
+    // After the end, everyone who sat in this arena, in the card's order, as
+    // the end left them (S11), for the event's results and its fold at the
+    // event's end (S14, S18); null before the end. Each is {id, h, name,
+    // seated (at the end, a disconnect hold included), totals (secondsIn
+    // run to the end), share, rank, credit, finalBlow, held (Held the Line,
+    // which the event's fold needs and no results column records), row (the
+    // results row, 7.2; null in a test arena or a fight with no event),
+    // record (the record after this fight, as the card was given it, or
+    // null), achievements (the card's, or null)}. A copy: changing it
+    // changes nothing here.
+    results() { return ended && structuredClone(ended.players); },
     hooks,
 
     step(now) { advance(now); },
