@@ -171,10 +171,12 @@ function arena({ boss, n = 0, tuning = TUNING, crowd = true, max = null }) {
     h(k) { return fight.seatOf(ID(k)).h; },
     x(k) { return fight.seatOf(ID(k)).x; },
     force(w, ks = null) { fight.hooks.forceAttack(w, ks && ks.map(ID)); },
-    // Each attack the boss started, as its first atk frame sent it.
+    // Each attack the boss started, as its first atk frame sent it. Its
+    // minions' attacks (minion_<kind>, S10) are theirs, not the boss's, and
+    // have their own cases (fight-minions.mjs).
     atks() {
       const seen = new Set();
-      return A.of('atk').map((e) => e.frame.a).filter((a) => !a.cancel && !seen.has(a.id) && seen.add(a.id));
+      return A.of('atk').map((e) => e.frame.a).filter((a) => !a.cancel && !a.weapon.startsWith('minion_') && !seen.has(a.id) && seen.add(a.id));
     },
     // Steps until an attack starts after `after`, and answers its first record.
     next(after, limit = 30000) {

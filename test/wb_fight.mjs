@@ -19,6 +19,7 @@
 //                merge (S8)
 //   fight-attacks the boss's attacks, markers, impacts, the reach rule and
 //                phases (S9)
+//   fight-minions minions and supply crates (S10)
 import { makeSuite } from './wb/kit.mjs';
 import * as fightData from './wb/fight-data.mjs';
 import * as fightLanes from './wb/fight-lanes.mjs';
@@ -27,7 +28,8 @@ import * as fightShots from './wb/fight-shots.mjs';
 import * as fightDamage from './wb/fight-damage.mjs';
 import * as fightCrowd from './wb/fight-crowd.mjs';
 import * as fightAttacks from './wb/fight-attacks.mjs';
+import * as fightMinions from './wb/fight-minions.mjs';
 
 const t = makeSuite('wb_fight');
-for (const section of [fightData, fightLanes, fightCore, fightShots, fightDamage, fightCrowd, fightAttacks]) await section.run(t);
+for (const section of [fightData, fightLanes, fightCore, fightShots, fightDamage, fightCrowd, fightAttacks, fightMinions]) await section.run(t);
 await t.run();

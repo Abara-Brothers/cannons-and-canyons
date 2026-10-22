@@ -12,8 +12,10 @@
 // bar and the final blow (S7); the crowd the boss is sized for, its health
 // and size, and the mega merge (S8); and the boss's phases, with its attacks
 // run by its own AI (attacks.js), which this fight owns and steps in time
-// with everything else (S9). Later tasks add minions and crates (S10), the
-// end card (S11) and the restart snapshot (S18), all in this same fight.
+// with everything else (S9); and its minions (attacks.js createMinions),
+// stepped the same way, with the supply crates they leave (S10). Later
+// tasks add the end card (S11) and the restart snapshot (S18), all in this
+// same fight.
 //
 // Pure, like the rest of the fight code: it never reads a clock and never
 // draws an unseeded number. Every call is given `now`, and the fight is a
@@ -50,12 +52,13 @@ import {
   RESPAWN_MS, IDLE_MS, DISCONNECT_HOLD_MS, SPECIALS, SPECIAL_SHOTS, SPECIAL_EXCLUDED, WB_SKINS,
   PLAYBACK_HZ, HAZARDS_MAX, WEAK_MUL, VOLLEY_MUL, WB_FX, WB_FW, WB_H,
   TRANSITION_MS, MERGE_MS, MERGE_FILL_TO_MS, MERGE_MIN_LEFT_MS, MEGA_AT,
+  CRATE_MS, CRATES_MAX, CRATE_PICK_R,
 } from '../../public/wb/wb-const.js';
 import { shotState, makeIntercept, bossCirclesAt, wellsAt, pointTime } from '../../public/wb/shot-state.js';
 import { makeRng } from './rng.js';
 import { pickSide, pickLanes, laneSafe } from './lanes.js';
 import { splashToCircles, barPart, createVolleys } from './score.js';
-import { createBossAI } from './attacks.js';
+import { createBossAI, createMinions } from './attacks.js';
 
 // ---- Fixed rules ----------------------------------------------------------------
 // R12: a respawn with no safe lane looks again every 500 ms, and after 5 s
@@ -251,7 +254,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // changes, so the shared one is read as it is.
   const terrain = Int16Array.from(baseTerrain(arena).terrain);
   const guard = baseTerrain(arena).guard;
-  const STRETCHES = { [-1]: stretchesOf(band(arena, -1)), [1]: stretchesOf(band(arena, 1)) };
+  const BANDS = { [-1]: band(arena, -1), [1]: band(arena, 1) };
+  const STRETCHES = { [-1]: stretchesOf(BANDS[-1]), [1]: stretchesOf(BANDS[1]) };
 
   const seats = new Map();      // identity -> seat, in the order they sat down
   const left = new Map();       // identity -> what the fight keeps of a player who left
@@ -285,9 +289,9 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // ---- Is a lane safe right now (5.5, R7) -----------------------------------------
   // The live markers are those of every attack still to land, shown or not; a
   // second record with the same id replaces the first (R8), and a cancelled
-  // attack (R17) lays nothing. The tanks are the other living tanks on that
-  // side, each with its own lane, so lanes.js can tell a tank at home from one
-  // that drove there.
+  // attack (R17) lays nothing. The minions are every one out now, where it is
+  // (S10). The tanks are the other living tanks on that side, each with its
+  // own lane, so lanes.js can tell a tank at home from one that drove there.
   function liveMarkers() {
     const byId = new Map();
     for (const a of rec.attacks) byId.set(a.id, a);
@@ -298,7 +302,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   function safeLane(side, n, except) {
     const tanks = [];
     for (const s of seats.values()) if (s !== except && s.alive && s.side === side) tanks.push({ h: s.h, x: s.x, lane: s.lane });
-    return laneSafe({ arena, side, n, markers: liveMarkers(), minions: [], tanks });
+    return laneSafe({ arena, side, n, markers: liveMarkers(), minions: minions.list(t), tanks });
   }
   function lanesTaken(side) {
     const taken = new Set();
@@ -341,7 +345,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // waits for its player to drive again, rather than ticking on the spot. A
   // stunned tank (EMP Pulse, S9) keeps its drive held but does not move until
   // the stun ends, so letting go during a stun is never lost; its next tick is
-  // the first one on its beat after the stun.
+  // the first one on its beat after the stun. A tank that comes within reach
+  // of a supply crate takes it (S10).
   function stretchOf(side, x) {
     let best = null, gap = Infinity;
     for (const r of STRETCHES[side]) {
@@ -364,6 +369,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     s.y = surfaceAt(terrain, s.x);
     s.fuel -= len;
     s.nextDriveAt = t + DRIVE_TICK_MS;
+    pickUp(s);
   }
 
   // ---- The reload (5.6, answer 21) --------------------------------------------------
@@ -489,7 +495,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // for a marker), so the lane it gives is tested again here: with none safe
   // the tank waits and looks again every 500 ms, and 5 s on it comes back in
   // its own lane whatever is there. The lane stays the seat's own wherever
-  // the tank comes back; the respawn frame names the lane it stands at.
+  // the tank comes back; the respawn frame names the lane it stands at. A
+  // tank that comes back within reach of a supply crate takes it (S10).
   function respawn(s) {
     let lane = null;
     if (safeLane(s.side, s.lane, s)) lane = s.lane;
@@ -512,6 +519,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     release(s);
     out({ type: 'wb', op: 'respawn', h: s.h, x: s.x, lane }, null);
     out(you(s, { hp: s.hp, alive: true }), s.id);
+    pickUp(s);
   }
 
   // ---- Shells (5.7) -------------------------------------------------------------------
@@ -539,9 +547,9 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   const shots = new Map();      // shot id -> shot, in firing order
   const arrivals = [];          // {at, id, k}: every projectile still to land
 
-  // Minions are S10's; until then there are none for a shell to touch.
-  const NO_MINIONS = Object.freeze([]);
-  const minionsAt = () => NO_MINIONS;
+  // The minions' hit circles at a moment of a shell's flight, where each
+  // will be as it is moving now (attacks.js createMinions, circles).
+  const minionsAt = (tMs) => minions.circles(tMs);
 
   // R18: arrivals in the same millisecond settle in order of shot id, then
   // of projectile index. The queue is kept in that order, so its head is
@@ -889,18 +897,90 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     biteAt = hazards.length ? t + FIRE_TICK : null;
   }
 
+  // ---- Minions downed, and the crates they leave (2.7, 4.1, 5.8, 5.12; S10) ------------------
+  // A shell that lands with a blast downs every minion its splash would deal
+  // 1 or more (4.1: "a minion is downed by any damage of 1 or more"), by the
+  // game's own splash rule: the weapon's damage falling off to the nearest
+  // point of the minion's circle, out to 1.56 times its radius, settled to a
+  // tenth as all damage is. A shell that bursts on a minion is inside its
+  // circle, so it deals it its whole damage. The minions are where they stand
+  // as the shell arrives, before its crater moves the ground. Each one downed
+  // counts for the shell's player, gone or not, and for the arena, and leaves
+  // a supply crate on the ground where it fell. They come out nearest the
+  // blast first: the impact frame names that one (5.9: "minion downed"), and
+  // each is told in its own minion frame. A shell with no blast (a split
+  // shell opening in the air, a vanish into a roof gap) downs nothing.
+  function downMinions(sh, q, x, y) {
+    const b = q.blast;
+    if (!b || !(b.dmg > 0 && b.r > 0)) return [];
+    const R = b.r * SPLASH_REACH;
+    const reached = [];
+    for (const c of minions.circles(t)) {
+      if (tenth(splashToCircles(x, y, R, b.dmg, [c])) >= 1) reached.push({ id: c.id, d: Math.hypot(x - c.x, y - c.y) - c.r });
+    }
+    reached.sort((p1, p2) => p1.d - p2.d);
+    const downed = [];
+    for (const { id } of reached) {
+      downed.push(minions.down(id, t));
+      totalsOf(sh.by).minions++;
+      tally.minions++;
+    }
+    return downed;
+  }
+
+  // A crate waits 45 s for the first living tank whose centre comes within
+  // 400 of it, along the ground as every reach in this fight is (R7): one
+  // already that close when it drops (the nearest; of two as near, the one
+  // seated first), else the first to drive, be dragged, come back or sit
+  // down that close. Taking it fills the tank's specials back to 2 shots each
+  // (2.5, 2.7): the arena is told who took it, its player their ammunition.
+  // Unclaimed, it goes when its 45 s are up. A crate is taken only while the
+  // fight is on (its merge included). At most 8 wait at once (5.12).
+  // PROPOSAL (plan S): a minion downed while 8 wait leaves none, so a crate a
+  // player is driving to never vanishes under them; the spec sets the cap and
+  // not which crate gives way.
+  const crates = [];             // {id, x, until}, in the order they dropped, so of until
+  let crateSeq = 0;
+
+  function dropCrate(x) {
+    if (crates.length >= CRATES_MAX) return;
+    const c = { id: `c${++crateSeq}`, x, until: t + CRATE_MS };
+    crates.push(c);
+    out({ type: 'wb', op: 'crate', ev: 'drop', c: { ...c } }, null);
+    let best = null;
+    for (const s of seats.values()) {
+      if (s.alive && Math.abs(s.x - x) <= CRATE_PICK_R && (!best || Math.abs(s.x - x) < Math.abs(best.x - x))) best = s;
+    }
+    if (best) take(c, best);
+  }
+  function take(c, s) {
+    crates.splice(crates.indexOf(c), 1);
+    for (const w of Object.keys(s.ammo)) s.ammo[w] = SPECIAL_SHOTS;
+    out({ type: 'wb', op: 'crate', ev: 'taken', c: { ...c }, by: s.h }, null);
+    out(you(s), s.id);
+  }
+  function pickUp(s) {
+    if (!s.alive || (state !== 'fighting' && state !== 'merging')) return;
+    for (const c of [...crates]) if (Math.abs(s.x - c.x) <= CRATE_PICK_R) take(c, s);
+  }
+  function expireCrates() {
+    while (crates.length && crates[0].until <= t) out({ type: 'wb', op: 'crate', ev: 'expired', c: { ...crates.shift() } }, null);
+  }
+
   // ---- A shell lands (5.7, "At arrival") ---------------------------------------------------
   // A ground end digs its crater, [x, y, r, mode] with the Bunker Buster's
   // extra depth folded into y; a burst in the air (on the boss or a minion,
   // or a split shell opening at its apex) digs nothing; a vanish or an exit
   // leaves nothing at all. A detonation lights its fire or gas where it went
-  // off. Then it is settled against the boss (settle). Every projectile's
-  // landing is one impact frame, which the clients play in the order it
-  // comes, with what it took, whether it was a weak hit, the volley it is in,
-  // and the bar after it; a hit that makes a volley or brings a player into
-  // it is followed by the volley frame. A hit that takes the last health is
-  // the final blow, and the boss is defeated; any other hit may take the boss
-  // past a phase tick (Phases, below).
+  // off. Then it is settled against the boss (settle) and the minions it
+  // reaches are downed (downMinions, as they stood when it arrived). Every
+  // projectile's landing is one impact frame, which the clients play in the
+  // order it comes, with what it took, whether it was a weak hit, the volley
+  // it is in, the bar after it and the minion it downed; a hit that makes a
+  // volley or brings a player into it is followed by the volley frame, and
+  // each minion downed by its minion frame and its crate. A hit that takes
+  // the last health is the final blow, and the boss is defeated; any other
+  // hit may take the boss past a phase tick (Phases, below).
   //
   // Once the fight stops taking damage (the final blow has landed, or the
   // clock has run out), a shell still in flight fizzles when it arrives: no
@@ -921,12 +1001,17 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       let crater = null, burst = null;
       if (q.det && q.end === 'ground') crater = [x, y + q.blast.dig, q.det.r, q.det.kind];
       else if (q.det && q.end === 'burst') burst = [x, y, q.det.r];
+      const downed = downMinions(sh, q, x, y);
       if (crater) dig(crater);
       if ((crater || burst) && q.det.hz) light(sh, k, x, y);
       const hit = settle(sh, q, x, y);
       const players = hit.volley ? hit.volley.players : null;
-      out({ type: 'wb', op: 'impact', id, k, by: sh.h, dmg: hit.dmg, weak: hit.weak, volley: players, hp: boss.hp, max: boss.max, crater, burst, minion: null }, null);
+      out({ type: 'wb', op: 'impact', id, k, by: sh.h, dmg: hit.dmg, weak: hit.weak, volley: players, hp: boss.hp, max: boss.max, crater, burst, minion: downed.length ? downed[0].id : null }, null);
       if (hit.volley && hit.volley.added.length) out({ type: 'wb', op: 'volley', n: players.length, hs: [...players], at: t }, null);
+      for (const m of downed) {
+        out({ type: 'wb', op: 'minion', ev: 'down', m, by: sh.h }, null);
+        dropCrate(m.x);
+      }
       // While the fight is on the boss has health left, so health gone here
       // was taken by this projectile. Its shot frame is read before the
       // defeat's re-test can change the shell's other ends.
@@ -1056,8 +1141,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // playing (2.9: never mid-transition; a phase that changes while it waits
   // makes it wait for that transition too), it begins: every shell still in
   // flight fizzles, the boss's flame patches go out and its pull lets go,
-  // the minions retreat (S10), and for 6 s the clock and
-  // every fire pause while all the players see the boss fuse. xm is the bar
+  // the minions retreat (S10: they leave the field, with no crate and no
+  // credit; PROPOSAL (plan S): the crates already waiting stay, the spec
+  // sending only the minions away), and for 6 s the clock and every fire
+  // pause while all the players see the boss fuse. xm is the bar
   // the boss had left at that moment, and HP_mega is M times its maximum
   // then; the mega frame tells the clients both and the clock's new end. The
   // clients fill the bar from xm to the whole of HP_mega over 3.4-4.6 s, and
@@ -1120,6 +1207,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     const at = t;
     fizzleAll();
     ai.clear();
+    minions.clear();
     merge.at = at;
     merge.xm = boss.hp / boss.max;
     merge.max = ct.M * boss.max;
@@ -1206,16 +1294,18 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // the end), with the merge's own beats (the bar full at 4.6 s, the fight
   // back at 6 s); then a phase waiting on a transition; then the crowd; then
   // the hazards' beat (a fire lit in that same moment waits for the next
-  // one), then the next shell to land, then the boss's own attacks (a shell
-  // landing that moment can start a phase or end the fight before the boss
-  // starts an attack), then each seat in the order it sat down, and within a
-  // seat its disconnect hold, its idling out, then its respawn or drive tick
-  // (an attack landing that moment lands on the tanks where they stood, and
-  // a tank comes back clear of a marker laid that moment). A merge begins
-  // last of all at its moment, so what it waited for, and a shell landing
-  // that same millisecond, has landed first; and never inside a phase
-  // transition. An earlier `now` than the fight has reached changes nothing:
-  // the fight's time never runs backwards.
+  // one), then the crates whose 45 s are up (a tank reaching one that moment
+  // is too late), then the next shell to land, then the boss's own attacks (a
+  // shell landing that moment can start a phase or end the fight before the
+  // boss starts an attack), then its minions (a shell landing that moment
+  // downs a minion before its beat), then each seat in the order it sat
+  // down, and within a seat its disconnect hold, its idling out, then its
+  // respawn or drive tick (an attack or a bolt landing that moment lands on
+  // the tanks where they stood, and a tank comes back clear of a marker laid
+  // that moment). A merge begins last of all at its moment, so what it waited
+  // for, and a shell landing that same millisecond, has landed first; and
+  // never inside a phase transition. An earlier `now` than the fight has
+  // reached changes nothing: the fight's time never runs backwards.
   function nextDue() {
     let at = Infinity, run = null;
     const consider = (when, fn) => { if (when !== null && when < at) { at = when; run = fn; } };
@@ -1229,8 +1319,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     if (state === 'fighting' || state === 'merging') consider(crowdAt, regather);
     if (state !== 'closed') {
       consider(biteAt, bite);
+      if (crates.length) consider(crates[0].until, expireCrates);
       if (arrivals.length) consider(arrivals[0].at, () => arrive(arrivals.shift()));
       if (state === 'fighting') consider(ai.due(t), () => ai.step(t));
+      if (state === 'fighting') consider(minions.due(t), () => minions.step(t));
       for (const s of seats.values()) {
         if (!s.connected) consider(s.discAt + DISCONNECT_HOLD_MS, () => unseat(s, 'gone'));
         consider(s.lastInputAt + IDLE_MS, () => {
@@ -1269,7 +1361,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   //   pullTank(id, towardX, dist)  the Black Sun drags the tank up to dist
   //                            toward x, along its own stretch of band (it
   //                            stops at the stretch's ends, as driving does)
-  //                            and never past x; no fuel is spent
+  //                            and never past x; no fuel is spent; a tank
+  //                            dragged within reach of a crate takes it
   //   addAttack(a)             an attack record (Shared shapes: AttackRecord);
   //                            its markers are live until impactAt. The boss
   //                            script gets its copy, an attack that moves the
@@ -1303,6 +1396,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     if (x === s.x) return;
     s.x = x;
     s.y = surfaceAt(terrain, x);
+    pickUp(s);
   }
   function addAttack(a) {
     if (!a || !Array.isArray(a.markers) || !Number.isFinite(a.impactAt)) throw new TypeError(`fight ${idx} addRecord: an attack record has markers and an impactAt`);
@@ -1316,6 +1410,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // through this view. It may start an attack only while the fight is
   // fighting, outside a phase transition, and not while a merge waits for
   // its moment (calm); it is stepped in time with everything else (nextDue).
+  const calm = () => (merge && merge.at === null ? Infinity : transitionEnd());
   const ai = createBossAI({
     boss: bossId, level, rng: rng.fork('atk'), tuning,
     fight: Object.freeze({
@@ -1325,12 +1420,37 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       get phase() { return phase; },
       get mega() { return rec.megaAt !== null; },
       get fighting() { return state === 'fighting'; },
-      calm: () => (merge && merge.at === null ? Infinity : transitionEnd()),
+      calm,
       rec,
       addRecord: addAttack,
       damageTank,
       stun: (id, ms) => stunTank(id, ms, true),
       pull: pullTank,
+      out: (frame) => out(frame, null),
+    }),
+  });
+
+  // ---- The boss's minions (attacks.js createMinions; S10) ----------------------------------
+  // They draw from this arena's own minion stream (fork('minion')), so the
+  // boss's attack stream draws exactly what it would with none about. They
+  // attack only when the boss may (calm), and their attacks go through the
+  // boss's own paths: an attack record (addAttack: the boss script's copy,
+  // the atk frame, the live markers a lane is kept clear of, the attacks a
+  // merge waits for), damageTank and the hit frame. On the ground a minion
+  // keeps to its stretch of band, as a tank does; in the air, to its band.
+  const minions = createMinions({
+    boss: bossId, level, rng: rng.fork('minion'), tuning,
+    fight: Object.freeze({
+      seats: () => [...seats.values()],
+      nAct: (now) => activeAt(now),
+      get phase() { return phase; },
+      rec,
+      get fighting() { return state === 'fighting'; },
+      calm,
+      surface: (x) => surfaceAt(terrain, x),
+      room: (side, x, flies) => (flies ? [BANDS[side].x0, BANDS[side].x1] : stretchOf(side, x)),
+      addRecord: addAttack,
+      damageTank,
       out: (frame) => out(frame, null),
     }),
   });
@@ -1344,9 +1464,16 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   //                            The merge cancels it as any other (R17)
   //   forceAttack(w, ids?)     the boss's next attack throws w, at those
   //                            identities when given (attacks.js force)
-  //   holdAttacks()            the boss starts no attack from now on; the
-  //                            suites written before it attacked hold it, so
-  //                            their tanks stay whole (attacks.js hold)
+  //   holdAttacks({waves})     the boss starts no attack from now on, and
+  //                            calls no minion wave; the suites written
+  //                            before it attacked hold it, so their tanks
+  //                            stay whole (attacks.js hold). With waves:
+  //                            true its waves still come (a minions case
+  //                            that holds only the boss's own attacks)
+  //   spawnMinion(x)           a minion of the boss's kind comes out at x now,
+  //                            as a wave's would, whatever the phase, so a
+  //                            case can put one where it needs it; answers
+  //                            its id (attacks.js spawn)
   //   setMax(max)              the boss's maximum health is now max, keeping
   //                            the bar's percentage, and grow is sent; and
   //                            from then on the crowd is held: it no longer
@@ -1366,7 +1493,11 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       scriptRecord({ kind: 'atk', a }, movesBoss(a.weapon));
     },
     forceAttack(w, ids = null) { ai.force(w, ids); },
-    holdAttacks() { ai.hold(); },
+    holdAttacks({ waves = false } = {}) {
+      ai.hold();
+      if (!waves) minions.hold();
+    },
+    spawnMinion(x) { return minions.spawn(x, t); },
     setMax(max) {
       changeMax(max);
       held = true;
@@ -1420,7 +1551,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     // seated here keeps its seat, and joining again counts as coming back
     // from a disconnect. A seat taken never counts in the crowd by itself; a
     // player coming back who fired in the last minute counts again at once,
-    // as they would had they never left.
+    // as they would had they never left. A tank put down within reach of a
+    // supply crate takes it (S10).
     join(p, now) {
       advance(now);
       if (!p || typeof p.id !== 'string' || !p.id) throw new TypeError(`fight ${idx} join: an identity is required`);
@@ -1440,6 +1572,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       if (h === null) return { ok: false, why: 'full' };
       const s = seatUp(p, back, spot.side, spot.lane, h);
       out({ type: 'wb', op: 'join', p: [s.h, s.name, s.skin, s.side, s.lane, s.x, s.facing, s.sq] }, null);
+      pickUp(s);
       regather();
       return { ok: true, h: s.h, side: s.side, lane: s.lane };
     },
@@ -1587,6 +1720,13 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     // The fire and gas burning now, oldest first: {type, x, y, r, by, h, dmg,
     // bites, until}.
     hazards() { return hazards.map(({ from, ...hz }) => hz); },
+    // Every minion out now, in the order they came: {id, kind, x, y}, y its
+    // own point, on the ground or at its flight height (a snap's minions and
+    // a tick's mn, S13).
+    minions() { return minions.list(t); },
+    // The supply crates waiting, the oldest first: {id, x, until} (a snap's
+    // crates, S13).
+    crates() { return crates.map((c) => ({ ...c })); },
   };
   return fight;
 }

@@ -59,10 +59,20 @@
 // unseeded number. Time comes in as `now`; every draw comes from `rng`, and
 // every marker position from the attack record's own seed (makeRng(seed)),
 // so the record says everything about where an attack lands.
+//
+// The boss's minions (Plan S task S10; spec 2.7, 5.8) are its own too, and
+// live here beside its attacks: createMinions, at the end of this file. They
+// are a second object, not part of the boss's AI, because they keep their
+// own beat and their own stream, and because a suite that drives the AI on
+// its own through every phase must not find minions it never asked for.
 
+import { TANK_HW } from '../../public/game-core.js';
 import { groundY01, x01Of } from '../../public/wb/arena-ground.js';
-import { BOSS_X, DRIVE_TICK_MS, MARKER_MIN_MS, WB_FW, WB_FX, WB_H, WB_W } from '../../public/wb/wb-const.js';
-import { ATTACK_GAP_MS, BOSSES, MEGA_DRAW, SUBSTITUTE, WEAPONS, attackInterval, targetsPerAttack } from './bosses.js';
+import { BOSS_X, DRIVE_TICK_MS, MARKER_MIN_MS, MINIONS_MAX, TICK_HZ, WB_FW, WB_FX, WB_H, WB_W } from '../../public/wb/wb-const.js';
+import {
+  ATTACK_GAP_MS, BOSSES, MEGA_DRAW, SUBSTITUTE, WEAPONS, attackInterval, targetsPerAttack,
+  MINION_WAVE_MS, MINION_RANGE, MINION_ATTACK_MS, MINION_SPAWN_X, minionWave,
+} from './bosses.js';
 import { footprint } from './lanes.js';
 import { makeRng } from './rng.js';
 
@@ -591,4 +601,312 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
   function hold() { held = true; }
 
   return Object.freeze({ due, step, cancelBeyond, clear, force, hold });
+}
+
+// ---- Minions (2.7, 5.8; the plan's S10 and R11) -----------------------------------------
+// In phase 2 the boss calls a wave of its own minions every 18 s (bosses.js
+// MINION_WAVE_MS), the first the moment phase 2 begins: as many as the crowd
+// brings, and never more alive than the crowd allows, nor more than 10
+// (bosses.js minionWave, wb-const.js MINIONS_MAX). They come out at the boss
+// stage's two edges in turn (MINION_SPAWN_X), on the ground there, or flyY
+// above it for the Winglings. Minions still out when phase 2 ends fight on
+// until a shell downs them or the merge sends them away; phase 3 calls no
+// wave.
+//
+// A minion keeps to its own side, where the tanks are (5.4): on the ground,
+// to the stretch of band it stands on, so a roof gap stops it as it stops a
+// tank; in the air, to its side's whole band. It heads for the nearest living
+// tank on its side at its kind's speed and stops where its circle touches the
+// tank's hull, so it never crawls into the tank; with no living tank on its
+// side it stands where it is. PROPOSAL (plan S): the spec says only "within
+// the bands" and "head for the nearest tank"; keeping each minion to its own
+// side's band, and stopping it at the hull, are this file's. It looks again
+// on its beat, five times a second (the rate the ticks carry its position to
+// the clients), and between two beats it moves in a straight line at its
+// speed, so where it is at any moment is worked out from its last beat, never
+// added up step by step, and however often the fight is stepped it is in the
+// same place.
+//
+// On its beat it attacks the tank it is heading for, if it may: a bolt at a
+// tank within 1,500 along the ground (from any height: a Wingling fires down
+// from 1,400 up; PROPOSAL (plan S): the 1,500 is measured along the ground,
+// as every reach in the fight is), at most once every 3 s (bosses.js
+// MINION_ATTACK_MS), with its
+// short mini-marker, a strip over the tank, and its damage when it lands
+// (3.1-3.5: 10, shown 0.6-0.8 s ahead; a minion's attacks are the only ones
+// warned for less than 1.5 s, 3.0); or, for the Driller, which has no bolt, 6
+// a second while it touches the tank. Each bolt is an attack record, weapon
+// minion_<kind>, with m naming the minion that fired it (the client draws the
+// bolt from it), so it reaches the clients as atk and its landing as hit, as
+// the boss's own attacks do, and it lands on every tank inside its strip, as
+// the boss's attacks land where their markers are (3.0). A Driller's drilling
+// is one record when it starts touching a tank (no marker: its area is the
+// contact), then a bite for each whole second it keeps touching it, each sent
+// as hit under that record's id, as a flame patch's bites follow its orb
+// (PROPOSAL (plan S): "6 per s while drilling" as a bite of 6 a second, and
+// one record a touch). A minion attacks only when the boss may (calm): not in
+// a phase transition ("no attacks", 3.0), and not while a merge waits for the
+// attacks in flight to land, so none of a minion's is still in the air when
+// the merge begins (PROPOSAL (plan S): the spec's "no attacks" is said of the
+// boss). No wave comes while a merge waits either; one that falls due then
+// comes the moment the fight carries on.
+//
+// Its damage is the boss's: the harness's per-level factor D scales it as it
+// does every point of damage the boss deals (tuning.json), settled to a tenth
+// of a point. PROPOSAL (plan S): D covers the minions too, so the danger pass
+// (4.5) tunes all the harm a level does.
+//
+// A minion's hit circle, which the shot test touches (shot-state.js
+// makeIntercept), has radius 0.5 x size x 439 (size in tank heights; one tank
+// height is 1.59 x TANK_R = 439 units, wb-const.js MINIONS), centred that
+// radius above the ground under it, or at its flight height. A shell is
+// tested against where each minion will be at each point of its path, as the
+// minion is moving when the shell is flown (circles): a minion that turns
+// later does not move a shell already in flight, but the fight downs whatever
+// a shell's splash reaches where it lands, when it lands (fight.js).
+//
+// createMinions({ boss, level, rng, tuning, fight }) -> { due, step, list, circles, down, clear, hold, spawn }
+//   rng      this arena's minion stream (its rng.fork('minion')), for the
+//            records' seeds, so the boss's own stream draws exactly what it
+//            would with no minion about;
+//   fight    the fight as the minions see it:
+//              seats()      every seat in the order they sat down: {id, h,
+//                           side, x, alive}, read only;
+//              nAct(now)    the players actively fighting (4.2);
+//              phase        1, 2 or 3;
+//              rec          the FightRecords, for when phase 2 began;
+//              fighting     true while the arena is fighting;
+//              calm(now)    as the boss's AI reads it: null when an attack
+//                           may start now, Infinity while a merge waits;
+//              surface(x)   the ground's height at x as it now is;
+//              room(side, x, flies)   [from, to]: where a minion at x may go;
+//              addRecord(a), damageTank(id, dmg, src), out(frame)   as the
+//                           boss's AI has them.
+//   due(now), step(now)   as the boss's AI: everything due by now, in time
+//                 order; at one moment the bolts landing first, then each
+//                 minion's beat in the order they came out, then a wave;
+//   list(now)     every minion out, {id, kind, x, y} (y its own point: on
+//                 the ground, or its flight height), in the order they came;
+//   circles(tMs)  their hit circles at tMs, {id, x, y, r};
+//   down(id, now) takes that minion off the field and answers it as list
+//                 does, or null when it is not out;
+//   clear()       every minion goes, with whatever it had under way (the
+//                 merge: they retreat, and leave no crate);
+//   hold()        a suite's seam: no wave from now on;
+//   spawn(x, now) a suite's seam: a minion of the boss's kind comes out at x
+//                 now, as a wave's would, whatever the phase, and its id is
+//                 the answer. It never makes more than 10 alive.
+//
+// Every value the spec leaves to the build is the plan's R11, marked in
+// bosses.js; the ones only this code decides are marked PROPOSAL (plan S)
+// here.
+
+// A minion looks again five times a second. PROPOSAL (plan S): the beat.
+const MINION_BEAT_MS = 1000 / TICK_HZ;
+// One tank height in world units: 1.59 x TANK_R (wb-const.js MINIONS).
+const TANK_HEIGHT = 439;
+// The Driller drills a bite for each second it keeps touching a tank.
+const DRILL_MS = 1000;
+// A minion that stopped where it touches a tank's hull is touching it,
+// whatever the last bit of a floating-point subtraction says. With today's
+// Driller (size 1.25: it touches at 647.375, a binary fraction) the sum is
+// exact and this never matters; a size whose reach is not a binary fraction
+// (1.3, say) would leave three Drillers in four stopped a hair short of the
+// hull, never drilling.
+const TOUCH_SLACK = 1e-6;
+
+export function createMinions({ boss, level, rng, tuning, fight }) {
+  const data = BOSSES[boss];
+  if (!data) throw new RangeError(`createMinions: unknown boss ${String(boss)}`);
+  if (!rng || typeof rng.int !== 'function') throw new TypeError('createMinions: rng is the fight\'s minion stream (rng.js, fork(\'minion\'))');
+  const D = tuning && Array.isArray(tuning.D) ? tuning.D[level - 1] : undefined;
+  if (!(Number.isFinite(D) && D > 0)) throw new TypeError(`createMinions: tuning is server/worldboss/tuning.json, with D for level ${level}`);
+  for (const f of ['seats', 'nAct', 'calm', 'surface', 'room', 'addRecord', 'damageTank', 'out']) {
+    if (!fight || typeof fight[f] !== 'function') throw new TypeError(`createMinions: the fight view has no ${f}()`);
+  }
+  const kind = data.minion;
+  const firesBolts = !kind.contactDps;
+  if (firesBolts && !(kind.marker && kind.marker.k === 'strip' && kind.marker.len > 0 && kind.marker.ms > 0 && kind.dmg > 0)) {
+    throw new TypeError(`createMinions: the ${kind.id} has neither a bolt (a strip, its lead and its damage) nor contactDps`);
+  }
+  const flies = kind.flyY > 0;
+  const r = 0.5 * kind.size * TANK_HEIGHT;
+  // It touches a tank when its circle reaches the side of the hull, half the
+  // hull's 746 from the tank's centre (5.4).
+  const touch = TANK_HW + r;
+  const weapon = `minion_${kind.id}`;
+
+  let out = [];             // every minion out, in the order they came:
+                            // {id, side, leg: {x, at, goal}, beatAt, readyAt, n, drill}
+  let air = [];             // bolt records in the air, in the order they were fired
+  let seq = 0;              // minion ids m1, m2, ... in this arena
+  let turn = 0;             // which stage edge the next wave's minion comes out at
+  let lastWave = null;      // when the last wave came
+  let held = false;         // hold()
+
+  // ---- Where a minion is ------------------------------------------------------------
+  // From where its last beat left it (leg.x at leg.at), toward its goal at its
+  // speed. Before that beat (a point a shell showed earlier) it is where the
+  // beat found it.
+  function xAt(m, T) {
+    const { x, at, goal } = m.leg;
+    if (!(T > at) || goal === x) return x;
+    const go = (kind.speed * (T - at)) / 1000;
+    return goal > x ? Math.min(goal, x + go) : Math.max(goal, x - go);
+  }
+  const shown = (m, T) => {
+    const x = xAt(m, T);
+    return { id: m.id, kind: kind.id, x, y: fight.surface(x) - kind.flyY };
+  };
+  // The nearest living tank on its side; of two as near, the one seated
+  // first.
+  function targetOf(m, x) {
+    let best = null;
+    for (const s of fight.seats()) {
+      if (s.alive && s.side === m.side && (!best || Math.abs(s.x - x) < Math.abs(best.x - x))) best = s;
+    }
+    return best;
+  }
+
+  // ---- Coming out -------------------------------------------------------------------
+  function come(x, t) {
+    const side = x < BOSS_X ? -1 : 1;
+    const [a, b] = fight.room(side, x, flies);
+    if (!(Number.isFinite(x) && x >= a && x <= b)) throw new RangeError(`minions: ${String(x)} is not on a stretch of band a ${kind.id} can stand on`);
+    const m = { id: `m${++seq}`, side, leg: { x, at: t, goal: x }, beatAt: t, readyAt: t, n: 0, drill: null };
+    out.push(m);
+    fight.out({ type: 'wb', op: 'minion', ev: 'spawn', m: shown(m, t) });
+    return m;
+  }
+
+  // A wave: as many as the crowd brings now, up to what it allows alive.
+  function waveDue(now) {
+    if (held || fight.phase !== 2 || fight.calm(now) === Infinity) return null;
+    const p2 = fight.rec.phases.find((p) => p.phase === 2);
+    if (!p2) return null;
+    return Math.max(lastWave === null ? p2.at : lastWave + MINION_WAVE_MS, now);
+  }
+  function wave(t) {
+    const { count, maxAlive } = minionWave(fight.nAct(t));
+    const n = Math.max(0, Math.min(count, maxAlive - out.length, MINIONS_MAX - out.length));
+    for (let i = 0; i < n; i++) come(MINION_SPAWN_X[turn++ % MINION_SPAWN_X.length], t);
+    lastWave = t;
+  }
+
+  // ---- Its beat ---------------------------------------------------------------------
+  // Where it is now, the tank it heads for, its next goal (where it touches
+  // that tank's hull, kept to where it may go), and its attack.
+  function beat(m, t) {
+    const x = xAt(m, t);
+    const tk = targetOf(m, x);
+    let goal = x;
+    if (tk && Math.abs(tk.x - x) > touch + TOUCH_SLACK) goal = tk.x - Math.sign(tk.x - x) * touch;
+    const [a, b] = fight.room(m.side, x, flies);
+    m.leg = { x, at: t, goal: clamp(goal, a, b) };
+    m.beatAt = t + MINION_BEAT_MS;
+    if (!tk || fight.calm(t) !== null) { m.drill = null; return; }
+    const dx = Math.abs(tk.x - x);
+    if (firesBolts) {
+      if (dx <= MINION_RANGE && t >= m.readyAt) bolt(m, tk, t);
+    } else drill(m, tk, dx, t);
+  }
+
+  // One of a minion's attack records: shown at t0 and landing at impactAt,
+  // aimed at its tank, carrying the minion's id.
+  function record(m, tk, t, impactAt, markers) {
+    const a = {
+      id: `${m.id}.${++m.n}`, weapon, t0: t, markerAt: t, impactAt, markers,
+      seed: rng.int(SEED_RANGE), targets: [tk.h], show: markers.length > 0, m: m.id,
+    };
+    fight.addRecord(a);
+    return a;
+  }
+
+  // A bolt: the kind's strip over the tank, landing ms later.
+  function bolt(m, tk, t) {
+    const M = kind.marker;
+    air.push(record(m, tk, t, t + M.ms, [strip(tk.x, M.len)]));
+    m.readyAt = t + MINION_ATTACK_MS;
+  }
+  function land(a) {
+    const hits = [];
+    for (const s of fight.seats()) {
+      if (!s.alive || !a.markers.some((mk) => covers(mk, s.x))) continue;
+      const res = fight.damageTank(s.id, tenth(kind.dmg * D), { weapon: a.weapon, id: a.id });
+      if (res) hits.push([s.h, res.dmg, res.hp, res.dead ? 1 : 0]);
+    }
+    fight.out({ type: 'wb', op: 'hit', id: a.id, hits });
+  }
+
+  // The Driller: a record when it starts touching a tank, a bite each
+  // second it keeps touching that tank. Letting go, or a moment it may not
+  // attack, ends the drilling; touching again starts a new record.
+  function drill(m, tk, dx, t) {
+    if (dx > touch + TOUCH_SLACK) { m.drill = null; return; }
+    if (!m.drill || m.drill.id !== tk.id) {
+      m.drill = { id: tk.id, rec: record(m, tk, t, t, []).id, since: t };
+      return;
+    }
+    if (t - m.drill.since < DRILL_MS) return;
+    m.drill.since += DRILL_MS;
+    const res = fight.damageTank(tk.id, tenth(kind.contactDps * D), { weapon, id: m.drill.rec });
+    if (res) fight.out({ type: 'wb', op: 'hit', id: m.drill.rec, hits: [[tk.h, res.dmg, res.hp, res.dead ? 1 : 0]] });
+  }
+
+  // ---- Running what is due ----------------------------------------------------------
+  function nextUp(now) {
+    let best = null;
+    const consider = (at, rank, run) => { if (at !== null && (!best || at < best.at || (at === best.at && rank < best.rank))) best = { at, rank, run }; };
+    for (const a of air) consider(a.impactAt, 0, () => {
+      air = air.filter((q) => q !== a);
+      land(a);
+    });
+    for (const m of out) consider(m.beatAt, 1, () => beat(m, m.beatAt));
+    const w = waveDue(now);
+    consider(w, 2, () => wave(w));
+    return best;
+  }
+  function due(now) {
+    if (!fight.fighting) return null;
+    const up = nextUp(now);
+    return up ? up.at : null;
+  }
+  function step(now) {
+    for (let n = 0; ; n++) {
+      if (!fight.fighting) return;
+      const up = nextUp(now);
+      if (!up || up.at > now) return;
+      if (n >= STEP_MAX) throw new Error(`minions: more than ${STEP_MAX} timers due by ${now}: one of them re-arms itself without moving on`);
+      up.run();
+    }
+  }
+
+  // ---- What the fight asks ----------------------------------------------------------
+  const list = (now) => out.map((m) => shown(m, now));
+  function circles(tMs) {
+    return out.map((m) => {
+      const x = xAt(m, tMs);
+      return { id: m.id, x, y: fight.surface(x) - (flies ? kind.flyY : r), r };
+    });
+  }
+  function down(id, now) {
+    const i = out.findIndex((m) => m.id === id);
+    if (i < 0) return null;
+    const was = shown(out[i], now);
+    out.splice(i, 1);
+    return was;
+  }
+  // The merge waits for every attack in flight to land and lets no minion
+  // attack while it waits, so no bolt is in the air when it clears them.
+  function clear() {
+    out = [];
+    air = [];
+  }
+  function hold() { held = true; }
+  function spawn(x, now) {
+    if (out.length >= MINIONS_MAX) throw new RangeError(`minions spawn: ${MINIONS_MAX} are out already`);
+    return come(x, now).id;
+  }
+
+  return Object.freeze({ due, step, list, circles, down, clear, hold, spawn });
 }
