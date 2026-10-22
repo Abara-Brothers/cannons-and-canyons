@@ -375,6 +375,9 @@ export async function run(t) {
     // its Heavy Mortars onto one column, x 21,100, a few at a time as they
     // land. The ground there must reach the arena's floor and never pass it.
     const A = makeArena({ level: levelOf('geode') });
+    // The crowd is held (S8): twenty players firing at once would call the
+    // merge, whose pause fizzles every mortar in flight.
+    A.fight.hooks.setMax(A.fight.boss.max);
     for (let k = 1; k <= 20; k++) A.join(ID(k), { squad: 'MORTARS' });
     A.step(3000);
     ok(A.fight.seats().every((s) => s.side === -1), 'all twenty on the left');

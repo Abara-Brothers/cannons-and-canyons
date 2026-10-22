@@ -9,9 +9,10 @@
 // to its arrival: where it lands, in what order, its crater or burst, the
 // fires it lights, and its re-test when the boss moves (S6); what it does to
 // the boss when it lands, the weak spot, volleys, each player's part of the
-// bar and the final blow (S7). Later tasks add the crowd and the merge (S8),
-// the boss's attacks (S9), minions and crates (S10), the end card (S11) and
-// the restart snapshot (S18), all in this same fight.
+// bar and the final blow (S7); and the crowd the boss is sized for, its
+// health and size, and the mega merge (S8). Later tasks add the boss's
+// attacks (S9), minions and crates (S10), the end card (S11) and the restart
+// snapshot (S18), all in this same fight.
 //
 // Pure, like the rest of the fight code: it never reads a clock and never
 // draws an unseeded number. Every call is given `now`, and the fight is a
@@ -47,6 +48,7 @@ import {
   FUEL_MAX, FUEL_REFILL, FUEL_IDLE_MS, DRIVE_TICK_MS, DRIVE_STEP, TANK_HP,
   RESPAWN_MS, IDLE_MS, DISCONNECT_HOLD_MS, SPECIALS, SPECIAL_SHOTS, SPECIAL_EXCLUDED, WB_SKINS,
   PLAYBACK_HZ, HAZARDS_MAX, WEAK_MUL, VOLLEY_MUL, WB_FX, WB_FW, WB_H,
+  TRANSITION_MS, MERGE_MS, MERGE_FILL_TO_MS, MERGE_MIN_LEFT_MS, MEGA_AT,
 } from '../../public/wb/wb-const.js';
 import { shotState, makeIntercept, bossCirclesAt, wellsAt, pointTime } from '../../public/wb/shot-state.js';
 import { makeRng } from './rng.js';
@@ -66,6 +68,18 @@ const RESPAWN_WAIT_MS = 5000;
 const STEP_MAX = 10000;
 // 4.2: a player counts as active with an accepted fire in the last 60 s.
 const ACTIVE_MS = 60000;
+// 4.2: the crowd the health follows comes down only once fewer have been
+// fighting for 60 s in a row, and then by at most one step a minute, so a
+// crowd cannot shrink the boss in a hurry for the last stretch.
+const EASE_MS = 60000;
+// 4.2: the boss's size by the most players ever active at once: S for 1-4,
+// M from 5, L from 10. MEGA comes only through the merge.
+const SIZE_M = 5;
+const SIZE_L = 10;
+const sizeFor = (n) => (n >= SIZE_L ? 'L' : n >= SIZE_M ? 'M' : 'S');
+// R17: the merge waits for the boss's attacks landing within 2 s of the
+// moment it is called; those landing later are cancelled.
+const MERGE_WAIT_MS = 2000;
 // The protocol's handle alphabet (5.9): no 0/O, 1/I/L, so a handle read off a
 // card can be said and typed back without a mix-up. 31 x 31 = 961 handles.
 const HANDLE_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -97,17 +111,37 @@ function bossOf(level) {
   return id;
 }
 
-// The bar a boss starts with (4.2): base(1) = H[L] x 1 x s[L](1). Before
-// anyone has fired, the crowd the health follows is one player (n_scale is
-// never below 1), so this is the maximum until the crowd moves it (S8). A
-// tuning without the level's H or its s at the node n = 1 is a wiring fault.
-function startMax(tuning, level) {
-  const node = tuning && Array.isArray(tuning.sNodes) ? tuning.sNodes.indexOf(1) : -1;
-  const H = tuning && Array.isArray(tuning.H) ? tuning.H[level - 1] : undefined;
-  const s = node >= 0 && Array.isArray(tuning.s) && Array.isArray(tuning.s[level - 1]) ? tuning.s[level - 1][node] : undefined;
-  const max = H * s;
-  if (!(Number.isFinite(max) && max > 0)) throw new TypeError(`createFight: tuning is server/worldboss/tuning.json, with H and s (at the node 1) for level ${level}`);
-  return max;
+// What the crowd rules read from the tuning for one level (4.2, 4.3): H, the
+// health per player-equivalent; the crowd factor s at each node of sNodes;
+// M, the mega form's bar as a multiple of the normal maximum; and F, the
+// floor under it. The nodes start at 1 (the crowd the health follows is
+// never below one player) and rise. A tuning without all of these for the
+// level is a wiring fault, found when the arena is made rather than at the
+// first change of the crowd.
+function crowdTuning(tuning, level) {
+  const row = (k) => (tuning && Array.isArray(tuning[k]) ? tuning[k][level - 1] : undefined);
+  const pos = (v) => Number.isFinite(v) && v > 0;
+  const nodes = tuning ? tuning.sNodes : undefined;
+  const s = row('s');
+  const H = row('H'), M = row('M'), F = row('F');
+  const nodesOk = Array.isArray(nodes) && nodes.length > 0 && nodes[0] === 1 && nodes.every((n, i) => Number.isFinite(n) && (i === 0 || n > nodes[i - 1]));
+  if (!(pos(H) && pos(M) && pos(F) && nodesOk && Array.isArray(s) && s.length === nodes.length && s.every(pos))) {
+    throw new TypeError(`createFight: tuning is server/worldboss/tuning.json, with H, sNodes (from 1, rising), s, M and F for level ${level}`);
+  }
+  return { H, nodes, s, M, F };
+}
+
+// The crowd factor s(n) (4.2): the node's own value at a node, a straight
+// line between two nodes, and the last node's value past the last (an arena
+// seats 50, the last node, so that is a guard, not a rule).
+function crowdFactor(ct, n) {
+  const { nodes, s } = ct;
+  const last = nodes.length - 1;
+  if (n >= nodes[last]) return s[last];
+  let i = 0;
+  while (nodes[i + 1] <= n) i++;
+  if (n === nodes[i]) return s[i];
+  return s[i] + ((s[i + 1] - s[i]) * (n - nodes[i])) / (nodes[i + 1] - nodes[i]);
 }
 
 // A band's stretches a tank can drive along, [from, to] in world x, ends
@@ -162,10 +196,11 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
 
   // ---- The clock (2.6, 5.5) ------------------------------------------------------
   // The arena opens with its 3 s entrance, then its own 10:00 clock runs.
-  // pausedMs is every pause so far; only the merge pauses it (S8), so it is 0
-  // until then, and endsAt moves with it.
+  // pausedMs is every pause so far; only the merge pauses it, for its 6 s,
+  // the moment it begins, so endsAt moves out by 6 s then (and the clock
+  // shows the same time all through the pause: clockLeftAt).
   const startAt = openAt + ENTRANCE_MS;
-  const pausedMs = 0;
+  let pausedMs = 0;
   const endsAt = () => startAt + CLOCK_MS + pausedMs;
   let state = 'open';
   let closeAt = null;        // when 'ending' turns 'closed'
@@ -184,12 +219,17 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   const view = Object.freeze({ bossId, s: bossScript, poseAt: script.poseAt, weakSpotAt: script.weakSpotAt, HIT: volumes });
 
   // ---- The boss's health (4.2, 4.6, 4.7) ------------------------------------------
-  // The bar starts full at base(1). The crowd moves the maximum (S8), always
-  // keeping the bar's percentage (changeMax, below). The volley tracker keeps
-  // this arena's weak-spot hits of the last second. The tally is the arena's
-  // own count of volleys made, weak hits landed and minions downed (S10), for
-  // the snapshot and the card. finalBlow is set once, when the health is gone.
-  const boss = { max: startMax(tuning, level), hp: 0 };
+  // base(n) = H[L] x n x s[L](n) is the bar for a crowd of n. The bar starts
+  // full at base(1): before anyone has fired, the crowd the health follows is
+  // one player (n_scale is never below 1). The crowd moves the maximum
+  // (regather, below), always keeping the bar's percentage. The volley
+  // tracker keeps this arena's weak-spot hits of the last second. The tally
+  // is the arena's own count of volleys made, weak hits landed and minions
+  // downed (S10), for the snapshot and the card. finalBlow is set once, when
+  // the health is gone.
+  const ct = crowdTuning(tuning, level);
+  const base = (n) => ct.H * n * crowdFactor(ct, n);
+  const boss = { max: base(1), hp: 0 };
   boss.hp = boss.max;
   const volleys = createVolleys();
   const tally = { volleys: 0, minions: 0, weak: 0 };
@@ -403,7 +443,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // left list for the card (S11) and for their coming back, and so does their
   // tank as it stands (tankFor): a drive still held is let go here, so its
   // fuel refills from the moment the seat went. The arena is told who went;
-  // only the leaver is told why.
+  // only the leaver is told why. A seat that goes may take an active player
+  // out of the crowd.
   function unseat(s, why) {
     s.totals.secondsIn += (t - s.seatedAt) / 1000;
     seats.delete(s.id);
@@ -416,6 +457,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     });
     out({ type: 'wb', op: 'left', h: s.h }, null);
     out({ type: 'wb', op: 'left', h: s.h, why }, s.id);
+    regather();
   }
 
   // ---- Destroyed and back (5.5, 5.6, R12) ----------------------------------------------
@@ -675,13 +717,17 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // copy, never the fight's object, so one record is never counted twice
   // (ruling RL-7). A record that moves the boss or a part of it (an attack in
   // the script's MOVES, and every phase, size, merge and end record) starts a
-  // new pose generation and the re-test.
-  function scriptRecord(r, moves) {
+  // new pose generation and the re-test. A record that comes with the frame
+  // telling the clients of it (a size step's grow, the merge's mega, a
+  // cancelled attack's atk) has that frame sent after the new generation is
+  // counted and before the re-test's reend frames: a client then has the
+  // record, and the generation it starts, before it is told to fly a shell
+  // again against it.
+  function scriptRecord(r, moves, frame = null) {
     script.applyRecord(bossScript, structuredClone(r));
-    if (moves) {
-      rec.gen++;
-      retest();
-    }
+    if (moves) rec.gen++;
+    if (frame) out(frame(), null);
+    if (moves) retest();
   }
   const movesBoss = (weapon) => Object.prototype.hasOwnProperty.call(script.MOVES, weapon) && script.MOVES[weapon] === true;
 
@@ -689,13 +735,17 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // Every change of the maximum keeps the bar's percentage (4.2), so the
   // parts of the bar the players remove add up to the whole bar at a defeat
   // however the boss grew or eased down on the way. The new maximum and
-  // health go to the arena as grow.
+  // health go to the arena as grow, with the boss's size.
+  function setBar(next) {
+    boss.hp = (boss.hp / boss.max) * next;
+    boss.max = next;
+  }
+  const growFrame = () => ({ type: 'wb', op: 'grow', max: boss.max, hp: boss.hp, size: crowd.size });
   function changeMax(next) {
     if (!(Number.isFinite(next) && next > 0)) throw new RangeError(`fight ${idx} setMax: the maximum is a number above 0, not ${String(next)}`);
     if (next === boss.max) return;
-    boss.hp = (boss.hp / boss.max) * next;
-    boss.max = next;
-    out({ type: 'wb', op: 'grow', max: boss.max, hp: boss.hp }, null);
+    setBar(next);
+    out(growFrame(), null);
   }
 
   // A player's numbers, seated or gone: a shell or a fire keeps working for
@@ -844,14 +894,16 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // damage, no crater, no burst, no fire and no credit, and its impact frame
   // says so with fz (Review Focus 1). Of two arrivals in the same
   // millisecond the lower shot id settles first (R18), so it is the final
-  // blow and the other fizzles (Review Focus 2).
+  // blow and the other fizzles (Review Focus 2). The merge fizzles every
+  // shell in flight the moment it begins (fizzleAll, below).
+  const fizzleFrame = (sh, k) => ({ type: 'wb', op: 'impact', id: sh.id, k, by: sh.h, dmg: 0, weak: false, volley: null, hp: boss.hp, max: boss.max, crater: null, burst: null, minion: null, fz: 1 });
   function arrive({ id, k }) {
     const sh = shots.get(id);
     const q = sh.proj[k];
     q.arrived = true;
     const [x, y] = q.path[q.endIndex];
     if (state !== 'fighting') {
-      out({ type: 'wb', op: 'impact', id, k, by: sh.h, dmg: 0, weak: false, volley: null, hp: boss.hp, max: boss.max, crater: null, burst: null, minion: null, fz: 1 }, null);
+      out(fizzleFrame(sh, k), null);
     } else {
       let crater = null, burst = null;
       if (q.det && q.end === 'ground') crater = [x, y + q.blast.dig, q.det.r, q.det.kind];
@@ -874,6 +926,214 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     prune();
   }
 
+  // ---- The crowd (4.2) ---------------------------------------------------------------
+  // The boss is sized for the players actively fighting it: seated,
+  // connected, and with a fire taken in the last 60 s, whether their tank is
+  // alive or waiting to come back (computer tanks in a test arena count as
+  // anyone does). A seat alone never counts: joining costs nothing, so a
+  // script, or a crowd of throwaway callsigns, that joins and leaves or joins
+  // and sits can neither raise the boss's health nor call the merge, and a
+  // player counts from their first fire, of which the server takes at most
+  // one per 5 s.
+  //
+  //   nScale  the crowd the health follows, never below 1. It rises to the
+  //           active count the moment that is higher. Once the active count
+  //           has stayed below it for 60 s in a row, it falls to the highest
+  //           active count of those 60 s, and the next fall needs another
+  //           60 s below: at most one step down a minute.
+  //   top     the highest base(nScale) so far in this fight.
+  //   max     max(base(nScale), F x top), and M times that once the merge
+  //           has refilled the bar. The floor F holds the bar up when a
+  //           crowd shrinks, so sending players away for the last stretch
+  //           does not pay.
+  //   nSize   the most players ever active at once. The boss's size follows
+  //           it, S, M or L, and never steps back down: a boss that visibly
+  //           shrank as its health eased down would read as a glitch.
+  //
+  // Each change of the maximum keeps the bar's percentage and is sent as
+  // grow {max, hp, size}; so is each size step, which is also a record for
+  // the boss script (its hit volumes change with its size, so it starts a
+  // new pose generation, ruling RL-7). The crowd is looked at whenever it can
+  // change: a fire taken, a seat taken or gone, a connection lost or back;
+  // and on its own at crowdAt: an active player's minute running out, a
+  // minute below ending, or a phase transition ending while the merge waits
+  // on it. In the merge's pause the crowd is still counted, but the bar is
+  // the merge's own until the pause ends. Once the fight is over the bar
+  // stays as it ended. A suite standing in for the crowd holds it (hooks
+  // .setMax), and then none of this runs.
+  const crowd = { nScale: 1, top: base(1), nSize: 0, size: 'S', below: null };
+  let crowdAt = null;            // the next moment the crowd changes on its own, or null
+  let held = false;              // hooks.setMax: a suite stands in for the crowd, which is held
+
+  // The mega merge (4.3): null until it is called; then {due, at, endsAt,
+  // xm, max, filled} (the merge, below).
+  let merge = null;
+
+  function activeAt(now) {
+    let n = 0;
+    for (const s of seats.values()) if (s.connected && s.firedAt !== null && now - s.firedAt < ACTIVE_MS) n++;
+    return n;
+  }
+  function crowdMax() {
+    const normal = Math.max(base(crowd.nScale), ct.F * crowd.top);
+    return merge && merge.filled ? ct.M * normal : normal;
+  }
+
+  function regather() {
+    crowdAt = null;
+    if (held || (state !== 'fighting' && state !== 'merging')) return;
+    const n = activeAt(t);
+    let stepped = false;
+    if (n > crowd.nSize) {
+      crowd.nSize = n;
+      if (sizeFor(n) !== crowd.size) {
+        crowd.size = sizeFor(n);
+        stepped = true;
+      }
+    }
+    const m = Math.max(1, n);
+    if (m >= crowd.nScale) {
+      crowd.nScale = m;
+      crowd.below = null;
+    } else {
+      // The active count at this moment is part of the minute below; were it
+      // above the rest, the fall would land on the rest's highest and rise
+      // to it at once, which comes to the same.
+      if (!crowd.below) crowd.below = { since: t, high: m };
+      else if (m > crowd.below.high) crowd.below.high = m;
+      if (t - crowd.below.since >= EASE_MS) {
+        crowd.nScale = crowd.below.high;
+        crowd.below = m < crowd.nScale ? { since: t, high: m } : null;
+      }
+    }
+    if (base(crowd.nScale) > crowd.top) crowd.top = base(crowd.nScale);
+    const was = boss.max;
+    if (state === 'fighting') {
+      const next = crowdMax();
+      if (next !== boss.max) setBar(next);
+    }
+    if (stepped) {
+      rec.size.push({ size: crowd.size, at: t });
+      scriptRecord({ kind: 'size', size: crowd.size, at: t }, true, growFrame);
+    } else if (boss.max !== was) out(growFrame(), null);
+
+    // The merge is called at the first moment 15 or more are active, while
+    // 3:00 or more remain and no phase transition is under way; inside one,
+    // the crowd looks again the moment it ends.
+    let wake = null;
+    if (!merge && state === 'fighting' && n >= MEGA_AT && clockLeftAt(t) >= MERGE_MIN_LEFT_MS) {
+      const busy = transitionEnd();
+      if (busy === null) callMerge();
+      else wake = busy;
+    }
+    for (const s of seats.values()) {
+      if (!s.connected || s.firedAt === null) continue;
+      const lapse = s.firedAt + ACTIVE_MS;
+      if (lapse > t && (wake === null || lapse < wake)) wake = lapse;
+    }
+    if (crowd.below && (wake === null || crowd.below.since + EASE_MS < wake)) wake = crowd.below.since + EASE_MS;
+    crowdAt = wake;
+  }
+
+  // ---- The mega merge (4.3, 2.9; the plan's R17) --------------------------------------
+  // Called once per fight (regather), the merge first waits for the boss's
+  // attacks landing within 2 s and cancels those landing later: each is
+  // sent again as atk with cancel, and does no damage. When the last it
+  // waited for has landed (at once if none), it begins: every shell still in
+  // flight fizzles, the minions retreat (S10), and for 6 s the clock and
+  // every fire pause while all the players see the boss fuse. xm is the bar
+  // the boss had left at that moment, and HP_mega is M times its maximum
+  // then; the mega frame tells the clients both and the clock's new end. The
+  // clients fill the bar from xm to the whole of HP_mega over 3.4-4.6 s, and
+  // the server's health is HP_mega from 4.6 s, when the fill is done. At 6 s
+  // the mega form fights on, its weapons in the draw (S9), and the crowd
+  // goes on scaling its maximum both ways. The fusion is the same frame on
+  // every screen because the clients play it from the merge's at.
+  //
+  //   merge = { due /* when it begins */, at, endsAt, xm, max /* HP_mega */,
+  //             filled /* the bar is HP_mega */ }; at, endsAt, xm and max
+  //   are null until it begins.
+
+  // A phase change plays a 2 s transition from its record's at (S9), and the
+  // merge never begins inside one: when the one under way ends, or null.
+  function transitionEnd() {
+    let end = null;
+    for (const p of rec.phases) {
+      const until = p.at + TRANSITION_MS;
+      if (p.at <= t && t < until && (end === null || until > end)) end = until;
+    }
+    return end;
+  }
+
+  // The boss's attacks still to land, or landing now: the latest record of
+  // each (R8), not cancelled.
+  function attacksInFlight() {
+    const byId = new Map();
+    for (const a of rec.attacks) byId.set(a.id, a);
+    return [...byId.values()].filter((a) => !a.cancel && a.impactAt >= t);
+  }
+
+  // R17: a cancelled attack is a second record with its id and cancel: 1,
+  // which replaces the first for the boss script and every client; its
+  // markers are gone at once. A cancelled attack that would have moved the
+  // boss now does not, so it starts a new pose generation.
+  function cancelAttack(a) {
+    const c = { ...structuredClone(a), cancel: 1 };
+    rec.attacks.push(c);
+    scriptRecord({ kind: 'atk', a: c }, movesBoss(c.weapon), () => ({ type: 'wb', op: 'atk', a: structuredClone(c), gen: rec.gen }));
+  }
+
+  function callMerge() {
+    merge = { due: t, at: null, endsAt: null, xm: null, max: null, filled: false };
+    for (const a of attacksInFlight()) {
+      if (a.impactAt - t <= MERGE_WAIT_MS) merge.due = Math.max(merge.due, a.impactAt);
+      else cancelAttack(a);
+    }
+  }
+
+  // Every projectile still in flight fizzles where it is: one impact frame
+  // each, with fz, in the order they would have landed, and nothing else.
+  // No shell is left, so none is tested again for the mega form.
+  function fizzleAll() {
+    for (const { id, k } of arrivals) {
+      const sh = shots.get(id);
+      sh.proj[k].arrived = true;
+      out(fizzleFrame(sh, k), null);
+    }
+    arrivals.length = 0;
+    shots.clear();
+    prune();
+  }
+
+  function beginMerge() {
+    const at = t;
+    fizzleAll();
+    merge.at = at;
+    merge.xm = boss.hp / boss.max;
+    merge.max = ct.M * boss.max;
+    pausedMs += MERGE_MS;
+    merge.endsAt = endsAt();
+    state = 'merging';
+    rec.megaAt = at;
+    scriptRecord({ kind: 'mega', at }, true, () => ({ type: 'wb', op: 'mega', at, endsAt: merge.endsAt, xm: merge.xm, max: merge.max }));
+  }
+  function fillMerge() {
+    boss.max = merge.max;
+    boss.hp = merge.max;
+    merge.filled = true;
+  }
+  function endMerge() {
+    state = 'fighting';
+    regather();
+  }
+
+  // Time left on the clock at `now`: all 10:00 through the entrance, then
+  // counting down, held still through the merge's 6 s pause.
+  function clockLeftAt(now) {
+    const paused = merge && merge.at !== null ? Math.min(MERGE_MS, Math.max(0, now - merge.at)) : 0;
+    return Math.max(0, CLOCK_MS - (Math.max(0, now - startAt) - paused));
+  }
+
   // ---- The arena's states (5.5) ------------------------------------------------------
   // open (the 3 s entrance) -> fighting -> ending -> closed. Nobody fires in
   // the entrance, and the boss does nothing in it. At 0:00 a boss still alive
@@ -881,7 +1141,9 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // health is gone is defeated at once: the arena plays the final-blow
   // replay and the finale, 7 s, and closes, so its clock never runs out on a
   // defeated boss. Either way the fight stops taking damage and nobody fires.
-  // The card and the end frames are S11's.
+  // The card and the end frames are S11's. The merge's 6 s are 'merging',
+  // between two stretches of fighting: nobody fires, nothing hurts the boss,
+  // and the clock does not run.
   function escape() {
     state = 'ending';
     rec.end = { kind: 'escape', at: t };
@@ -890,6 +1152,9 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   }
   function defeat() {
     state = 'ending';
+    // A merge called and still waiting for an attack to land never begins:
+    // the boss fell first.
+    if (merge && merge.at === null) merge = null;
     rec.end = { kind: 'defeat', at: t };
     closeAt = t + REPLAY_MS + FINALE_MS;
     scriptRecord({ kind: 'end', end: rec.end }, true);
@@ -898,17 +1163,24 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // ---- Bringing the fight up to a moment (R21) ----------------------------------------
   // Everything due by `now` runs in time order. At one moment the arena's
   // clock goes first (a shell landing as the clock reaches 0:00 lands after
-  // the end), then the hazards' beat (a fire lit in that same moment waits
-  // for the next one), then the next shell to land, then each seat in the
-  // order it sat down, and within a seat its disconnect hold, its idling out,
-  // then its respawn or drive tick. An earlier `now` than the fight has
-  // reached changes nothing: the fight's time never runs backwards.
+  // the end), with the merge's own beats (the bar full at 4.6 s, the fight
+  // back at 6 s); then the crowd; then the hazards' beat (a fire lit in that
+  // same moment waits for the next one), then the next shell to land, then
+  // each seat in the order it sat down, and within a seat its disconnect
+  // hold, its idling out, then its respawn or drive tick. A merge begins
+  // last of all at its moment, so what it waited for, and a shell landing
+  // that same millisecond, has landed first. An earlier `now` than the fight
+  // has reached changes nothing: the fight's time never runs backwards.
   function nextDue() {
     let at = Infinity, run = null;
     const consider = (when, fn) => { if (when !== null && when < at) { at = when; run = fn; } };
     if (state === 'open') consider(startAt, () => { state = 'fighting'; });
     else if (state === 'fighting') consider(endsAt(), escape);
-    else if (state === 'ending') consider(closeAt, () => { state = 'closed'; });
+    else if (state === 'merging') {
+      if (!merge.filled) consider(merge.at + MERGE_FILL_TO_MS, fillMerge);
+      consider(merge.at + MERGE_MS, endMerge);
+    } else if (state === 'ending') consider(closeAt, () => { state = 'closed'; });
+    if (state === 'fighting' || state === 'merging') consider(crowdAt, regather);
     if (state !== 'closed') {
       consider(biteAt, bite);
       if (arrivals.length) consider(arrivals[0].at, () => arrive(arrivals.shift()));
@@ -922,6 +1194,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
         else consider(s.nextDriveAt, () => driveTick(s));
       }
     }
+    if (state === 'fighting' && merge && merge.at === null) consider(merge.due, beginMerge);
     return run ? { at, run } : null;
   }
   function advance(now) {
@@ -949,9 +1222,15 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   //                            the boss is a new pose generation that re-tests
   //                            every shell in flight. S9 adds the atk frame.
   //   setMax(max)              the boss's maximum health is now max, keeping
-  //                            the bar's percentage, and grow is sent. The
-  //                            crowd moves it (S8); until then the suites use
-  //                            it to stand in for the crowd.
+  //                            the bar's percentage, and grow is sent; and
+  //                            from then on the crowd is held: it no longer
+  //                            moves the maximum, steps the size or calls the
+  //                            merge. The crowd does all three in every real
+  //                            fight (regather); the suites use this to stand
+  //                            in for it, so a case about damage or craters
+  //                            can have several players fire without the boss
+  //                            growing under it or merging (setMax with the
+  //                            maximum it has holds the bar as it is).
   const hooks = Object.freeze({
     damageTank(id, dmg, src) {
       if (!(Number.isFinite(dmg) && dmg >= 0)) throw new RangeError(`fight ${idx} damageTank: dmg is a number of 0 or more, not ${String(dmg)}`);
@@ -972,7 +1251,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       rec.attacks.push(a);
       scriptRecord({ kind: 'atk', a }, movesBoss(a.weapon));
     },
-    setMax(max) { changeMax(max); },
+    setMax(max) {
+      changeMax(max);
+      held = true;
+    },
   });
 
   // ---- The fight ------------------------------------------------------------------------
@@ -987,8 +1269,18 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     get startAt() { return startAt; },
     get endsAt() { return endsAt(); },
     get pausedMs() { return pausedMs; },
+    // The merge's pause while it runs, {at, ms}, else null (a snap's clock).
+    get pause() { return state === 'merging' ? { at: merge.at, ms: MERGE_MS } : null; },
     // The boss's health bar now: {max, hp}.
     get boss() { return { max: boss.max, hp: boss.hp }; },
+    // The crowd the boss is sized for (4.2): {nScale, top, nSize, size}.
+    get crowd() { return { nScale: crowd.nScale, top: crowd.top, nSize: crowd.nSize, size: crowd.size }; },
+    // The mega merge once it is called, else null: {due, at, endsAt, xm,
+    // max, filled}, with at, endsAt, xm and max null until it begins.
+    get merge() { return merge && { ...merge }; },
+    // Whether the boss has merged (from the merge's first moment): its mega
+    // weapons join the draw once the pause is over (S9).
+    get mega() { return rec.megaAt !== null; },
     // The arena's counts: {volleys, minions, weak}.
     get tally() { return { ...tally }; },
     // The final blow once the boss is defeated, else null: {at, by (the
@@ -1007,7 +1299,9 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     // why } with why 'closed' (the fight is over), 'full' (50 seated) or
     // 'side' (no lane free on the side it would take). An identity already
     // seated here keeps its seat, and joining again counts as coming back
-    // from a disconnect.
+    // from a disconnect. A seat taken never counts in the crowd by itself; a
+    // player coming back who fired in the last minute counts again at once,
+    // as they would had they never left.
     join(p, now) {
       advance(now);
       if (!p || typeof p.id !== 'string' || !p.id) throw new TypeError(`fight ${idx} join: an identity is required`);
@@ -1016,6 +1310,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       if (had) {
         had.connected = true;
         had.discAt = null;
+        regather();
         return { ok: true, h: had.h, side: had.side, lane: had.lane };
       }
       if (seats.size >= ARENA_CAP) return { ok: false, why: 'full' };
@@ -1026,6 +1321,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       if (h === null) return { ok: false, why: 'full' };
       const s = seatUp(p, back, spot.side, spot.lane, h);
       out({ type: 'wb', op: 'join', p: [s.h, s.name, s.skin, s.side, s.lane, s.x, s.facing, s.sq] }, null);
+      regather();
       return { ok: true, h: s.h, side: s.side, lane: s.lane };
     },
 
@@ -1038,7 +1334,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
 
     // A lost connection keeps the seat for 60 s; the tank stays where it is
     // (it can still be destroyed, and it respawns). Its drive is let go: the
-    // player cannot let go of it themselves.
+    // player cannot let go of it themselves. A disconnected player is not
+    // in the crowd until they are back.
     disconnect(id, now) {
       advance(now);
       const s = seats.get(id);
@@ -1046,6 +1343,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       s.connected = false;
       s.discAt = t;
       setDrive(s, 0);
+      regather();
     },
     reconnect(id, now) {
       advance(now);
@@ -1053,13 +1351,15 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       if (!s) return false;
       s.connected = true;
       s.discAt = null;
+      regather();
       return true;
     },
 
     // A fire (5.6): { ok, cdUntil, why? }, and every answer, taken or refused,
     // is also sent to the player as you. The checks, in order: the input
-    // itself, then the arena fighting ('paused' in the entrance and once it is
-    // over), the tank alive, a shot left of a special, and the reload: taken
+    // itself, then the arena fighting ('paused' in the entrance, in the
+    // merge and once it is over), the tank alive, a shot left of a special,
+    // and the reload: taken
     // when now >= lastFireAt + 5,000 - 300, then lastFireAt = max(now,
     // lastFireAt + 5,000), so a frame that travelled faster than the last one
     // is not refused and the long-run rate never passes one shot every 5 s.
@@ -1108,6 +1408,11 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       sh.proj.forEach((q, k) => queue(q.at, sh.id, k));
       out(shotFrame(sh), null);
       out(you(s), id);
+      // A fire taken makes its player active for the next 60 s: the crowd
+      // may grow, the boss with it, and the merge may be called. The shot
+      // frame has gone out first, so a size step's re-test of this very
+      // shell is a reend of a shot every client already has.
+      regather();
       return { ok: true, cdUntil: cdUntil(s) };
     },
 
@@ -1130,16 +1435,16 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     },
 
     // Time left on this arena's clock: all 10:00 through the entrance, then
-    // counting down to 0.
-    clockLeft(now) { return Math.max(0, endsAt() - Math.max(now, startAt)); },
+    // counting down to 0, held through the merge's pause.
+    clockLeft(now) { return clockLeftAt(now); },
+
+    // The players actively fighting at `now` (4.2): seated, connected and
+    // with an accepted fire in the last 60 s, the seats as they stand.
+    nAct(now) { return activeAt(now); },
 
     // seated: every seat, a disconnected one in its hold included. active: of
     // those, connected and with an accepted fire in the last 60 s (4.2).
-    counts(now) {
-      let active = 0;
-      for (const s of seats.values()) if (s.connected && s.firedAt !== null && now - s.firedAt < ACTIVE_MS) active++;
-      return { seated: seats.size, active };
-    },
+    counts(now) { return { seated: seats.size, active: activeAt(now) }; },
 
     // A seat as it stands, for reading only; null when that identity has none.
     seatOf(id) { return seats.get(id) || null; },

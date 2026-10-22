@@ -15,13 +15,16 @@
 //                hazards and the re-test when the boss moves (S6)
 //   fight-damage damage, the weak spot, volleys, shares, kill credit and the
 //                final blow (S7)
+//   fight-crowd  the active crowd, the boss's health and size, and the mega
+//                merge (S8)
 import { makeSuite } from './wb/kit.mjs';
 import * as fightData from './wb/fight-data.mjs';
 import * as fightLanes from './wb/fight-lanes.mjs';
 import * as fightCore from './wb/fight-core.mjs';
 import * as fightShots from './wb/fight-shots.mjs';
 import * as fightDamage from './wb/fight-damage.mjs';
+import * as fightCrowd from './wb/fight-crowd.mjs';
 
 const t = makeSuite('wb_fight');
-for (const section of [fightData, fightLanes, fightCore, fightShots, fightDamage]) await section.run(t);
+for (const section of [fightData, fightLanes, fightCore, fightShots, fightDamage, fightCrowd]) await section.run(t);
 await t.run();

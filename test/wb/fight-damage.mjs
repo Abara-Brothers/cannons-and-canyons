@@ -100,6 +100,11 @@ function arena({ n = 3, racks = {}, exposed = null, script = null, volumes = STU
     level: BOSSES[BOSS].level, idx: 1, seed: 1, openAt: clock.now(), tuning: TUNING, script: sc, volumes,
     out: (frame, to) => frames.push({ at: clock.now(), to, frame }),
   });
+  // These cases are about damage, not the crowd: the bar is held at base(1)
+  // (setMax with the maximum it has holds the crowd, and sends nothing), so
+  // a second player's first fire does not grow the boss under them (S8; the
+  // crowd's own cases are in fight-crowd.mjs).
+  fight.hooks.setMax(fight.boss.max);
   const A = {
     fight, clock, frames, script: sc, volumes,
     join(k) { return fight.join({ id: ID(k), name: `Tank ${k}`, squad: null, rack: racks[k] || ['mortar', 'cluster', 'napalm'], skin: 'olive' }, clock.now()); },
@@ -403,7 +408,7 @@ export async function run(t) {
     // its two Heavy Mortar shells, so the three deal different damage.
     const A = arena({ n: 3 });
     A.fight.hooks.setMax(300);
-    eq(A.of('grow').map((e) => e.frame), [{ type: 'wb', op: 'grow', max: 300, hp: 300 }], 'a change of the maximum keeps the percentage and is sent');
+    eq(A.of('grow').map((e) => e.frame), [{ type: 'wb', op: 'grow', max: 300, hp: 300, size: 'S' }], 'a change of the maximum keeps the percentage and is sent');
     const shotOf = (k, round) => (k === 1 ? [CROWN_L, NEAR_L][round % 2] : k === 2 ? (round < 2 ? { ...CROWN_R, w: 'mortar' } : CROWN_R) : CROWN_L2);
     let round = 0;
     for (; round < 40 && A.fight.state === 'fighting'; round++) {
