@@ -695,7 +695,7 @@ export async function run(t) {
     eq([...files].map((f) => f.slice(PUBLIC_DIR.length).split(sep).join('/')).sort(), ['game-core.js', 'wb/arena-ground.js', 'wb/shot-state.js', 'wb/wb-const.js'], 'its whole import graph');
     const child = spawnSync(process.execPath, ['--input-type=module', '-e',
       `const m = await import(${JSON.stringify(SHOT_STATE.href)}); console.log(Object.keys(m).sort().join(','));`], { encoding: 'utf8' });
-    eq([child.status, child.stdout.trim()], [0, 'hitBoss,makeIntercept,pointTime,shotState,wellsAt'], 'it loads on its own');
+    eq([child.status, child.stdout.trim()], [0, 'bossCirclesAt,hitBoss,makeIntercept,pointTime,shotState,wellsAt'], 'it loads on its own');
 
     // Shared: the state the fight flew a shot with is shotState's, so the shot
     // frame's ends are what any client gets from the frame alone.
@@ -745,6 +745,52 @@ export async function run(t) {
     ok(threw instanceof RangeError && /cratermaw/.test(threw.message) && /k2/.test(threw.message), 'a pose the volumes do not cover throws, naming it');
     key = 'k1';
     weakAt = { x01: 0, y01: 0, r01: 0.01 };
+
+    // bossCirclesAt: the boss's circles as a list, for the splash (S7),
+    // placed by the same code as hitBoss: the arm's circle moved, turned and
+    // doubled, none while hidden, and the same fault for a pose the volumes
+    // do not cover.
+    eq(SS.bossCirclesAt(fake, 0), [{ part: 'arm', x: 24900, y: 2960, r: 100 }], 'the moved circle, listed');
+    hidden = true;
+    eq(SS.bossCirclesAt(fake, 0), [], 'burrowed: no circles');
+    hidden = false;
+    key = 'k2';
+    threw = null;
+    try { SS.bossCirclesAt(fake, 0); } catch (e) { threw = e; }
+    ok(threw instanceof RangeError && /cratermaw/.test(threw.message) && /k2/.test(threw.message), 'and the same fault for a pose the volumes do not cover');
+    key = 'k1';
+    // One placement for both questions: across a boss of two parts, each
+    // turned and scaled its own way, a point is on the boss for hitBoss
+    // exactly when it is inside a circle bossCirclesAt lists, and on that
+    // circle's part (the first in the volumes' order).
+    const two = {
+      bossId: 'cratermaw', s: {},
+      poseAt: () => ({ hidden: false, size: 'S', key: 'k1', parts: { body: { x01: 0.5, y01: 0.6, rot: 0.3, scale: 1.2 }, arm: { x01: 0.55, y01: 0.5, rot: -1.1, scale: 0.8 } } }),
+      weakSpotAt: () => ({ x01: 0, y01: 0, r01: 0.001 }),
+      HIT: { cratermaw: { S: { k1: { body: [0, 0, 700, 400, -200, 300], arm: [150, 40, 220, -260, 90, 180, 500, 0, 120] } } } },
+    };
+    const placed = SS.bossCirclesAt(two, 0);
+    eq(placed.map((c) => c.part), ['body', 'body', 'arm', 'arm', 'arm'], 'every circle of every part, in the volumes\' order');
+    let points = 0, on = 0;
+    const differ = [];
+    for (let x = 23000; x <= 27000; x += 37) {
+      for (let y = 1500; y <= 4500; y += 37) {
+        const inside = placed.find((c) => (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y) <= c.r * c.r);
+        const hb = SS.hitBoss(two, x, y, 0);
+        points++;
+        if (hb) on++;
+        if ((inside ? inside.part : null) !== (hb ? hb.part : null)) differ.push([x, y]);
+      }
+    }
+    ok(on > 500 && points - on > 500, `the grid crosses the boss (${on} of ${points} points on it)`);
+    eq(differ, [], 'hitBoss and bossCirclesAt place the boss the same');
+    // The fight measures a splash to the circles shot-state places and never
+    // reads the hit volumes itself, so the contact and the splash cannot
+    // drift apart when the placement changes (5.8).
+    const fightSrc = readFileSync(new URL('../../server/worldboss/fight.js', import.meta.url), 'utf8');
+    ok(/import\s*\{[^}]*\bbossCirclesAt\b[^}]*\}\s*from\s*'\.\.\/\.\.\/public\/wb\/shot-state\.js'/.test(fightSrc) && /\bbossCirclesAt\(/.test(fightSrc),
+      'the fight splashes the circles shot-state places');
+    eq(fightSrc.match(/\bHIT\s*\[|\.HIT\b|\bvolumes\s*\[[^\]]*\]\s*\[/g), null, 'and keeps no placement of its own: it never looks into the hit volumes');
 
     // makeIntercept: point i is timed t0 + i x 1000 / 115; the boss first,
     // then minions, then the roof gaps, each below its lower roof's edge.

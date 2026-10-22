@@ -35,6 +35,9 @@ import { simulateShot, WEAPON_BY_ID, FIRE_TICK } from '../../public/game-core.js
 import { baseTerrain } from '../../public/wb/arena-ground.js';
 import { BOSSES, WB_H, WB_FX, WB_FW, TANK_HP, REPLAY_MS, FINALE_MS, ESCAPE_MS, CLOCK_MS } from '../../public/wb/wb-const.js';
 import { shotState, hitBoss } from '../../public/wb/shot-state.js';
+// The same module as a namespace, for the export a case checks by name
+// (bossCirclesAt): without it, that case fails on its own line.
+import * as SS from '../../public/wb/shot-state.js';
 
 // score.js is loaded inside the cases, so that before it exists the other
 // sections still run and each case here fails on its own line.
@@ -264,6 +267,13 @@ export async function run(t) {
     const view = viewOf(T);
     ok(circles.every((c) => { const hb = hitBoss(view, c.x, c.y, T.clock.now()); return hb && hb.part === 'body'; }), 'every circle worked out here is on the boss as the shot test sees it');
     ok(!hitBoss(view, circles[1].x, circles[1].y - circles[1].r - 2, T.clock.now()), 'and just past the small circle\'s edge is not');
+    // They are the circles the fight splashes: the fight takes the boss's
+    // circles from shot-state (bossCirclesAt), which places them with the
+    // shot test's own code, and keeps no placement of its own.
+    const listed = SS.bossCirclesAt(view, T.clock.now());
+    eq(listed.map((c) => c.part), ['body', 'body', 'body'], 'shot-state lists the three circles of the turned body');
+    const off = Math.max(...listed.map((c, i) => Math.max(Math.abs(c.x - circles[i].x), Math.abs(c.y - circles[i].y), Math.abs(c.r - circles[i].r))));
+    ok(off < 1e-9, `and they are the circles worked out here (off by ${off})`);
     const tg = fly(T, 1, NEAR_L)[0];
     const tw = splashWant(tg.x, tg.y, tg.blast, circles);
     const nearest = circles.map((c) => Math.hypot(tg.x - c.x, tg.y - c.y) - c.r);

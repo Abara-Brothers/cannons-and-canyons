@@ -18,6 +18,8 @@
 //       points a shell has still to fly when the boss's pose changes (5.8);
 //   hitBoss(script, x, y, tMs)   is (x, y) on the boss at tMs, and is it the
 //       weak spot;
+//   bossCirclesAt(script, tMs)   the boss's hit circles at tMs, placed as
+//       hitBoss places them, for the splash of a shell landing beside it;
 //   wellsAt(attackRecords, tMs)  the Black Sun wells a shell fired at tMs
 //       flies through (ruling RL-8);
 //   pointTime(t0, i)   when a shell fired at t0 shows its point i.
@@ -87,8 +89,6 @@ function gapsOf(arenaId) {
 }
 
 // ---- The boss (5.8, R16) ----------------------------------------------------------
-// Whether (x, y) is on the boss at tMs: null, or {part, weak}.
-//
 // The boss is the hit volumes of the pose it stands in at that moment
 // (HIT[bossId][size][pose key]): for each part, circles in the part's own
 // frame, [cx, cy, r, cx, cy, r, ...] in world units, moved by that part's
@@ -100,29 +100,32 @@ function gapsOf(arenaId) {
 // key and the part transforms the boss script gives already say how the boss
 // stands.
 //
-// The weak spot is a circle of its own, weakSpotAt(): a point inside it is a
-// weak hit, even off every part's circles (the hit volumes are "the parts'
-// circles plus the weak-spot circle", 5.8), and then part is null. Exposure is
-// in the circle's radius, which the boss script changes; there is no other
-// gate (R16). A burrowed boss (hidden) cannot be hit at all.
-//
 // A pose the hit volumes do not cover, or a part with no transform, is a
 // fault in the generated volumes or the script, never a miss: it throws, so
 // it is found the first time a suite flies a shell at that pose, instead of
 // leaving a boss that nothing can hit.
-export function hitBoss(script, x, y, tMs) {
-  const pose = script.poseAt(script.s, tMs);
-  if (pose.hidden) return null;
-  const ws = script.weakSpotAt(script.s, tMs);
-  const wx = WB_FX + ws.x01 * WB_FW, wy = ws.y01 * WB_H, wr = ws.r01 * WB_H;
-  const weak = (x - wx) * (x - wx) + (y - wy) * (y - wy) <= wr * wr;
+//
+// The boss is asked two questions, and both are answered from this one
+// placement (placeCircles): is a shell's point on it (hitBoss, for a contact
+// at fire time and at every re-test), and where are its circles (bossCirclesAt,
+// for a splash when a shell lands beside it). A shell must find the boss in
+// the same place whether it touches it or lands next to it, so the transform
+// is written once, here. When the background-plane projection (5.8) or the
+// approved hit volumes change how a part is placed, they change it in
+// placeCircles, and the contact and the splash move together.
+//
+// placeCircles hands visit(part, x, y, r) each circle of the pose in world
+// units, part by part in the volumes' order, and stops at the first circle
+// visit answers true for. It answers that circle's part, or null when visit
+// never answered true.
+function placeCircles(script, pose, who, visit) {
   const sizes = script.HIT[script.bossId];
   const table = sizes && sizes[pose.size] && sizes[pose.size][pose.key];
-  if (!table) throw new RangeError(`shot-state hitBoss: no hit volumes for ${script.bossId} size ${pose.size} pose ${pose.key}`);
+  if (!table) throw new RangeError(`shot-state ${who}: no hit volumes for ${script.bossId} size ${pose.size} pose ${pose.key}`);
   for (const part of Object.keys(table)) {
     const tr = pose.parts && pose.parts[part];
     if (!tr || ![tr.x01, tr.y01, tr.rot, tr.scale].every(Number.isFinite)) {
-      throw new RangeError(`shot-state hitBoss: ${script.bossId} pose ${pose.key} has no transform for part ${part}`);
+      throw new RangeError(`shot-state ${who}: ${script.bossId} pose ${pose.key} has no transform for part ${part}`);
     }
     const ox = WB_FX + tr.x01 * WB_FW, oy = tr.y01 * WB_H;
     const cos = Math.cos(tr.rot), sin = Math.sin(tr.rot), sc = tr.scale;
@@ -130,11 +133,40 @@ export function hitBoss(script, x, y, tMs) {
     for (let k = 0; k + 2 < c.length; k += 3) {
       const cx = ox + sc * (c[k] * cos - c[k + 1] * sin);
       const cy = oy + sc * (c[k] * sin + c[k + 1] * cos);
-      const r = sc * c[k + 2];
-      if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) return { part, weak };
+      if (visit(part, cx, cy, sc * c[k + 2])) return part;
     }
   }
+  return null;
+}
+
+// Whether (x, y) is on the boss at tMs: null, or {part, weak}.
+//
+// The weak spot is a circle of its own, weakSpotAt(): a point inside it is a
+// weak hit, even off every part's circles (the hit volumes are "the parts'
+// circles plus the weak-spot circle", 5.8), and then part is null. Exposure is
+// in the circle's radius, which the boss script changes; there is no other
+// gate (R16). A burrowed boss (hidden) cannot be hit at all.
+export function hitBoss(script, x, y, tMs) {
+  const pose = script.poseAt(script.s, tMs);
+  if (pose.hidden) return null;
+  const ws = script.weakSpotAt(script.s, tMs);
+  const wx = WB_FX + ws.x01 * WB_FW, wy = ws.y01 * WB_H, wr = ws.r01 * WB_H;
+  const weak = (x - wx) * (x - wx) + (y - wy) * (y - wy) <= wr * wr;
+  const part = placeCircles(script, pose, 'hitBoss', (p, cx, cy, r) => (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r);
+  if (part !== null) return { part, weak };
   return weak ? { part: null, weak: true } : null;
+}
+
+// The boss's hit circles at tMs, in world units: [{part, x, y, r}], every
+// part's circles placed exactly as hitBoss places them, and none while the
+// boss is burrowed. The fight measures a splash to these (4.1). The weak
+// spot is not among them: a splash is never weak.
+export function bossCirclesAt(script, tMs) {
+  const pose = script.poseAt(script.s, tMs);
+  if (pose.hidden) return [];
+  const circles = [];
+  placeCircles(script, pose, 'bossCirclesAt', (part, x, y, r) => { circles.push({ part, x, y, r }); return false; });
+  return circles;
 }
 
 // ---- The interceptor (5.7) ----------------------------------------------------------

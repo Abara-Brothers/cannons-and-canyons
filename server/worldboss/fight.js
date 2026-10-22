@@ -48,7 +48,7 @@ import {
   RESPAWN_MS, IDLE_MS, DISCONNECT_HOLD_MS, SPECIALS, SPECIAL_SHOTS, SPECIAL_EXCLUDED, WB_SKINS,
   PLAYBACK_HZ, HAZARDS_MAX, WEAK_MUL, VOLLEY_MUL, WB_FX, WB_FW, WB_H,
 } from '../../public/wb/wb-const.js';
-import { shotState, makeIntercept, wellsAt, pointTime } from '../../public/wb/shot-state.js';
+import { shotState, makeIntercept, bossCirclesAt, wellsAt, pointTime } from '../../public/wb/shot-state.js';
 import { makeRng } from './rng.js';
 import { pickSide, pickLanes, laneSafe } from './lanes.js';
 import { splashToCircles, barPart, createVolleys } from './score.js';
@@ -723,41 +723,18 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     return taken;
   }
 
-  // The boss's hit circles at tMs, in world units: the hit volumes of the
-  // pose it stands in, each part's circles moved by that part's transform
-  // exactly as the shot test moves them (shot-state.js hitBoss, which tests
-  // one point at a time and so never builds the list). A burrowed boss has
-  // none. A pose the volumes do not cover is a fault, never a miss, as there.
-  function bossCircles(tMs) {
-    const pose = script.poseAt(bossScript, tMs);
-    if (pose.hidden) return [];
-    const sizes = view.HIT[bossId];
-    const table = sizes && sizes[pose.size] && sizes[pose.size][pose.key];
-    if (!table) throw new RangeError(`fight ${idx}: no hit volumes for ${bossId} size ${pose.size} pose ${pose.key}`);
-    const circles = [];
-    for (const part of Object.keys(table)) {
-      const tr = pose.parts && pose.parts[part];
-      if (!tr || ![tr.x01, tr.y01, tr.rot, tr.scale].every(Number.isFinite)) {
-        throw new RangeError(`fight ${idx}: ${bossId} pose ${pose.key} has no transform for part ${part}`);
-      }
-      const ox = WB_FX + tr.x01 * WB_FW, oy = tr.y01 * WB_H;
-      const cos = Math.cos(tr.rot), sin = Math.sin(tr.rot), sc = tr.scale;
-      const c = table[part];
-      for (let k = 0; k + 2 < c.length; k += 3) {
-        circles.push({ x: ox + sc * (c[k] * cos - c[k + 1] * sin), y: oy + sc * (c[k] * sin + c[k + 1] * cos), r: sc * c[k + 2] });
-      }
-    }
-    return circles;
-  }
-
   // What one arriving projectile does to the boss (4.1, 4.7, 5.7). A direct
   // hit does its weapon's damage, twice that on the weak spot (R16: whatever
   // the boss script's weak circle covered when it touched), and a further
   // +25% when it is part of a volley. Any other end that made a blast (on the
   // ground, a split shell opening in the air, a burst on a minion) splashes
   // the boss's circles as they stand at the arrival, and a splash is never
-  // weak. A weak hit that does damage goes to the volley tracker by its
-  // arrival time; the +25% a volley gives the earlier hits in it is taken off
+  // weak. The circles come from shot-state.js (bossCirclesAt), which places
+  // them with the same code the shot test touches the boss with, so a shell
+  // finds the boss in the same place whether it hits it or lands beside it;
+  // the fight keeps no copy of that placement. A burrowed boss has none.
+  // A weak hit that does damage goes to the volley tracker by its arrival
+  // time; the +25% a volley gives the earlier hits in it is taken off
   // the bar now, after this hit's own damage, each credited to its own
   // player. Answers what this projectile took, whether it was a weak hit,
   // and the volley it is in, if any.
@@ -766,7 +743,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     const direct = !!c && c.kind === 'boss';
     let raw = 0;
     if (direct) raw = tenth(q.blast.dmg * (c.weak ? WEAK_MUL : 1));
-    else if (q.blast.dmg > 0 && q.blast.r > 0) raw = tenth(splashToCircles(x, y, q.blast.r * SPLASH_REACH, q.blast.dmg, bossCircles(t)));
+    else if (q.blast.dmg > 0 && q.blast.r > 0) raw = tenth(splashToCircles(x, y, q.blast.r * SPLASH_REACH, q.blast.dmg, bossCirclesAt(view, t)));
     // An Air Strike's beacon or a cluster shell touching the weak spot does
     // no damage, so it is no weak hit and no part of a volley.
     const weak = direct && c.weak && raw > 0;
