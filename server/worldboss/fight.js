@@ -42,7 +42,8 @@
 //            is tested against;
 //   volumes  its hit volumes (public/wb/hit-volumes.js HIT);
 //   out(frame, to)    sends a frame, to one identity or (to null) to the arena;
-//   test     a developer test arena (S14);
+//   test     a developer test arena (S14): it may be merged on request
+//            (forceMerge) and writes no results;
 //   ev       the event this arena belongs to (S14), or null (the tuning
 //            harness, a suite): what the end needs from beyond the arena,
 //            read when the fight ends:
@@ -57,6 +58,13 @@
 //              nextAt()    optional: the next boss's spawn (server ms) for
 //                          the card, or null.
 //
+// The event (event.js, S14) seats its players here and also tells the fight
+// two things only it knows: the reload a player brings from another arena of
+// the same event (join's lastFireAt: one reload per person per event, 5.6),
+// and the seats it holds for a squad's members on their way (join's hold,
+// and hold(); 5.5). It ends a developer's test arena early (end) and calls
+// its forced merge (forceMerge).
+//
 // Frames are the protocol's own ({type: 'wb', op, ...}, spec 5.9), whole as
 // they go on the wire. A player-facing frame never carries an identity, a
 // squad key or an account id: players are their two-character handles here,
@@ -70,7 +78,7 @@ import {
   RESPAWN_MS, IDLE_MS, DISCONNECT_HOLD_MS, SPECIALS, SPECIAL_SHOTS, SPECIAL_EXCLUDED, WB_SKINS,
   PLAYBACK_HZ, HAZARDS_MAX, WEAK_MUL, VOLLEY_MUL, WB_FX, WB_FW, WB_H,
   TRANSITION_MS, MERGE_MS, MERGE_FILL_TO_MS, MERGE_MIN_LEFT_MS, MEGA_AT,
-  CRATE_MS, CRATES_MAX, CRATE_PICK_R,
+  CRATE_MS, CRATES_MAX, CRATE_PICK_R, LANES,
 } from '../../public/wb/wb-const.js';
 import { shotState, makeIntercept, bossCirclesAt, wellsAt, pointTime } from '../../public/wb/shot-state.js';
 import { makeRng } from './rng.js';
@@ -345,10 +353,86 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     for (const s of seats.values()) if (s !== except && s.alive && s.side === side) tanks.push({ h: s.h, x: s.x, lane: s.lane });
     return laneSafe({ arena, side, n, markers: liveMarkers(), minions: minions.list(t), tanks });
   }
-  function lanesTaken(side) {
+  function seatedLanes(side) {
     const taken = new Set();
     for (const s of seats.values()) if (s.side === side) taken.add(s.lane);
     return taken;
+  }
+  // The lanes on a side no one may sit down in: every seat's, and every lane
+  // kept for a squad (below) but the joining player's own squad's, which are
+  // kept for its members. A respawn names no squad, so a tank never comes
+  // back in a lane kept for a squad mate on the way.
+  function lanesTaken(side, squad = null) {
+    const taken = seatedLanes(side);
+    for (const [key, k] of kept) if (k.side === side && key !== squad) for (const n of k.lanes) taken.add(n);
+    return taken;
+  }
+
+  // ---- Held squad seats (5.5; S14) -------------------------------------------------
+  // When a squad's first member joins, the event holds a seat in this arena
+  // for each other member who is online and not yet in, for at most 3
+  // minutes, and lets one go the moment its member goes offline; the event
+  // keeps that count and its clock (event.js). Here a held seat is a lane
+  // kept beside the squad. The first member takes the lane nearest the boss
+  // of a block of neighbouring free lanes, one for each member present or
+  // held, and the rest of the block beside them is kept, so a member who
+  // comes later stands beside the squad, not wherever a stranger left room.
+  // A kept lane is no one else's: it is taken for every other player's seat
+  // and for a respawn, and it counts on its squad's side when a joining
+  // player's side is chosen (lanes.js pickSide). The squad's own members may
+  // sit in one.
+  // The event says how many seats it holds for the squad with every join of
+  // one of its members (join's hold) and whenever that changes (hold); the
+  // lanes kept follow: fewer lets the lane farthest from the squad go first,
+  // and more (a member who came without a held seat took a kept lane) keeps
+  // a free lane beside the squad again. A side with no free lane left keeps
+  // fewer, and the event holds only as many seats as there are lanes kept.
+  const kept = new Map();       // squad key -> { side, lanes: [lane numbers, ascending] }
+
+  // The squad's seated members' lanes on its kept side.
+  function squadLanes(key, side) {
+    const lanes = [];
+    for (const s of seats.values()) if (s.squad === key && s.side === side) lanes.push(s.lane);
+    return lanes;
+  }
+  // Keep n lanes for squad `key` (n of 0 lets them all go), on the side of
+  // its members here. Answers how many are kept.
+  function keep(key, n) {
+    let k = kept.get(key);
+    if (!k) {
+      if (!(n > 0)) return 0;
+      let at = null;
+      for (const s of seats.values()) if (s.squad === key) { at = s.side; break; }
+      if (at === null) return 0;     // nobody of the squad here: no side to keep lanes on
+      k = { side: at, lanes: [] };
+      kept.set(key, k);
+    }
+    // A kept lane a member has just sat down in is theirs now.
+    const occupied = seatedLanes(k.side);
+    k.lanes = k.lanes.filter((m) => !occupied.has(m));
+    while (k.lanes.length > n) {
+      const mine = squadLanes(key, k.side);
+      let worst = 0, far = -1;
+      k.lanes.forEach((m, i) => {
+        const gap = mine.length ? Math.min(...mine.map((x) => Math.abs(x - m))) : m;
+        if (gap > far || (gap === far && m > k.lanes[worst])) { worst = i; far = gap; }
+      });
+      k.lanes.splice(worst, 1);
+    }
+    while (k.lanes.length < n) {
+      // pickLanes never gives one of `near` itself: the next lane goes beside
+      // the squad and the lanes it already keeps, so a first member's lanes
+      // are the rest of the block they took the lane nearest the boss of.
+      // Nobody stands in a kept lane until a member does, so safety does not
+      // come into it.
+      const group = [...squadLanes(key, k.side), ...k.lanes];
+      const pick = pickLanes({ arena, side: k.side, taken: lanesTaken(k.side, key), count: 1, near: group.length ? group : null, safe: () => true });
+      if (!pick) break;
+      k.lanes.push(pick[0]);
+    }
+    k.lanes.sort((a, b) => a - b);
+    if (!k.lanes.length) kept.delete(key);
+    return k.lanes.length;
   }
 
   // ---- Fuel (2.5, 5.6) ------------------------------------------------------------
@@ -417,6 +501,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // cdUntil is when the next fire will be taken, which the client's ring runs
   // to (6.14); 0 before a player's first shot.
   const cdUntil = (s) => (s.lastFireAt === null ? 0 : s.lastFireAt + COOLDOWN_MS);
+  // The later of two reloads' last fires, either of which may be none (null).
+  const laterOf = (a, b) => (a === null ? b : b === null ? a : Math.max(a, b));
 
   // A player's own state, private: their specials, reload, fuel and stun, and
   // their health when it has just changed.
@@ -432,8 +518,19 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // lane is the free lane nearest the boss, or for a squad mate the free lane
   // beside the squad (lanes.js). A lane under a marker, near a minion or with a
   // tank parked on it is passed over for now.
-  function placeFor(squad, back) {
-    if (back && !lanesTaken(back.side).has(back.lane)) return { side: back.side, lane: back.lane };
+  //
+  // Held squad seats (S14) count on their squad's side, and their kept lanes
+  // are no one else's (Held squad seats, above). A squad member with lanes kept for
+  // the squad stands on its side, in the kept lane beside the squad (with none
+  // of the squad seated here now, the kept lane nearest the boss). The
+  // squad's first member, with `hold` seats held for the members on their
+  // way, takes the lane nearest the boss of a block of 1 + hold neighbouring
+  // free lanes (lanes.js: the free lanes nearest each other when no such
+  // block is free), and the lanes beside them are kept (keep); a side with
+  // fewer free lanes than that gives a smaller block. Answers {side, lane},
+  // or null.
+  function placeFor(squad, back, hold) {
+    if (back && !lanesTaken(back.side, squad).has(back.lane)) return { side: back.side, lane: back.lane };
     let squadSide = null;
     const mates = [];
     if (squad != null) {
@@ -443,12 +540,35 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
         mates.push(s);
       }
     }
+    // With none of the squad seated here, the side its lanes are kept on is
+    // the squad's. Its own kept lanes are not counted against it: they are
+    // free to this player, so the squad's side always has room for them
+    // while one is kept.
+    const own = squad != null ? kept.get(squad) || null : null;
+    if (squadSide === null && own) squadSide = own.side;
     const count = { [-1]: 0, [1]: 0 };
     for (const s of seats.values()) count[s.side]++;
-    const side = pickSide({ seated: [count[-1], count[1]], held: [0, 0], squadSide });
+    const held = { [-1]: 0, [1]: 0 };
+    for (const [key, k] of kept) if (key !== squad) held[k.side] += k.lanes.length;
+    const side = pickSide({ seated: [count[-1], count[1]], held: [held[-1], held[1]], squadSide });
+    const safe = (sd, n) => safeLane(sd, n, null);
     const near = mates.filter((s) => s.side === side).map((s) => s.lane);
-    const lanes = pickLanes({ arena, side, taken: lanesTaken(side), count: 1, near: near.length ? near : null, safe: (sd, n) => safeLane(sd, n, null) });
-    return lanes ? { side, lane: lanes[0] } : null;
+    if (near.length) {
+      const lanes = pickLanes({ arena, side, taken: lanesTaken(side, squad), count: 1, near, safe });
+      return lanes ? { side, lane: lanes[0] } : null;
+    }
+    if (own && own.side === side) {
+      const others = [];
+      for (let n = 1; n <= LANES; n++) if (!own.lanes.includes(n)) others.push(n);
+      const lanes = pickLanes({ arena, side, taken: others, count: 1, safe });
+      return lanes ? { side, lane: lanes[0] } : null;
+    }
+    const first = squad != null && mates.length === 0 && hold > 0;
+    for (let c = first ? 1 + hold : 1; c >= 1; c--) {
+      const lanes = pickLanes({ arena, side, taken: lanesTaken(side, squad), count: c, safe });
+      if (lanes) return { side, lane: lanes[0] };
+    }
+    return null;
   }
 
   // The tank a player sits down in. A new player's is whole. A player coming
@@ -479,9 +599,12 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       fuel: tank.fuelBase, fuelBase: tank.fuelBase, releasedAt: tank.releasedAt, d: 0, nextDriveAt: null, stunUntil: tank.stunUntil,
       // A player who left and came back keeps their specials as they were,
       // their reload and their numbers (2.18), so leaving is never a way to
-      // refill a rack or skip a reload.
+      // refill a rack or skip a reload. The reload is the person's for the
+      // whole event (5.6), so a player who comes from another of its arenas
+      // brings the reload they had there (join's lastFireAt), and moving
+      // arena is not a way to skip one either: the later of the two holds.
       ammo: back ? { ...back.ammo } : rackAmmo(p.rack),
-      lastFireAt: back ? back.lastFireAt : null,
+      lastFireAt: laterOf(back ? back.lastFireAt : null, p.lastFireAt == null ? null : p.lastFireAt),
       firedAt: back ? back.firedAt : null,
       lastInputAt: t, connected: true, discAt: null, seatedAt: t,
       totals: back ? back.totals : {
@@ -1805,9 +1928,19 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     // player coming back who fired in the last minute counts again at once,
     // as they would had they never left. A tank put down within reach of a
     // supply crate takes it (S10).
+    //
+    // What the event (S14) adds to p, both optional: lastFireAt, the
+    // player's last fire taken in another arena of this event (null for
+    // none), so the reload follows the person (5.6); and hold, the seats the
+    // event holds here for the player's squad once they have sat down (0 for
+    // none; held squad seats, above). heldFor(squad) then says how many lanes
+    // are kept.
     join(p, now) {
       advance(now);
       if (!p || typeof p.id !== 'string' || !p.id) throw new TypeError(`fight ${idx} join: an identity is required`);
+      if (p.lastFireAt != null && !Number.isFinite(p.lastFireAt)) throw new RangeError(`fight ${idx} join: lastFireAt is a time in milliseconds or null, not ${String(p.lastFireAt)}`);
+      const hold = p.hold == null ? 0 : p.hold;
+      if (!Number.isInteger(hold) || hold < 0) throw new RangeError(`fight ${idx} join: hold is a count of 0 or more, not ${String(p.hold)}`);
       if (state === 'ending' || state === 'closed') return { ok: false, why: 'closed' };
       const had = seats.get(p.id);
       if (had) {
@@ -1818,11 +1951,12 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       }
       if (seats.size >= ARENA_CAP) return { ok: false, why: 'full' };
       const back = left.get(p.id) || null;
-      const spot = placeFor(p.squad, back);
+      const spot = placeFor(p.squad, back, hold);
       if (!spot) return { ok: false, why: 'side' };
       const h = back ? back.h : newHandle(handles, handleRng);
       if (h === null) return { ok: false, why: 'full' };
       const s = seatUp(p, back, spot.side, spot.lane, h);
+      if (s.squad !== null) keep(s.squad, hold);
       out({ type: 'wb', op: 'join', p: [s.h, s.name, s.skin, s.side, s.lane, s.x, s.facing, s.sq] }, null);
       pickUp(s);
       regather();
@@ -1856,6 +1990,54 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       s.connected = true;
       s.discAt = null;
       regather();
+      return true;
+    },
+
+    // Held squad seats (S14; above): the event now holds n seats here for
+    // squad `key` (0 lets them all go). Answers how many lanes are kept for
+    // it, at most n: fewer when its side has no free lane left, or when
+    // nobody of the squad has sat here to give it a side.
+    hold(key, n, now) {
+      advance(now);
+      if (key == null) throw new TypeError(`fight ${idx} hold: a squad key is required`);
+      if (!Number.isInteger(n) || n < 0) throw new RangeError(`fight ${idx} hold: n is a count of 0 or more, not ${String(n)}`);
+      return keep(key, n);
+    },
+    // The lanes kept for one squad now, and for every squad together (an
+    // arena is full when its seats and these reach 50, 5.5).
+    heldFor(key) { const k = kept.get(key); return k ? k.lanes.length : 0; },
+    get held() {
+      let n = 0;
+      for (const k of kept.values()) n += k.lanes.length;
+      return n;
+    },
+
+    // A developer's test arena only (5.11): the merge is called now, whatever
+    // the crowd, as the crowd calls it at 15 active players; then it waits,
+    // as it always does, for the boss's attacks landing within 2 s and for a
+    // phase transition under way (R17, 2.9). Only while the arena is
+    // fighting with 3:00 or more left, and once: answers whether it was
+    // called. Every other arena merges only through its crowd.
+    forceMerge(now) {
+      if (!test) throw new Error(`fight ${idx} forceMerge: only a developer's test arena merges on request (5.11)`);
+      advance(now);
+      if (merge || state !== 'fighting' || clockLeftAt(t) < MERGE_MIN_LEFT_MS) return false;
+      callMerge();
+      return true;
+    },
+
+    // The fight ends now as an escape, the way it does at 0:00 (5.11): a
+    // developer's test arena whose developer has gone or whose 15 minutes
+    // are up (S14), or the developers' End the live boss (S22). The escape
+    // plays, the card is sent and the arena closes 3 s on. Answers whether
+    // it ended here: a fight already over is left as it is.
+    end(now) {
+      advance(now);
+      if (state === 'ending' || state === 'closed') return false;
+      // A merge called and still waiting for an attack to land never begins,
+      // as at a defeat.
+      if (merge && merge.at === null) merge = null;
+      escape();
       return true;
     },
 

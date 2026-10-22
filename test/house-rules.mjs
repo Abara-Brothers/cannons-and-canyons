@@ -2142,6 +2142,156 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
   else ok(`no account id outside the synthetic test shape in ${scanned} tracked files, and the developer ids come only from Render (WB_DEV_IDS, WB_REVIEW_IDS, sync: false)`);
 }
 
+// ---- 28. THE LEVEL STAYS SECRET UNTIL SPAWN (World Boss, spec 9.9) ----
+// Before a boss spawns, every player is told when it comes and never which
+// one: the level, the boss and its arena are the surprise (2.2). They can
+// reach a player through two doors, the state frame and /health (5.13), and
+// both are checked here as text, backed by wb_schedule's runtime check:
+//   (a) the state frame is built in one place, stateFrame in
+//       server/worldboss/protocol.js: no other function or file under
+//       server/worldboss/ writes a frame whose op is 'state';
+//   (b) its live part comes only from `live ? liveFields(live) ...`:
+//       liveFields( is written exactly twice under server/worldboss/, its
+//       definition in protocol.js and that one call, inside stateFrame;
+//   (c) the /health builder, health() in server/worldboss/index.js, sets
+//       level only as `level: live ? ... : undefined`. index.js is a later
+//       task's (S18 writes it, S23 puts /health on it); until it exists this
+//       part has nothing to read, and the ok line says so.
+// The files are read with their comments for (a) and (b), as these rules read
+// sources: a comment that writes liveFields( with its bracket counts, so a
+// third call cannot hide behind a comment that was deleted. For (c) the
+// builder's comments are dropped first, so a comment explaining the rule may
+// name the level. A block is found by its braces, with strings, template
+// literals and comments skipped; a builder whose braces do not close is a
+// failure, never a pass.
+{
+  const bad = [];
+  const DIR = 'server/worldboss';
+  const files = walkUi(DIR, ['.js']).map((rel) => [rel, read(rel)]);
+  const lineOf = (src, at) => src.slice(0, at).split('\n').length;
+  // The span [open, close] of the brace block that opens at the first `{` at
+  // or after `from`, or null when its braces do not close.
+  const blockAt = (src, from) => {
+    const open = src.indexOf('{', from);
+    if (open < 0) return null;
+    let depth = 0;
+    let i = open;
+    const resume = [];     // the depths at which a template literal's ${ opened
+    const template = () => {
+      for (; i < src.length; i++) {
+        if (src[i] === '\\') { i++; continue; }
+        if (src[i] === '`') return 'end';
+        if (src[i] === '$' && src[i + 1] === '{') { i++; return 'expr'; }
+      }
+      return 'eof';
+    };
+    for (; i < src.length; i++) {
+      const c = src[i], n = src[i + 1];
+      if (c === '/' && n === '/') { const e = src.indexOf('\n', i); if (e < 0) return null; i = e; continue; }
+      if (c === '/' && n === '*') { const e = src.indexOf('*/', i + 2); if (e < 0) return null; i = e + 1; continue; }
+      if (c === "'" || c === '"') { for (i++; i < src.length && src[i] !== c; i++) if (src[i] === '\\') i++; continue; }
+      if (c === '`') {
+        i++;
+        const r = template();
+        if (r === 'eof') return null;
+        if (r === 'expr') { depth++; resume.push(depth); }
+        continue;
+      }
+      if (c === '{') depth++;
+      else if (c === '}') {
+        if (resume.length && resume[resume.length - 1] === depth) {
+          resume.pop();
+          depth--;
+          i++;
+          const r = template();
+          if (r === 'eof') return null;
+          if (r === 'expr') { depth++; resume.push(depth); }
+          continue;
+        }
+        depth--;
+        if (depth === 0) return [open, i];
+      }
+    }
+    return null;
+  };
+  // The `)` that closes the bracket opening at the first `(` at or after
+  // `at`, or -1.
+  const parenClose = (src, at) => {
+    let i = src.indexOf('(', at), depth = 0;
+    if (i < 0) return -1;
+    for (; i < src.length; i++) {
+      if (src[i] === '(') depth++;
+      else if (src[i] === ')' && --depth === 0) return i;
+    }
+    return -1;
+  };
+  // A function's body: from its name's `(`, past the parameters (which may
+  // hold braces of their own, a destructured argument), to its block.
+  const bodyAfter = (src, at) => {
+    const close = parenClose(src, at);
+    return close < 0 ? null : blockAt(src, close);
+  };
+  const inside = (span, at) => !!span && at > span[0] && at < span[1];
+
+  const proto = files.find(([rel]) => rel === `${DIR}/protocol.js`);
+  const stateAt = proto ? proto[1].search(/export function stateFrame\s*\(/) : -1;
+  const stateBody = stateAt >= 0 ? bodyAfter(proto[1], stateAt) : null;
+  if (!stateBody) bad.push(`${DIR}/protocol.js has no stateFrame this rule can read`);
+
+  // (a) Every frame built with op 'state', in any of the ways an object can be
+  // written to say it.
+  const STATE_OP = /(?:\bop|['"`]op['"`])\s*:\s*(['"`])state\1|\.op\s*=\s*(['"`])state\2|\[\s*['"`]op['"`]\s*\]\s*=\s*(['"`])state\3/g;
+  for (const [rel, src] of files) {
+    for (const m of src.matchAll(STATE_OP)) {
+      if (rel === `${DIR}/protocol.js` && inside(stateBody, m.index)) continue;
+      bad.push(`${rel}:${lineOf(src, m.index)} builds a state frame outside protocol.js's stateFrame`);
+    }
+  }
+
+  // (b) liveFields( exactly twice: its definition, and live ? liveFields( in
+  // stateFrame.
+  const uses = files.flatMap(([rel, src]) => [...src.matchAll(/liveFields\(/g)].map((m) => ({ rel, src, at: m.index })));
+  const isDef = (u) => u.rel === `${DIR}/protocol.js` && /function\s+$/.test(u.src.slice(Math.max(0, u.at - 40), u.at));
+  const defs = uses.filter(isDef);
+  const calls = uses.filter((u) => !isDef(u));
+  if (uses.length !== 2) bad.push(`liveFields( appears ${uses.length} time${uses.length === 1 ? '' : 's'} under ${DIR}/, expected 2: its definition and one call (${uses.map((u) => `${u.rel}:${lineOf(u.src, u.at)}`).join(', ') || 'none'})`);
+  if (defs.length !== 1) bad.push(`liveFields is defined ${defs.length} times in ${DIR}/protocol.js, expected once`);
+  for (const u of calls) {
+    const line = u.src.split('\n')[lineOf(u.src, u.at) - 1];
+    if (!/live\s*\?\s*liveFields\(/.test(line)) bad.push(`${u.rel}:${lineOf(u.src, u.at)} calls liveFields( other than as live ? liveFields(...)`);
+    if (u.rel !== `${DIR}/protocol.js` || !inside(stateBody, u.at)) bad.push(`${u.rel}:${lineOf(u.src, u.at)} calls liveFields( outside protocol.js's stateFrame`);
+  }
+
+  // (c) The /health builder sets level only as level: live ? ... : undefined.
+  let healthNote = '';
+  const index = files.find(([rel]) => rel === `${DIR}/index.js`);
+  if (!index) healthNote = `; ${DIR}/index.js does not exist yet, so its /health builder is checked once S18 writes it`;
+  else {
+    const src = index[1];
+    // A definition, not a call: health's parameters are followed by its body
+    // (health() {, function health() {, health: () => { or => ({).
+    const heads = [...src.matchAll(/(?:^|[^\w$.])(?:function\s+)?health\s*(?:[:=]\s*(?:function\s*)?)?\(/gm)].filter((m) => {
+      const close = parenClose(src, m.index + m[0].length - 1);
+      return close >= 0 && /^\s*(?:=>\s*)?[({]/.test(src.slice(close + 1, close + 40));
+    });
+    const bodies = heads.map((m) => bodyAfter(src, m.index + m[0].length - 1));
+    if (!heads.length) bad.push(`${DIR}/index.js has no health() builder this rule can read`);
+    let sets = 0;
+    heads.forEach((m, k) => {
+      const span = bodies[k];
+      if (!span) { bad.push(`${DIR}/index.js:${lineOf(src, m.index)} health(): its braces do not close where this rule can read them`); return; }
+      const text = src.slice(span[0], span[1] + 1).replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/\/\/[^\n]*/g, (c) => ' '.repeat(c.length));
+      const GUARDED = /\blevel\s*:\s*[\w$.!=\s'"`]*\blive\b[\w$.\s'"`]*\?[^:;{}]*:\s*undefined\b/g;
+      sets += (text.match(GUARDED) || []).length;
+      const rest = text.replace(GUARDED, (g) => ' '.repeat(g.length));
+      for (const w of rest.matchAll(/\blevel\b/g)) bad.push(`${DIR}/index.js:${lineOf(src, span[0] + w.index)} health() sets level other than as level: live ? ... : undefined`);
+    });
+    healthNote = `; ${DIR}/index.js's health() sets level ${sets} time${sets === 1 ? '' : 's'}, only while live`;
+  }
+  if (bad.length) fail(`the World Boss level could reach a player before spawn:\n      ${bad.join('\n      ')}`);
+  else ok(`the level stays secret until spawn: the state frame is built only in stateFrame, liveFields( twice (its definition and live ? liveFields(...))${healthNote}`);
+}
+
 // ---- 29. THE WORLD BOSS IS AN EVENT, NOT A SIXTH MODE (spec 9.5) ----
 // The World Boss is a daily event that everyone online fights together, not a
 // sixth mode. The game's five modes keep their five boards, their seat table

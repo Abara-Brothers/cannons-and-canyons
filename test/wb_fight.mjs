@@ -22,6 +22,9 @@
 //   fight-minions minions and supply crates (S10)
 //   fight-end    the end: the card, achievements, results rows and the
 //                record fold (S11)
+//   fight-event  the event: its arenas and overflow, squads and their held
+//                seats, identities, seats per address, the live state, the
+//                score card's handles and the test arenas (S14)
 import { makeSuite } from './wb/kit.mjs';
 import * as fightData from './wb/fight-data.mjs';
 import * as fightLanes from './wb/fight-lanes.mjs';
@@ -32,7 +35,8 @@ import * as fightCrowd from './wb/fight-crowd.mjs';
 import * as fightAttacks from './wb/fight-attacks.mjs';
 import * as fightMinions from './wb/fight-minions.mjs';
 import * as fightEnd from './wb/fight-end.mjs';
+import * as fightEvent from './wb/fight-event.mjs';
 
 const t = makeSuite('wb_fight');
-for (const section of [fightData, fightLanes, fightCore, fightShots, fightDamage, fightCrowd, fightAttacks, fightMinions, fightEnd]) await section.run(t);
+for (const section of [fightData, fightLanes, fightCore, fightShots, fightDamage, fightCrowd, fightAttacks, fightMinions, fightEnd, fightEvent]) await section.run(t);
 await t.run();
