@@ -136,6 +136,10 @@ export async function run(t) {
     const rng = makeRng(20261021).fork('jitter');
     const A = makeArena();
     A.join(ID(1));
+    // The boss stands for the whole 600 s: since damage is settled (S7), a
+    // player putting a shell into it every 5 s would bring its 900 down in
+    // three minutes, and a defeated boss takes no more fires.
+    A.fight.hooks.setMax(1e9);
     const start = A.step(3000), end = A.fight.endsAt;
     let next = start, accepted = 0, refused = 0, tooClose = 0;
     const fired = [];
@@ -155,6 +159,7 @@ export async function run(t) {
     for (const [label, gap] of [['250 ms early every time', -250], ['a tap every 100 ms', null]]) {
       const B = makeArena();
       B.join(ID(1));
+      B.fight.hooks.setMax(1e9);
       const s = B.step(3000), e = B.fight.endsAt;
       let at = s, n = 0, refusedEarly = 0, last = null, close = 0;
       while (at < e) {

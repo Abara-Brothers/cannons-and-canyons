@@ -7,10 +7,11 @@
 // their lanes, each player's reload, driving and fuel, a destroyed tank's
 // respawn, idling out and the disconnect hold, and every shell from its fire
 // to its arrival: where it lands, in what order, its crater or burst, the
-// fires it lights, and its re-test when the boss moves (S6). Later tasks add
-// damage and the final blow (S7), the crowd and the merge (S8), the boss's
-// attacks (S9), minions and crates (S10), the end card (S11) and the restart
-// snapshot (S18), all in this same fight.
+// fires it lights, and its re-test when the boss moves (S6); what it does to
+// the boss when it lands, the weak spot, volleys, each player's part of the
+// bar and the final blow (S7). Later tasks add the crowd and the merge (S8),
+// the boss's attacks (S9), minions and crates (S10), the end card (S11) and
+// the restart snapshot (S18), all in this same fight.
 //
 // Pure, like the rest of the fight code: it never reads a clock and never
 // draws an unseeded number. Every call is given `now`, and the fight is a
@@ -42,14 +43,15 @@
 import { surfaceAt, simulateShot, LOADOUT_POOL, AIM_MIN, AIM_MAX, WEAPON_BY_ID, FIRE_TICK } from '../../public/game-core.js';
 import { band, baseTerrain, digCrater, laneX } from '../../public/wb/arena-ground.js';
 import {
-  BOSSES, ENTRANCE_MS, CLOCK_MS, ESCAPE_MS, COOLDOWN_MS, COOLDOWN_TOL_MS, ARENA_CAP,
+  BOSSES, ENTRANCE_MS, CLOCK_MS, ESCAPE_MS, REPLAY_MS, FINALE_MS, COOLDOWN_MS, COOLDOWN_TOL_MS, ARENA_CAP,
   FUEL_MAX, FUEL_REFILL, FUEL_IDLE_MS, DRIVE_TICK_MS, DRIVE_STEP, TANK_HP,
   RESPAWN_MS, IDLE_MS, DISCONNECT_HOLD_MS, SPECIALS, SPECIAL_SHOTS, SPECIAL_EXCLUDED, WB_SKINS,
-  PLAYBACK_HZ, HAZARDS_MAX,
+  PLAYBACK_HZ, HAZARDS_MAX, WEAK_MUL, VOLLEY_MUL, WB_FX, WB_FW, WB_H,
 } from '../../public/wb/wb-const.js';
 import { shotState, makeIntercept, wellsAt, pointTime } from '../../public/wb/shot-state.js';
 import { makeRng } from './rng.js';
 import { pickSide, pickLanes, laneSafe } from './lanes.js';
+import { splashToCircles, barPart, createVolleys } from './score.js';
 
 // ---- Fixed rules ----------------------------------------------------------------
 // R12: a respawn with no safe lane looks again every 500 ms, and after 5 s
@@ -79,12 +81,33 @@ const AIM_HI = AIM_MAX * 10;
 const SPECIAL_IDS = new Set(LOADOUT_POOL.filter((w) => !SPECIAL_EXCLUDED.includes(w)));
 const FIRE_WEAPONS = new Set(['cannon', ...SPECIAL_IDS]);
 const LEAVE_WHY = new Set(['leave', 'idle', 'gone', 'identity', 'moved']);
+// 4.1: the game's splash reaches 1.56 times a weapon's damage radius, as
+// game-core's DMG_REACH does for tanks in every mode (it is not exported, so
+// it is written here; the spec pins the value).
+const SPLASH_REACH = 1.56;
+// Damage to the boss is settled to a tenth of a point, as the room engine
+// keeps a tank's health: a whole weapon's damage, doubled or with a volley's
+// quarter, is already a multiple of a tenth, so only a splash is rounded.
+const tenth = (v) => Math.round(v * 10) / 10;
 
 // The boss of a level. A level that names no boss is a bug in the caller.
 function bossOf(level) {
   const id = Object.keys(BOSSES).find((b) => BOSSES[b].level === level);
   if (!id) throw new RangeError(`createFight: level is 1-5, not ${String(level)}`);
   return id;
+}
+
+// The bar a boss starts with (4.2): base(1) = H[L] x 1 x s[L](1). Before
+// anyone has fired, the crowd the health follows is one player (n_scale is
+// never below 1), so this is the maximum until the crowd moves it (S8). A
+// tuning without the level's H or its s at the node n = 1 is a wiring fault.
+function startMax(tuning, level) {
+  const node = tuning && Array.isArray(tuning.sNodes) ? tuning.sNodes.indexOf(1) : -1;
+  const H = tuning && Array.isArray(tuning.H) ? tuning.H[level - 1] : undefined;
+  const s = node >= 0 && Array.isArray(tuning.s) && Array.isArray(tuning.s[level - 1]) ? tuning.s[level - 1][node] : undefined;
+  const max = H * s;
+  if (!(Number.isFinite(max) && max > 0)) throw new TypeError(`createFight: tuning is server/worldboss/tuning.json, with H and s (at the node 1) for level ${level}`);
+  return max;
 }
 
 // A band's stretches a tank can drive along, [from, to] in world x, ends
@@ -160,6 +183,18 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   const bossScript = script.createScript({ bossId, seed, openAt });
   const view = Object.freeze({ bossId, s: bossScript, poseAt: script.poseAt, weakSpotAt: script.weakSpotAt, HIT: volumes });
 
+  // ---- The boss's health (4.2, 4.6, 4.7) ------------------------------------------
+  // The bar starts full at base(1). The crowd moves the maximum (S8), always
+  // keeping the bar's percentage (changeMax, below). The volley tracker keeps
+  // this arena's weak-spot hits of the last second. The tally is the arena's
+  // own count of volleys made, weak hits landed and minions downed (S10), for
+  // the snapshot and the card. finalBlow is set once, when the health is gone.
+  const boss = { max: startMax(tuning, level), hp: 0 };
+  boss.hp = boss.max;
+  const volleys = createVolleys();
+  const tally = { volleys: 0, minions: 0, weak: 0 };
+  let finalBlow = null;
+
   // The ground tanks stand on: this arena's own copy of the untouched
   // heightmap, which arriving shells dig (dig, below). The floor never
   // changes, so the shared one is read as it is.
@@ -171,6 +206,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   const left = new Map();       // identity -> what the fight keeps of a player who left
   const handles = new Set();    // every handle given out in this arena, kept or gone
   const squadNos = new Map();   // squad key -> its number in this arena
+  const owners = new Map();     // handle -> identity, for whoever a volley's bonus is credited to
 
   // ---- Handles and squad numbers (5.9) -------------------------------------------
   // A handle is random and never given twice in one arena, even after its
@@ -358,6 +394,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     settleFuel(s);
     seats.set(s.id, s);
     left.delete(s.id);
+    owners.set(h, s.id);
     return s;
   }
 
@@ -648,6 +685,116 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   }
   const movesBoss = (weapon) => Object.prototype.hasOwnProperty.call(script.MOVES, weapon) && script.MOVES[weapon] === true;
 
+  // ---- Damage to the boss (4.1, 4.6, 4.7) ------------------------------------------------------
+  // Every change of the maximum keeps the bar's percentage (4.2), so the
+  // parts of the bar the players remove add up to the whole bar at a defeat
+  // however the boss grew or eased down on the way. The new maximum and
+  // health go to the arena as grow.
+  function changeMax(next) {
+    if (!(Number.isFinite(next) && next > 0)) throw new RangeError(`fight ${idx} setMax: the maximum is a number above 0, not ${String(next)}`);
+    if (next === boss.max) return;
+    boss.hp = (boss.hp / boss.max) * next;
+    boss.max = next;
+    out({ type: 'wb', op: 'grow', max: boss.max, hp: boss.hp }, null);
+  }
+
+  // A player's numbers, seated or gone: a shell or a fire keeps working for
+  // its player after they leave, and what it does is still theirs (the card
+  // counts everyone who sat in the arena, S11). Every shell and fire belongs
+  // to an identity that sat here, so one with neither is a fault.
+  function totalsOf(id) {
+    const s = seats.get(id) || left.get(id);
+    if (!s) throw new Error(`fight ${idx}: a shell or a fire landed for a player this arena never seated`);
+    return s.totals;
+  }
+
+  // Damage to the boss from one player: never more than the health left, so
+  // the final blow's overkill is neither damage nor share (4.6). What it took
+  // is credited to that player, in health and in its part of the bar at this
+  // moment's maximum. Answers what it took.
+  function hurt(id, dmg) {
+    const taken = Math.min(dmg, boss.hp);
+    if (!(taken > 0)) return 0;
+    const part = barPart(taken, boss.max);
+    boss.hp -= taken;
+    const tot = totalsOf(id);
+    tot.damage += taken;
+    tot.parts += part;
+    return taken;
+  }
+
+  // The boss's hit circles at tMs, in world units: the hit volumes of the
+  // pose it stands in, each part's circles moved by that part's transform
+  // exactly as the shot test moves them (shot-state.js hitBoss, which tests
+  // one point at a time and so never builds the list). A burrowed boss has
+  // none. A pose the volumes do not cover is a fault, never a miss, as there.
+  function bossCircles(tMs) {
+    const pose = script.poseAt(bossScript, tMs);
+    if (pose.hidden) return [];
+    const sizes = view.HIT[bossId];
+    const table = sizes && sizes[pose.size] && sizes[pose.size][pose.key];
+    if (!table) throw new RangeError(`fight ${idx}: no hit volumes for ${bossId} size ${pose.size} pose ${pose.key}`);
+    const circles = [];
+    for (const part of Object.keys(table)) {
+      const tr = pose.parts && pose.parts[part];
+      if (!tr || ![tr.x01, tr.y01, tr.rot, tr.scale].every(Number.isFinite)) {
+        throw new RangeError(`fight ${idx}: ${bossId} pose ${pose.key} has no transform for part ${part}`);
+      }
+      const ox = WB_FX + tr.x01 * WB_FW, oy = tr.y01 * WB_H;
+      const cos = Math.cos(tr.rot), sin = Math.sin(tr.rot), sc = tr.scale;
+      const c = table[part];
+      for (let k = 0; k + 2 < c.length; k += 3) {
+        circles.push({ x: ox + sc * (c[k] * cos - c[k + 1] * sin), y: oy + sc * (c[k] * sin + c[k + 1] * cos), r: sc * c[k + 2] });
+      }
+    }
+    return circles;
+  }
+
+  // What one arriving projectile does to the boss (4.1, 4.7, 5.7). A direct
+  // hit does its weapon's damage, twice that on the weak spot (R16: whatever
+  // the boss script's weak circle covered when it touched), and a further
+  // +25% when it is part of a volley. Any other end that made a blast (on the
+  // ground, a split shell opening in the air, a burst on a minion) splashes
+  // the boss's circles as they stand at the arrival, and a splash is never
+  // weak. A weak hit that does damage goes to the volley tracker by its
+  // arrival time; the +25% a volley gives the earlier hits in it is taken off
+  // the bar now, after this hit's own damage, each credited to its own
+  // player. Answers what this projectile took, whether it was a weak hit,
+  // and the volley it is in, if any.
+  function settle(sh, q, x, y) {
+    const c = q.contact;
+    const direct = !!c && c.kind === 'boss';
+    let raw = 0;
+    if (direct) raw = tenth(q.blast.dmg * (c.weak ? WEAK_MUL : 1));
+    else if (q.blast.dmg > 0 && q.blast.r > 0) raw = tenth(splashToCircles(x, y, q.blast.r * SPLASH_REACH, q.blast.dmg, bossCircles(t)));
+    // An Air Strike's beacon or a cluster shell touching the weak spot does
+    // no damage, so it is no weak hit and no part of a volley.
+    const weak = direct && c.weak && raw > 0;
+    const volley = weak ? volleys.add({ h: sh.h, at: t, dmg: raw }) : null;
+    if (volley) raw = tenth(raw * VOLLEY_MUL);
+    const tot = totalsOf(sh.by);
+    const dmg = hurt(sh.by, raw);
+    if (dmg > 0) tot.hits++;
+    if (weak) { tot.weak++; tally.weak++; }
+    if (volley) {
+      for (const b of volley.bonus) hurt(owners.get(b.h), tenth(b.dmg));
+      for (const h of volley.added) totalsOf(owners.get(h)).volleys++;
+      // Volleys are numbered from 1 in this arena, so a new one is the first
+      // whose number is past the count.
+      if (volley.id > tally.volleys) tally.volleys++;
+    }
+    return { dmg, weak, volley };
+  }
+
+  // The final blow (2.11, 5.8): the projectile whose arrival took the last
+  // health, or the fire or gas whose bite took it (then the shell that lit
+  // it). It keeps that shell's inputs and its ends as the clients had them,
+  // for the replay (S11).
+  function blow(by, h, id, k, frame, hazard) {
+    const { w, a, p, f, x, y, t0, ends } = frame;
+    finalBlow = { at: t, by, h, id, k, shot: { w, a, p, f, x, y, t0 }, ends, hazard };
+  }
+
   // ---- Player hazards (4.1, 5.7) --------------------------------------------------------------
   // A Napalm bomblet or a Toxic Gas shell leaves its weapon's own hazard where
   // it detonated, when it lands (never at fire time): fire bites 8, three
@@ -655,20 +802,50 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // does in every mode: the beat starts 2 s after a hazard is lit while none
   // burns, each beat every hazard burning spends a bite, and a hazard with no
   // bite left, or past its time, goes out. An arena keeps at most 12 (5.12);
-  // one more puts out the oldest. What a bite does to the boss is S7's.
-  const hazards = [];           // {type, x, y, r, by, h, dmg, bites, until}
+  // one more puts out the oldest. A hazard under the boss bites it too
+  // (underBoss); `from` is the shell that lit it, its id, the projectile and
+  // its shot frame then, should a bite be the final blow.
+  const hazards = [];           // {type, x, y, r, by, h, dmg, bites, until, from}
   let biteAt = null;            // the next beat, or null while nothing burns
 
-  function light(sh, x, y) {
+  function light(sh, k, x, y) {
     const w = WEAPON_BY_ID[sh.w];
     const hz = w.hazard || (w.split && w.split.hazard);
     if (!hz) return;
-    hazards.push({ type: hz.type, x, y, r: hz.r, by: sh.by, h: sh.h, dmg: hz.dmg, bites: hz.bites, until: t + hz.ms });
+    hazards.push({ type: hz.type, x, y, r: hz.r, by: sh.by, h: sh.h, dmg: hz.dmg, bites: hz.bites, until: t + hz.ms, from: { id: sh.id, k, frame: shotFrame(sh) } });
     if (hazards.length > HAZARDS_MAX) hazards.splice(0, hazards.length - HAZARDS_MAX);
     if (biteAt === null) biteAt = t + FIRE_TICK;
   }
+
+  // Whether a fire or a cloud is under the boss now: its circle overlaps the
+  // boss's lower body, within the boss's radius of it across, and reaching up
+  // past the bottom of the boss's circle (4.1; the plan's S7). A burrowed
+  // boss is out of reach.
+  function underBoss(hz) {
+    const pose = script.poseAt(bossScript, t);
+    if (pose.hidden) return false;
+    const px = WB_FX + pose.x01 * WB_FW, py = pose.y01 * WB_H, pr = pose.r01 * WB_H;
+    return Math.abs(hz.x - px) <= hz.r + pr && py + pr >= hz.y - hz.r;
+  }
+
+  // While the fight takes damage, each fire or cloud under the boss bites it
+  // as it spends a bite: its own damage (8 for fire, 6 for gas), never
+  // doubled and never part of a volley, credited to whoever lit it. A bite
+  // that takes the last health is the final blow; the fires still to bite in
+  // that beat burn on without harming anything.
   function bite() {
-    for (const hz of hazards) if (hz.bites > 0) hz.bites--;
+    for (const hz of hazards) {
+      if (hz.bites <= 0) continue;
+      hz.bites--;
+      if (state !== 'fighting' || !underBoss(hz)) continue;
+      hurt(hz.by, hz.dmg);
+      // While the fight is on the boss has health left, so health gone here
+      // was taken by this bite.
+      if (boss.hp <= 0) {
+        blow(hz.by, hz.h, hz.from.id, hz.from.k, hz.from.frame, hz.type);
+        defeat();
+      }
+    }
     for (let i = hazards.length - 1; i >= 0; i--) if (hazards[i].bites <= 0 || hazards[i].until <= t) hazards.splice(i, 1);
     biteAt = hazards.length ? t + FIRE_TICK : null;
   }
@@ -678,21 +855,44 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // extra depth folded into y; a burst in the air (on the boss or a minion,
   // or a split shell opening at its apex) digs nothing; a vanish or an exit
   // leaves nothing at all. A detonation lights its fire or gas where it went
-  // off. Every projectile's landing is one impact frame, which the clients
-  // play in the order it comes. Damage, the weak spot, volleys and the
-  // boss's health are settled here by S7, which fills dmg, weak, volley, hp,
-  // max and minion; until then they are empty.
+  // off. Then it is settled against the boss (settle). Every projectile's
+  // landing is one impact frame, which the clients play in the order it
+  // comes, with what it took, whether it was a weak hit, the volley it is in,
+  // and the bar after it; a hit that makes a volley or brings a player into
+  // it is followed by the volley frame. A hit that takes the last health is
+  // the final blow, and the boss is defeated.
+  //
+  // Once the fight stops taking damage (the final blow has landed, or the
+  // clock has run out), a shell still in flight fizzles when it arrives: no
+  // damage, no crater, no burst, no fire and no credit, and its impact frame
+  // says so with fz (Review Focus 1). Of two arrivals in the same
+  // millisecond the lower shot id settles first (R18), so it is the final
+  // blow and the other fizzles (Review Focus 2).
   function arrive({ id, k }) {
     const sh = shots.get(id);
     const q = sh.proj[k];
     q.arrived = true;
     const [x, y] = q.path[q.endIndex];
-    let crater = null, burst = null;
-    if (q.det && q.end === 'ground') crater = [x, y + q.blast.dig, q.det.r, q.det.kind];
-    else if (q.det && q.end === 'burst') burst = [x, y, q.det.r];
-    if (crater) dig(crater);
-    if ((crater || burst) && q.det.hz) light(sh, x, y);
-    out({ type: 'wb', op: 'impact', id, k, by: sh.h, dmg: 0, weak: false, volley: null, hp: null, max: null, crater, burst, minion: null }, null);
+    if (state !== 'fighting') {
+      out({ type: 'wb', op: 'impact', id, k, by: sh.h, dmg: 0, weak: false, volley: null, hp: boss.hp, max: boss.max, crater: null, burst: null, minion: null, fz: 1 }, null);
+    } else {
+      let crater = null, burst = null;
+      if (q.det && q.end === 'ground') crater = [x, y + q.blast.dig, q.det.r, q.det.kind];
+      else if (q.det && q.end === 'burst') burst = [x, y, q.det.r];
+      if (crater) dig(crater);
+      if ((crater || burst) && q.det.hz) light(sh, k, x, y);
+      const hit = settle(sh, q, x, y);
+      const players = hit.volley ? hit.volley.players : null;
+      out({ type: 'wb', op: 'impact', id, k, by: sh.h, dmg: hit.dmg, weak: hit.weak, volley: players, hp: boss.hp, max: boss.max, crater, burst, minion: null }, null);
+      if (hit.volley && hit.volley.added.length) out({ type: 'wb', op: 'volley', n: players.length, hs: [...players], at: t }, null);
+      // While the fight is on the boss has health left, so health gone here
+      // was taken by this projectile. Its shot frame is read before the
+      // defeat's re-test can change the shell's other ends.
+      if (boss.hp <= 0) {
+        blow(sh.by, sh.h, id, k, shotFrame(sh), null);
+        defeat();
+      }
+    }
     if (sh.proj.every((p) => p.arrived || p.dropped)) shots.delete(id);
     prune();
   }
@@ -700,13 +900,22 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // ---- The arena's states (5.5) ------------------------------------------------------
   // open (the 3 s entrance) -> fighting -> ending -> closed. Nobody fires in
   // the entrance, and the boss does nothing in it. At 0:00 a boss still alive
-  // escapes: the arena plays the escape for 3 s and closes. The defeat, the
-  // card and the end frames are S11's.
+  // escapes: the arena plays the escape for 3 s and closes. A boss whose
+  // health is gone is defeated at once: the arena plays the final-blow
+  // replay and the finale, 7 s, and closes, so its clock never runs out on a
+  // defeated boss. Either way the fight stops taking damage and nobody fires.
+  // The card and the end frames are S11's.
   function escape() {
     state = 'ending';
     rec.end = { kind: 'escape', at: t };
     closeAt = t + ESCAPE_MS;
     scriptRecord({ kind: 'end', end: rec.end }, true);   // an end record moves the boss (ruling RL-7)
+  }
+  function defeat() {
+    state = 'ending';
+    rec.end = { kind: 'defeat', at: t };
+    closeAt = t + REPLAY_MS + FINALE_MS;
+    scriptRecord({ kind: 'end', end: rec.end }, true);
   }
 
   // ---- Bringing the fight up to a moment (R21) ----------------------------------------
@@ -762,6 +971,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   //                            script gets its copy, and an attack that moves
   //                            the boss is a new pose generation that re-tests
   //                            every shell in flight. S9 adds the atk frame.
+  //   setMax(max)              the boss's maximum health is now max, keeping
+  //                            the bar's percentage, and grow is sent. The
+  //                            crowd moves it (S8); until then the suites use
+  //                            it to stand in for the crowd.
   const hooks = Object.freeze({
     damageTank(id, dmg, src) {
       if (!(Number.isFinite(dmg) && dmg >= 0)) throw new RangeError(`fight ${idx} damageTank: dmg is a number of 0 or more, not ${String(dmg)}`);
@@ -782,6 +995,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       rec.attacks.push(a);
       scriptRecord({ kind: 'atk', a }, movesBoss(a.weapon));
     },
+    setMax(max) { changeMax(max); },
   });
 
   // ---- The fight ------------------------------------------------------------------------
@@ -796,6 +1010,15 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     get startAt() { return startAt; },
     get endsAt() { return endsAt(); },
     get pausedMs() { return pausedMs; },
+    // The boss's health bar now: {max, hp}.
+    get boss() { return { max: boss.max, hp: boss.hp }; },
+    // The arena's counts: {volleys, minions, weak}.
+    get tally() { return { ...tally }; },
+    // The final blow once the boss is defeated, else null: {at, by (the
+    // identity), h, id, k (the shell and projectile), shot {w, a, p, f, x, y,
+    // t0}, ends, hazard ('fire' or 'gas' when a bite took the last health,
+    // else null)}.
+    get finalBlow() { return finalBlow && { ...finalBlow, shot: { ...finalBlow.shot }, ends: finalBlow.ends.map((e) => [...e]) }; },
     // Everyone who sat in this arena and is not seated now, with their
     // numbers, for the card (S11) and the snapshot (S18).
     get left() { return [...left.values()]; },
@@ -960,8 +1183,9 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
         })),
       }));
     },
-    // The fire and gas burning now, oldest first.
-    hazards() { return hazards.map((hz) => ({ ...hz })); },
+    // The fire and gas burning now, oldest first: {type, x, y, r, by, h, dmg,
+    // bites, until}.
+    hazards() { return hazards.map(({ from, ...hz }) => hz); },
   };
   return fight;
 }

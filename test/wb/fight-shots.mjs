@@ -453,7 +453,9 @@ export async function run(t) {
     S.to(hit.at);
     eq(S.list('impact').length, 0, 'nothing lands when the hit would have');
     S.to(miss.at);
-    eq(S.list('impact').map((e) => [e.at, e.frame.dmg, e.frame.burst, e.frame.crater]), [[miss.at, 0, null, craterOf(miss)]], 'it lands at the new end, no damage, no burst');
+    // (What its splash does to the boss beside it is settled as any splash
+    // is: test/wb/fight-damage.mjs, S7.)
+    eq(S.list('impact').map((e) => [e.at, e.frame.burst, e.frame.crater]), [[miss.at, null, craterOf(miss)]], 'it lands at the new end, no burst');
     const dug = Int16Array.from(base.terrain);
     digCrater(dug, base.guard, craterOf(miss));
     eq(firstDiff(A.fight.terrain, dug), -1, 'the only crater is the one at the new end');
