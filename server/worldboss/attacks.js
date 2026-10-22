@@ -644,12 +644,20 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
 // contact), then a bite for each whole second it keeps touching it, each sent
 // as hit under that record's id, as a flame patch's bites follow its orb
 // (PROPOSAL (plan S): "6 per s while drilling" as a bite of 6 a second, and
-// one record a touch). A minion attacks only when the boss may (calm): not in
-// a phase transition ("no attacks", 3.0), and not while a merge waits for the
-// attacks in flight to land, so none of a minion's is still in the air when
-// the merge begins (PROPOSAL (plan S): the spec's "no attacks" is said of the
-// boss). No wave comes while a merge waits either; one that falls due then
-// comes the moment the fight carries on.
+// one record a touch). The fight keeps a minion's record only while it is
+// under way, and the minions tell it when that is over (endRecord): a bolt's
+// when it lands, a drilling's when it ends (the Driller lets go, may not
+// attack, turns to another tank, is downed or is sent away). Ten minions
+// out through a long phase 2 fire hundreds of bolts, and a record kept for
+// good would weigh in every snapshot a joining player is sent (5.9) and in
+// the arena's memory (5.12).
+//
+// A minion attacks only when the boss may (calm): not in a phase transition
+// ("no attacks", 3.0), and not while a merge waits for the attacks in flight
+// to land, so none of a minion's is still in the air when the merge begins
+// (PROPOSAL (plan S): the spec's "no attacks" is said of the boss). No wave
+// comes while a merge waits either; one that falls due then comes the moment
+// the fight carries on.
 //
 // Its damage is the boss's: the harness's per-level factor D scales it as it
 // does every point of damage the boss deals (tuning.json), settled to a tenth
@@ -680,8 +688,13 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
 //                           may start now, Infinity while a merge waits;
 //              surface(x)   the ground's height at x as it now is;
 //              room(side, x, flies)   [from, to]: where a minion at x may go;
-//              addRecord(a), damageTank(id, dmg, src), out(frame)   as the
-//                           boss's AI has them.
+//              addRecord(a) a minion's attack record: the fight keeps it and
+//                           sends it as atk (the boss script never gets it:
+//                           no minion's attack moves the boss);
+//              endRecord(id) that record is no longer under way: the fight
+//                           keeps it no longer;
+//              damageTank(id, dmg, src), out(frame)   as the boss's AI has
+//                           them.
 //   due(now), step(now)   as the boss's AI: everything due by now, in time
 //                 order; at one moment the bolts landing first, then each
 //                 minion's beat in the order they came out, then a wave;
@@ -721,7 +734,7 @@ export function createMinions({ boss, level, rng, tuning, fight }) {
   if (!rng || typeof rng.int !== 'function') throw new TypeError('createMinions: rng is the fight\'s minion stream (rng.js, fork(\'minion\'))');
   const D = tuning && Array.isArray(tuning.D) ? tuning.D[level - 1] : undefined;
   if (!(Number.isFinite(D) && D > 0)) throw new TypeError(`createMinions: tuning is server/worldboss/tuning.json, with D for level ${level}`);
-  for (const f of ['seats', 'nAct', 'calm', 'surface', 'room', 'addRecord', 'damageTank', 'out']) {
+  for (const f of ['seats', 'nAct', 'calm', 'surface', 'room', 'addRecord', 'endRecord', 'damageTank', 'out']) {
     if (!fight || typeof fight[f] !== 'function') throw new TypeError(`createMinions: the fight view has no ${f}()`);
   }
   const kind = data.minion;
@@ -804,7 +817,7 @@ export function createMinions({ boss, level, rng, tuning, fight }) {
     const [a, b] = fight.room(m.side, x, flies);
     m.leg = { x, at: t, goal: clamp(goal, a, b) };
     m.beatAt = t + MINION_BEAT_MS;
-    if (!tk || fight.calm(t) !== null) { m.drill = null; return; }
+    if (!tk || fight.calm(t) !== null) { stopDrill(m); return; }
     const dx = Math.abs(tk.x - x);
     if (firesBolts) {
       if (dx <= MINION_RANGE && t >= m.readyAt) bolt(m, tk, t);
@@ -842,8 +855,9 @@ export function createMinions({ boss, level, rng, tuning, fight }) {
   // second it keeps touching that tank. Letting go, or a moment it may not
   // attack, ends the drilling; touching again starts a new record.
   function drill(m, tk, dx, t) {
-    if (dx > touch + TOUCH_SLACK) { m.drill = null; return; }
+    if (dx > touch + TOUCH_SLACK) { stopDrill(m); return; }
     if (!m.drill || m.drill.id !== tk.id) {
+      stopDrill(m);
       m.drill = { id: tk.id, rec: record(m, tk, t, t, []).id, since: t };
       return;
     }
@@ -851,6 +865,12 @@ export function createMinions({ boss, level, rng, tuning, fight }) {
     m.drill.since += DRILL_MS;
     const res = fight.damageTank(tk.id, tenth(kind.contactDps * D), { weapon, id: m.drill.rec });
     if (res) fight.out({ type: 'wb', op: 'hit', id: m.drill.rec, hits: [[tk.h, res.dmg, res.hp, res.dead ? 1 : 0]] });
+  }
+  // A drilling is over: the fight keeps its record no longer.
+  function stopDrill(m) {
+    if (!m.drill) return;
+    fight.endRecord(m.drill.rec);
+    m.drill = null;
   }
 
   // ---- Running what is due ----------------------------------------------------------
@@ -860,6 +880,7 @@ export function createMinions({ boss, level, rng, tuning, fight }) {
     for (const a of air) consider(a.impactAt, 0, () => {
       air = air.filter((q) => q !== a);
       land(a);
+      fight.endRecord(a.id);
     });
     for (const m of out) consider(m.beatAt, 1, () => beat(m, m.beatAt));
     const w = waveDue(now);
@@ -893,12 +914,19 @@ export function createMinions({ boss, level, rng, tuning, fight }) {
     const i = out.findIndex((m) => m.id === id);
     if (i < 0) return null;
     const was = shown(out[i], now);
+    stopDrill(out[i]);
     out.splice(i, 1);
     return was;
   }
   // The merge waits for every attack in flight to land and lets no minion
-  // attack while it waits, so no bolt is in the air when it clears them.
+  // attack while it waits, so no bolt is in the air when it clears them; a
+  // Driller may still be drilling (a merge with nothing to wait for begins
+  // the moment it is called, between two beats), and its drilling ends here.
+  // Were a bolt still in the air it would never land, so its record would go
+  // too; the merge's wait makes that unreachable today.
   function clear() {
+    for (const m of out) stopDrill(m);
+    for (const a of air) fight.endRecord(a.id);
     out = [];
     air = [];
   }

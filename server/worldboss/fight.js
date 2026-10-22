@@ -218,6 +218,9 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
 
   // What the boss script reads (Shared shapes: FightRecords). Phases, sizes,
   // attacks and the merge are recorded by the tasks that make them (S8, S9).
+  // A minion's attack record is among the attacks only while it is under
+  // way, and the server's boss script never gets it (S10: the minions'
+  // section, below).
   const rec = { seed, openAt, startAt, size: [], phases: [], attacks: [], megaAt: null, end: null, gen: 0 };
 
   // The boss's pose comes from the boss script, a pure function of time and
@@ -1433,11 +1436,33 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // ---- The boss's minions (attacks.js createMinions; S10) ----------------------------------
   // They draw from this arena's own minion stream (fork('minion')), so the
   // boss's attack stream draws exactly what it would with none about. They
-  // attack only when the boss may (calm), and their attacks go through the
-  // boss's own paths: an attack record (addAttack: the boss script's copy,
-  // the atk frame, the live markers a lane is kept clear of, the attacks a
-  // merge waits for), damageTank and the hit frame. On the ground a minion
-  // keeps to its stretch of band, as a tank does; in the air, to its band.
+  // attack only when the boss may (calm), and their attacks go through most
+  // of the boss's own paths: an attack record, which the arena is sent as atk
+  // and which is one of the fight's records while it is under way (so it is
+  // among the live markers a lane is kept clear of, and the attacks a merge
+  // waits for), damageTank and the hit frame. On the ground a minion keeps
+  // to its stretch of band, as a tank does; in the air, to its band.
+  //
+  // The one path they do not share is the boss script's copy. No minion's
+  // attack moves the boss, so the boss is posed the same without them, and
+  // every pose the shot test reads (a shell's every point) is worked out
+  // from the boss's own records only. And the fight keeps a minion's record
+  // only while it is under way: a bolt until it lands, a drilling until it
+  // ends (the minions say when, endRecord). Ten minions out through a long
+  // phase 2 fire hundreds of bolts; kept for good, their records would
+  // outgrow the boss's own several times over, and with them the snapshot a
+  // joining player is sent (5.9) and the arena's memory (5.12). A boss
+  // script whose MOVES named the arena's minion would pose the boss
+  // differently here and on the clients, so it is refused.
+  const minionWeapon = `minion_${BOSSES[bossId].minion}`;
+  if (movesBoss(minionWeapon)) throw new TypeError(`createFight: the boss script's MOVES names ${minionWeapon}, and no minion's attack moves the boss`);
+  function addMinionAttack(a) {
+    rec.attacks.push(a);
+    out({ type: 'wb', op: 'atk', a: structuredClone(a), gen: rec.gen }, null);
+  }
+  function endMinionAttack(id) {
+    for (let i = rec.attacks.length - 1; i >= 0; i--) if (rec.attacks[i].id === id) rec.attacks.splice(i, 1);
+  }
   const minions = createMinions({
     boss: bossId, level, rng: rng.fork('minion'), tuning,
     fight: Object.freeze({
@@ -1449,7 +1474,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       calm,
       surface: (x) => surfaceAt(terrain, x),
       room: (side, x, flies) => (flies ? [BANDS[side].x0, BANDS[side].x1] : stretchOf(side, x)),
-      addRecord: addAttack,
+      addRecord: addMinionAttack,
+      endRecord: endMinionAttack,
       damageTank,
       out: (frame) => out(frame, null),
     }),

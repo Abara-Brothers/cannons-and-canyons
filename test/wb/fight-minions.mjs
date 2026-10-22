@@ -77,11 +77,15 @@ const CROWN_L = { w: 'cannon', a: 800, p: 30, f: 1 };
 // 'all' holds both (holdAttacks()), so the only minions are those a case
 // puts down. Unless `crowd` is false the crowd is held at `max` (setMax): the
 // boss neither grows nor merges under a case.
+// The boss script the fight is given is the stub, watched: every record the
+// fight hands it is kept in A.applied.
 function arena({ boss = 'cratermaw', n = 0, hold = 'all', crowd = true, max = null, tuning = TUNING } = {}) {
   const clock = makeClock();
   const frames = [];
+  const applied = [];
+  const script = { ...STUB, applyRecord(s, r) { applied.push(r); return STUB.applyRecord(s, r); } };
   const fight = createFight({
-    level: LEVEL(boss), idx: 1, seed: 1, openAt: clock.now(), tuning, script: STUB, volumes: STUB.HIT,
+    level: LEVEL(boss), idx: 1, seed: 1, openAt: clock.now(), tuning, script, volumes: STUB.HIT,
     out: (frame, to) => frames.push({ at: clock.now(), to, frame }),
   });
   if (crowd) fight.hooks.setMax(max === null ? fight.boss.max : max);
@@ -89,7 +93,7 @@ function arena({ boss = 'cratermaw', n = 0, hold = 'all', crowd = true, max = nu
   else if (hold === 'all') fight.hooks.holdAttacks();
   const seatOf = (k) => fight.seatOf(ID(k)) || fight.left.find((l) => l.id === ID(k));
   const A = {
-    fight, clock, frames, boss, arenaId: ARENA(boss), kind: KIND(boss),
+    fight, clock, frames, applied, boss, arenaId: ARENA(boss), kind: KIND(boss),
     now: () => clock.now(),
     join(k) { return fight.join({ id: ID(k), name: `Tank ${k}`, squad: null, rack: ['mortar', 'cluster', 'napalm'], skin: 'olive' }, clock.now()); },
     fire(k, shot) { return fight.fire(ID(k), shot, clock.now()); },
@@ -115,6 +119,10 @@ function arena({ boss = 'cratermaw', n = 0, hold = 'all', crowd = true, max = nu
       return A.of('atk').map((e) => e.frame.a).filter((a) => isMinion(a) && !seen.has(a.id) && seen.add(a.id));
     },
     hits(id) { return A.of('hit').filter((e) => e.frame.id === id); },
+    // The minions' attack records the fight keeps now (its FightRecords),
+    // and those it ever gave the boss script.
+    recM() { return fight.rec.attacks.filter(isMinion); },
+    scriptM() { return applied.filter((r) => r.kind === 'atk' && isMinion(r.a)); },
   };
   for (let k = 1; k <= n; k++) A.join(k);
   A.step(ENTRANCE_MS);
@@ -228,10 +236,17 @@ export async function run(t) {
     const Y = intoPhase2(B);
     eq(B.ev('minion', 'spawn').map((e) => [e.at, e.frame.m.id, e.frame.m.x]), [[Y, 'm1', 22620]], 'one player: a wave of one at entry');
     B.to(Y + 5000);
+    eq(B.recM().map((a) => [a.m, a.id]), [['m1', 'm1.1']], 'm1 drills lane 1\'s tank: its record is kept');
     const second = fly(B, 1, CROWN_L)[0];
     eq(B.fire(1, CROWN_L).ok, true, 'player 1 fires at the crown again');
     B.to(second.at);
     eq(B.fight.phase, 3, 'the second hit takes it into phase 3');
+    // Phase 3's transition stops the drilling, and the fight keeps its
+    // record no longer; when it is over, m1 drills again.
+    B.to(second.at + 200);
+    eq(B.recM(), [], 'phase 3\'s transition: no drilling, no record kept');
+    B.to(second.at + 2200);
+    eq(B.recM().map((a) => [a.m, a.id]), [['m1', 'm1.2']], 'after it, a new drilling and its record');
     B.to(Y + 60000);
     eq([B.ev('minion', 'spawn').length, B.fight.minions().map((m) => m.id)], [1, ['m1']], 'phase 3: no wave in 60 s, and m1 is still there');
     // A suite that holds the boss's attacks (holdAttacks()) holds its waves
@@ -355,11 +370,18 @@ export async function run(t) {
       id: `${id}.1`, weapon: 'minion_scorpling', t0: S + 3200, markerAt: S + 3200, impactAt: S + 4000,
       markers: [{ k: 'strip', x0: 22490, x1: 22990 }], seed: 0, targets: [A.h(1)], show: true, m: id,
     }, 'its record: a 500-long strip over lane 1, 800 ms of warning');
+    eq(A.of('atk').filter((e) => e.frame.a.id === a.id).map((e) => [e.at, e.frame.gen]), [[S + 3200, A.fight.rec.gen]], 'sent as atk once, with the pose generation it leaves as it is');
+    // The fight keeps a minion's record only while it is under way: a bolt
+    // until it lands. No minion's attack moves the boss, so the boss script
+    // never gets one.
+    eq(A.recM(), [a], 'in the air: one of the fight\'s records');
     A.to(S + 4000);
     eq(A.hits(a.id).map((e) => [e.at, e.frame.hits]), [[S + 4000, [[A.h(1), 10, 140, 0]]]], '10 to the tank inside it');
+    eq(A.recM(), [], 'landed: the fight keeps it no longer');
     // In range all the while, it fires every 3,000 ms, never sooner.
     A.to(S + 9300);
     eq(A.matks().map((q) => q.t0 - S), [3200, 6200, 9200], 'every 3 s');
+    eq(A.recM().map((q) => q.t0 - S), [9200], 'of the three, only the one in the air is kept');
     // The tank drives out of the third strip before it lands: nothing.
     const third = A.matks()[2];
     A.drive(1, -1);
@@ -369,6 +391,7 @@ export async function run(t) {
     A.to(third.impactAt);
     eq(A.hits(third.id).map((e) => e.frame.hits), [[]], 'outside it, none');
     eq(A.seat(1).hp, 130, 'two bolts landed: 130 left');
+    eq([A.recM(), A.scriptM()], [[], []], 'all three landed: none kept, and the boss script was given none');
     // The Spark Snake's is 400 long and lands 600 ms after it shows; a
     // Wingling's is the Scorpling's, fired from 1,400 up at a tank within
     // 1,500 along the ground.
@@ -403,10 +426,12 @@ export async function run(t) {
     }, 'a Driller touching lane 1\'s hull starts drilling at once');
     for (const T of [Sc + 999, Sc + 1000, Sc + 2000, Sc + 3000]) C.to(T);
     eq(C.hits(d1.id).map((e) => [e.at - Sc, e.frame.hits]), [[1000, [[C.h(1), 6, 144, 0]]], [2000, [[C.h(1), 6, 138, 0]]], [3000, [[C.h(1), 6, 132, 0]]]], '6 each second');
+    eq(C.recM(), [d1], 'still drilling: its record is kept');
     // The tank drives off toward the boss: the Driller follows at 300 a
     // second, the tank at 60 every 45 ms, and the drilling stops.
     C.drive(1, 1);
     C.to(Sc + 3400);
+    eq(C.recM(), [], 'the drilling over, the fight keeps its record no longer');
     C.drive(1, 0);
     C.to(Sc + 3900);
     eq(C.hits(d1.id).length, 3, 'out of reach: no bite');
@@ -415,6 +440,25 @@ export async function run(t) {
     ok(d2 && d2.t0 > Sc + 3400 && d2.weapon === 'minion_driller' && d2.id === `${did}.2`, 'it catches up and starts again: a new record');
     eq(C.hits(d2.id).map((e) => e.at - d2.t0), [1000, 2000, 3000, 4000].filter((ms) => d2.t0 + ms <= Sc + 8000), 'its bites a second apart');
     eq(C.seat(1).hp, 150 - 6 * (3 + C.hits(d2.id).length), 'every bite took 6');
+    eq([C.recM(), C.scriptM()], [[d2], []], 'the new drilling\'s record is kept; the boss script was given neither');
+    // A Driller touching two tanks drills the nearer (of two as near, the one
+    // seated first). When that one goes it turns to the other, and the
+    // drilling it turned from ends with its record, and only that one: a
+    // Driller on the right drills on throughout.
+    const Tw = arena({ n: 3 });
+    const keep = Tw.spawn(27500);
+    const tw = Tw.spawn(22290);
+    eq(Tw.recM().map((q) => [q.id, q.targets]), [[`${keep}.1`, [Tw.h(2)]], [`${tw}.1`, [Tw.h(1)]]], 'one drills right lane 1\'s tank; the other, 450 from left lanes 1 and 2, drills lane 1\'s');
+    Tw.fight.leave(ID(1), Tw.now(), 'leave');
+    Tw.step(200);
+    eq(Tw.recM().map((q) => [q.id, q.targets]), [[`${keep}.1`, [Tw.h(2)]], [`${tw}.2`, [Tw.h(3)]]], 'lane 1\'s tank gone: it drills lane 2\'s under a new record, and only its old one goes');
+    // That holds only while no minion's attack moves the boss: a boss script
+    // whose MOVES named the arena's minion would pose the boss differently
+    // on the server, and the fight refuses it.
+    const moving = (w) => ({ ...STUB, MOVES: { ...STUB.MOVES, [w]: true } });
+    const make = (w) => () => createFight({ level: 1, idx: 1, seed: 1, openAt: 0, tuning: TUNING, script: moving(w), volumes: STUB.HIT, out: () => {} });
+    ok(throws(make('minion_driller'), TypeError), 'a script whose MOVES names the Driller is refused');
+    ok(!throws(make('minion_scorpling'), Error), 'one naming another boss\'s minion is not');
   });
 
   t.case('one hit downs a minion and drops a crate', () => {
@@ -586,11 +630,13 @@ export async function run(t) {
     // touches its hull and stays. One poke from right lane 1 downs all nine.
     const A = arena({ n: 2 });
     const ids = range(0, 8).map((k) => A.spawn(27560 + 15 * k));
+    eq(A.recM().map((a) => a.m), ids, 'each drills: nine drilling records kept');
     const pk = fly(A, 2, { ...POKE, f: 1 })[0];
     eq(A.poke(2).ok, true, 'player 2 pokes');
     A.to(pk.at);
     const downs = A.ev('minion', 'down').map((e) => e.frame.m.id);
     eq([...downs].sort(), [...ids].sort(), 'all nine are downed');
+    eq(A.recM(), [], 'their drilling ends with them: none kept');
     const drops = A.ev('crate', 'drop').map((e) => e.frame.c);
     eq(drops.length, 8, 'eight crates drop');
     eq(drops.map((c) => c.x), downs.slice(0, 8).map((id) => 27560 + 15 * ids.indexOf(id)), 'one where each of the first eight fell');
@@ -641,10 +687,26 @@ export async function run(t) {
     const at = A.frames.findIndex((e) => e.frame.op === 'mega');
     eq(A.frames.slice(at).filter((e) => ['minion', 'crate'].includes(e.frame.op)).length, 0, 'no minion down and no crate');
     eq([A.fight.minions(), A.fight.crates(), A.fight.tally.minions], [[], [], 0], 'every minion gone, no crate, none counted');
+    eq([A.recM(), A.scriptM(), A.applied.filter((r) => r.kind === 'mega').map((r) => r.at)], [[], [], [S + 800]], 'the bolts landed and are not kept; the boss script was given the merge and none of them');
     // After the merge the minions do not come back, and nothing of theirs
     // lands or starts.
     A.to(S + 800 + MERGE_MS + 10000);
     eq([A.fight.state, A.fight.minions().length, A.matks().length, A.of('minion').length], ['fighting', 0, 3, 4], 'none after the merge (the four spawn frames are all)');
+
+    // A merge with nothing in the air begins the moment it is called: a
+    // Driller drilling then is sent away with the rest, and its drilling's
+    // record goes with it.
+    const Dm = arena({ n: 15, crowd: false });
+    for (const k of range(1, 14)) Dm.poke(k);
+    Dm.step(4000);
+    const Sd = Dm.now();
+    const dm = Dm.spawn(22200);
+    eq(Dm.recM().map((a) => [a.m, a.t0]), [[dm, Sd]], 'a Driller touching lane 1\'s hull drills');
+    Dm.to(Sd + 100);
+    eq(Dm.poke(15).ok, true, 'the fifteenth fires');
+    eq(Dm.fight.merge && Dm.fight.merge.due, Sd + 100, 'nothing in the air: the merge is due at once');
+    Dm.to(Sd + 100);
+    eq([Dm.of('mega').map((e) => e.at), Dm.fight.minions(), Dm.recM()], [[Sd + 100], [], []], 'it begins, and neither the Driller nor its record is left');
 
     // A wave that falls due while the merge waits comes when the fight
     // carries on. Cratermaw at H 60: one crown hit leaves 58%, phase 2 and
