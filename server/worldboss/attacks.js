@@ -101,20 +101,11 @@ const SEED_RANGE = 0x7fffffff;
 // one that re-arms itself without moving on; it throws, as the fight does.
 const STEP_MAX = 10000;
 
-// The eight body attacks (3.0) are each one move of the boss's own body. Six
-// are one move to one place (a ram, a leap, an eruption, a plough, a drop, a
-// bombing run): they can be aimed at one tank only. Two land on both sides at
-// once (Temple Stomp's wave from the dais, the two Sun Chakrams across the
-// near flanks): one tank on each side. Every other target of the same attack
-// gets the boss's ranged attack instead, as a target in an extension lane
-// does, so each attack still aims at its k tanks and no tank is ever out of
-// the boss's reach. PROPOSAL (plan S): the spec gives every attack k targets
-// and every body attack one move; this is how the two meet.
-const ONE_MOVE = new Set(['drill_charge', 'moon_slam', 'undermine', 'crown_grinder', 'ceiling_drop', 'carpet_bomb']);
+// Two of the body attacks land on both sides at once (Temple Stomp's wave
+// from the dais, the Sun Chakrams across the near flanks), so their markers
+// come from sides(), below. Every other attack, body or thrown, lays one
+// marker set per target (3.0) from markersFor().
 const EACH_SIDE = new Set(['temple_stomp', 'sun_chakrams']);
-for (const [w, W] of Object.entries(WEAPONS)) {
-  if (!!W.body !== (ONE_MOVE.has(w) || EACH_SIDE.has(w))) throw new Error(`attacks: body weapon ${w} must be in exactly one of ONE_MOVE and EACH_SIDE`);
-}
 
 const tenth = (v) => Math.round(v * 10) / 10;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -210,15 +201,21 @@ function markersFor(w, tank, mr, arena) {
   }
 }
 
-// Temple Stomp and the Sun Chakrams land on both sides at once: one strip or
-// circle each side, over that side's target, or where the other side's lands
-// mirrored when only one side has one.
+// Temple Stomp and the Sun Chakrams land on both sides at once: a strip or
+// circle over each of their targets, in the order they were chosen (one
+// marker set per target, 3.0), and, on a side with no target, one where the
+// other side's first target's lands, mirrored across the boss. So both sides
+// always have one, and two targets, one a side, get the weapon's own pair.
+// PROPOSAL (plan S): the spec gives the pair and one marker set per target,
+// not where the other side's goes.
 function sides(w, tanks) {
   const W = WEAPONS[w];
   const make = (x) => (W.marker === 'strip' ? strip(x, W.len) : circle(x, W.r));
+  const out = tanks.map((tk) => make(tk.x));
   const left = tanks.find((tk) => tk.x < BOSS_X), right = tanks.find((tk) => tk.x >= BOSS_X);
-  const lx = left ? left.x : mirror(right.x), rx = right ? right.x : mirror(left.x);
-  return [make(lx), make(rx)];
+  if (!left) out.push(make(mirror(right.x)));
+  if (!right) out.push(make(mirror(left.x)));
+  return out;
 }
 
 // ---- The boss's attacks -----------------------------------------------------------
@@ -239,7 +236,8 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
   let recent = [[], []];         // the identities the last two attacks aimed at
   let forced = null;             // force(): {w, ids}
   let held = false;              // hold()
-  const live = new Map();        // record id -> {rec, W, hits: Map(identity -> n), steps: [{at, kind}]}
+  const live = new Map();        // record id -> {rec, W, hits: Map(identity -> n), steps: [{at, kind}]};
+                                 // hits is one Map for every record one attack laid
   let patches = [];              // {id, circles, dmg, every, left, at}
   let pulls = [];                // {id, xs, r, speed, last, until}
 
@@ -357,10 +355,13 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
   // The reach rule: a body attack lands only inside the approved frame, so a
   // target outside it (an extension lane, 5-25, or a tank that has driven
   // out there) gets the boss's ranged attack instead (SUBSTITUTE), with that
-  // attack's own look, marker, area and damage; and a body attack is one move
-  // of the boss, so only its first target inside the frame (or its first on
-  // each side) gets it, and the rest get the ranged attack too. Whether a
-  // tank is in the frame is where it stands now.
+  // attack's own look, marker, area and damage. Every target inside the
+  // frame gets the body attack itself: one record carrying each one's marker
+  // set (3.0: "one marker set per target"; the substitute only "for a target
+  // in an extension lane"). Whether a tank is in the frame is where it
+  // stands now. Every record one attack lays shares one count of the tanks
+  // it has hit, so a tank under the body attack and its substitute, or under
+  // Regolith Spit's two records, is hit once ("max one").
   function start(t0) {
     const w = forced ? forced.w : draw();
     const W = WEAPONS[w];
@@ -376,20 +377,16 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
     let recs;
     if (!W.body) recs = thrown(w, tanks, t0);
     else {
-      const body = [];
-      for (const tk of tanks) {
-        if (!inFrame(tk.x)) continue;
-        if (ONE_MOVE.has(w) ? body.length === 0 : !body.some((b) => (b.x < BOSS_X) === (tk.x < BOSS_X))) body.push(tk);
-      }
-      const rest = tanks.filter((tk) => !body.includes(tk));
-      recs = [...(body.length ? [record(w, body, t0)] : []), ...(rest.length ? thrown(SUBSTITUTE[w], rest, t0) : [])];
+      const near = tanks.filter((tk) => inFrame(tk.x)), far = tanks.filter((tk) => !inFrame(tk.x));
+      recs = [...(near.length ? [record(w, near, t0)] : []), ...(far.length ? thrown(SUBSTITUTE[w], far, t0) : [])];
     }
+    const hits = new Map();
     for (const a of recs) {
       fight.addRecord(a);
       const steps = [];
       if (a.track) steps.push({ at: a.track[0].lockAt, kind: 'lock' });
       for (const at of [...new Set(a.markers.map((m) => (m.at === undefined ? a.impactAt : m.at)))].sort((p, q) => p - q)) steps.push({ at, kind: 'impact' });
-      live.set(a.id, { rec: a, W: WEAPONS[a.weapon], hits: new Map(), steps });
+      live.set(a.id, { rec: a, W: WEAPONS[a.weapon], hits, steps });
       if (WEAPONS[a.weapon].pull) {
         const P = WEAPONS[a.weapon].pull;
         pulls.push({ id: a.id, xs: a.markers.map((m) => m.x), r: P.r, speed: P.speed, last: a.markerAt, until: a.impactAt });
@@ -420,8 +417,9 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
 
   // ---- An attack lands (3.0, 5.8) --------------------------------------------------------
   // Every living tank whose centre is inside the area at that moment takes the
-  // weapon's damage times D, at most maxHits times over the whole attack
-  // ("max one"; the Shadow Meteors' "max two"). The Black Sun's falls from 60
+  // weapon's damage times D, at most maxHits times over the whole attack,
+  // every record it laid counted together ("max one"; the Shadow Meteors'
+  // "max two", whose attack is always one record). The Black Sun's falls from 60
   // at its centre to 20 at its edge. Chain Lightning strikes its tank, then
   // every tank within 800 of a struck tank, on and on. The EMP Pulse stops a
   // tank it hits from driving for 3 s; each Sunfire Orb leaves a flame patch.

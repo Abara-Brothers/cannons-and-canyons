@@ -634,6 +634,53 @@ export async function run(t) {
       const p = S.hits.filter((h) => h.id === 'p');
       eq(p.map((h) => [h.at - s.impactAt, h.dmg]), [[0, 40], [2000, 8], [4000, 8], [6000, 8]], 'the orbs 40 once, then three bites of 8, one a beat');
     }
+    // "Max one" is per attack, however many records it lays. A body attack at
+    // a tank inside the frame (left lane 4) and its substitute at one outside
+    // (left lane 5) overlap; a tank under both takes the one that lands
+    // first, once. Landing together: the Ceiling Drop (50; its circle a
+    // radius inside the frame, 18,900-20,900) and the Stinger Laser (40;
+    // 17,400-19,800 on the floor) both at 1,500.
+    const G4 = tankAt('geode', -1, 4), G5 = tankAt('geode', -1, 5);
+    const CD = lone({ boss: 'scorpion', tanks: [G4, G5, { id: 'p', h: 'PP', side: -1, x: 19200 }] });
+    CD.ai.force('ceiling_drop', [G4.id, G5.id]);
+    const cd = CD.one();
+    CD.ai.hold();
+    eq(cd.map((a) => [a.weapon, a.targets, a.impactAt - a.t0, a.markers.map(span)]), [['ceiling_drop', [G4.h], 1500, [[18900, 20900]]], ['stinger_laser', [G5.h], 1500, [[17400, 19800]]]], 'Ceiling Drop at lane 4, Stinger Laser at lane 5, landing together');
+    CD.to(CD.now + 5000);
+    eq(['p', G4.id, G5.id].map((id) => CD.hits.filter((h) => h.id === id).map((h) => h.dmg)), [[50], [50], [40]], 'under both: 50 once (lane 4 and the probe); under the laser only: 40');
+    // Landing apart: the Eclipse Titan's Sun Chakrams (30 at 1,600, a circle
+    // of 500 over lane 4 and its mirror) and the Black Sun (60 falling to 20,
+    // r 1,600 over lane 5, at 3,000). The chakram's tank and the probe are
+    // under the Black Sun too, and it passes them by.
+    const E4 = tankAt('eclipse', -1, 4), E5 = tankAt('eclipse', -1, 5);
+    const SC = lone({ boss: 'warden', mega: true, tanks: [E4, E5, { id: 'p', h: 'PP', side: -1, x: 19600 }] });
+    SC.ai.force('sun_chakrams', [E4.id, E5.id]);
+    const sc = SC.one();
+    SC.ai.hold();
+    eq(sc.map((a) => [a.weapon, a.targets, a.impactAt - a.t0, a.markers.map(span)]), [['sun_chakrams', [E4.h], 1600, [[19000, 20000], [29800, 30800]]], ['black_sun', [E5.h], 3000, [[17000, 20200]]]], 'Sun Chakrams at lane 4, the Black Sun at lane 5, landing 1.4 s apart');
+    SC.to(SC.now + 5000);
+    eq(['p', E4.id, E5.id].map((id) => SC.hits.filter((h) => h.id === id).map((h) => [h.at - sc[0].t0, h.dmg])), [[[1600, 30]], [[1600, 30]], [[3000, 60]]], 'under both: 30 from the chakram, nothing from the Black Sun; under the Black Sun only: 60');
+    // Regolith Spit's two records (unshown at lane 4, shown at lane 5): a
+    // tank under a circle of each takes 20 once.
+    const C4 = tankAt('lunar', -1, 4), C5 = tankAt('lunar', -1, 5);
+    let spat = null;
+    for (let seed = 1; seed < 60 && !spat; seed++) {
+      const RS = lone({ boss: 'cratermaw', seed, tanks: [C4, C5, { id: 'p', h: 'PP', side: -1, x: 600 }] });
+      RS.ai.force('regolith_spit', [C4.id, C5.id]);
+      const rs = RS.one();
+      RS.ai.hold();
+      let x2 = null;
+      for (let x = C5.x - 1500; x <= C4.x + 1500 && x2 === null; x++) if (rs.every((a) => a.markers.some((c) => within(c, x)))) x2 = x;
+      if (x2 !== null) spat = { RS, rs, x2 };
+    }
+    ok(spat, 'a spit at lanes 4 and 5 with a spot under a circle of each record');
+    if (spat) {
+      const { RS, rs, x2 } = spat;
+      eq(rs.map((a) => [a.weapon, a.targets, a.show]), [['regolith_spit', [C4.h], false], ['regolith_spit', [C5.h], true]], 'two records of one Regolith Spit');
+      RS.tank('p').x = x2;
+      RS.to(RS.now + 5000);
+      eq(RS.hits.filter((h) => h.id === 'p').map((h) => h.dmg), [20], 'under both: 20 once');
+    }
   });
 
   t.case('reach rule: body attacks never drawn at extension lanes', () => {
@@ -685,22 +732,35 @@ export async function run(t) {
         ok(recs[0].markers.some((m) => (m.k === 'chain' ? m.h === tk.h : within(m, tk.x))), `${sub} lands on it`);
       }
     }
-    // A body attack is one move of the boss: of two targets inside the frame
-    // the first gets it, the other the ranged attack (unshown Regolith Spit).
-    const L1 = tankAt('lunar', -1, 1), L2 = tankAt('lunar', -1, 2);
-    const D = lone({ boss: 'cratermaw', tanks: [L1, L2] });
+    // Every target inside the frame gets the body attack itself, one record
+    // with a marker set for each (3.0: "one marker set per target"); only a
+    // target outside the frame gets the ranged attack.
+    const L1 = tankAt('lunar', -1, 1), L2 = tankAt('lunar', -1, 2), L5 = tankAt('lunar', -1, 5);
+    const D = lone({ boss: 'cratermaw', tanks: [L1, L2, L5] });
     D.ai.force('drill_charge', [L1.id, L2.id]);
-    eq(D.one().map((a) => [a.weapon, a.targets, a.show]), [['drill_charge', [L1.h], true], ['regolith_spit', [L2.h], false]], 'one Drill Charge, and Regolith Spit at the other');
-    // Temple Stomp lands on both sides at once: one strip over each side's
-    // target, or mirrored across the boss when only one side has one.
-    const wl = tankAt('eclipse', -1, 2), wr = tankAt('eclipse', 1, 1);
-    const T = lone({ boss: 'warden', tanks: [wl, wr] });
+    eq(D.one().map((a) => [a.weapon, a.targets, a.show, a.markers]), [['drill_charge', [L1.h, L2.h], true, [{ k: 'strip', x0: L1.x - 1100, x1: L1.x + 1100 }, { k: 'strip', x0: L2.x - 1100, x1: L2.x + 1100 }]]], 'two targets inside the frame: one Drill Charge, a strip over each');
+    D.ai.force('drill_charge', [L1.id, L5.id]);
+    eq(D.one().map((a) => [a.weapon, a.targets, a.show]), [['drill_charge', [L1.h], true], ['regolith_spit', [L5.h], true]], 'one inside, one outside: the Drill Charge at the first, Regolith Spit (shown) at the other');
+    const R1 = tankAt('lunar', 1, 1);
+    const MS = lone({ boss: 'cratermaw', tanks: [L1, R1] });
+    MS.ai.force('moon_slam', [L1.id, R1.id]);
+    eq(MS.one().map((a) => [a.weapon, a.targets, a.markers]), [['moon_slam', [L1.h, R1.h], [{ k: 'circle', x: 23340, r: 1100 }, { k: 'circle', x: 26460, r: 1100 }]]], 'Moon Slam at a tank on each side: a circle at the spot nearer each');
+    // Temple Stomp lands on both sides at once: a strip over each target,
+    // and, on a side with none, the other side's first one mirrored across
+    // the boss.
+    const wl = tankAt('eclipse', -1, 2), wr = tankAt('eclipse', 1, 1), wl3 = tankAt('eclipse', -1, 3);
+    const T = lone({ boss: 'warden', tanks: [wl, wr, wl3] });
     T.ai.force('temple_stomp', [wl.id, wr.id]);
     const [ts] = T.one();
     eq([ts.weapon, ts.targets, ts.markers], ['temple_stomp', [wl.h, wr.h], [{ k: 'strip', x0: wl.x - 1000, x1: wl.x + 1000 }, { k: 'strip', x0: wr.x - 1000, x1: wr.x + 1000 }]], 'two targets: a strip over each');
     T.ai.force('temple_stomp', [wl.id]);
     const [t1] = T.one();
     eq(t1.markers, [{ k: 'strip', x0: wl.x - 1000, x1: wl.x + 1000 }, { k: 'strip', x0: 2 * BOSS_X - wl.x - 1000, x1: 2 * BOSS_X - wl.x + 1000 }], 'one: its own, and the same spot on the other side');
+    T.ai.force('temple_stomp', [wr.id]);
+    eq(T.one()[0].markers, [{ k: 'strip', x0: wr.x - 1000, x1: wr.x + 1000 }, { k: 'strip', x0: 2 * BOSS_X - wr.x - 1000, x1: 2 * BOSS_X - wr.x + 1000 }], 'one on the right: the same, the other way');
+    T.ai.force('temple_stomp', [wl.id, wl3.id]);
+    const [t2] = T.one();
+    eq([t2.targets, t2.markers], [[wl.h, wl3.h], [{ k: 'strip', x0: wl.x - 1000, x1: wl.x + 1000 }, { k: 'strip', x0: wl3.x - 1000, x1: wl3.x + 1000 }, { k: 'strip', x0: 2 * BOSS_X - wl.x - 1000, x1: 2 * BOSS_X - wl.x + 1000 }]], 'two on one side: a strip over each, and the first one\'s mirrored');
     // A body attack's area stays inside the approved frame, sliding inward
     // and still covering its tank.
     const L4 = tankAt('lunar', -1, 4);
