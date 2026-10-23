@@ -40,7 +40,11 @@
 //                            who a socket is, the name it is shown under, its
 //                            squad, and whom an identity has blocked (S14);
 //   engine                   {holdForWorldBoss(ws) -> 'held'|'none'|'busy',
-//                            setRoomCapOffset(n)} (9.6, 5.12);
+//                            setRoomCapOffset(n)} (9.6, 5.12), and
+//                            optionally roomCap() -> the room engine's cap
+//                            now, for the developers' server status (5.11);
+//   lagP99Ms()               optional: the event loop's p99 lag in ms, as
+//                            /health reads it (S23), for the server status;
 //   env                      {WORLD_BOSS, WB_DEV_IDS, WB_REVIEW_IDS,
 //                            WB_TEST_SPAWN_AT, SB_HOST}, read in server.js;
 //   script, volumes, tuning  the boss script module, its hit volumes and
@@ -54,9 +58,11 @@
 //   their account (7.4, S19) come through three of them: route('record') and
 //   route('carry'), onAuth (a linked account's hello carrying a carry key, its
 //   wbCarry) and onDeviceAccount (server/reservations.js's hook). route('dev')
-//   is filled in by S22. The alerts (8.4, S21) are sent from two moments
-//   here: the schedule's 5-minute moment (onAlert5), and the event's first
-//   merge, claimed first (megaAlert).
+//   goes to dev.js (S22), which decides who may ask and what; what it asks
+//   is run here: the developers' test arenas, the spawn move, the end of the
+//   live boss and the test alert (5.11). The alerts (8.4, S21) are sent from
+//   two moments here: the schedule's 5-minute moment (onAlert5), and the
+//   event's first merge, claimed first (megaAlert).
 //
 // Unlike the parts, this file is not pure: it runs on the timers it is given
 // and on the database's answers. It still reads the time only through
@@ -64,13 +70,14 @@
 // two processes and a restart on a virtual clock (wb_recovery).
 
 import { createPersist } from './persist.js';
-import { createAlerts } from './alerts.js';
+import { createAlerts, COPY } from './alerts.js';
+import { createDev, parseIds } from './dev.js';
 import { createScheduler, brisbaneDay } from './schedule.js';
 import { createEvent, restoreEvent, jsonbSize } from './event.js';
 import { snapshotClockLeft } from './fight.js';
 import { createOut, stateFrame } from './protocol.js';
 import { foldRecord, newRecord, recordView } from './score.js';
-import { BOSSES, ARENA_CAP, ARENAS_MAX, ENTRANCE_MS, CLOCK_MS, DRIVE_TICK_MS } from '../../public/wb/wb-const.js';
+import { BOSSES, ARENA_CAP, ARENAS_MAX, TEST_ARENAS_MAX, ENTRANCE_MS, CLOCK_MS, DRIVE_TICK_MS } from '../../public/wb/wb-const.js';
 
 // ---- The values the spec gives (5.2, 5.3, 5.9, 5.10, 7.3, 7.5, 7.6) --------------------
 const SECOND = 1000;
@@ -138,24 +145,23 @@ const CARRY_RETRY_MS = 10 * SECOND;
 // sending while the mega form can still be joined.
 const MEGA_CLAIM_TRIES = 3;
 const MEGA_CLAIM_RETRY_MS = 5 * SECOND;
+// A developer's test event is numbered from here up (5.11). Its number is
+// the snap's ev, and a score card's Report and Block name a player by ev,
+// arena and handle (5.9): were a test event numbered like the real ones
+// (the database's ids, 1 up), a card from test event 5 could name a player
+// of real event 5's arena 1. Real ids, one a day, never come near 2^40.
+const TEST_ID_BASE = 2 ** 40;
+// PROPOSAL (plan S): the developer is seated in their test boss with the
+// Armoury's default rack's first three specials (app.js ARM_DEFAULT), the
+// rack a new player brings and the computer tanks bring, and the olive
+// skin: the testBoss frame carries the level and the Mega toggle only
+// (Plan C's C20).
+const TEST_RACK = Object.freeze(['mortar', 'cluster', 'napalm']);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LIVE_STATES = new Set(['open', 'fighting', 'merging']);
 const noop = () => {};
 
-// The comma-separated account ids of WB_DEV_IDS and WB_REVIEW_IDS (5.11),
-// trimmed and lower-cased; anything that is not an id is ignored. S22's
-// dev.js owns the developer frames; the runtime needs the roles for the
-// state frame's dev field (5.2: a sign-in sends state again only when it
-// changes the role).
-function idSet(raw) {
-  const out = new Set();
-  for (const part of typeof raw === 'string' ? raw.split(',') : []) {
-    const id = part.trim().toLowerCase();
-    if (UUID.test(id)) out.add(id);
-  }
-  return out;
-}
 const bossOfLevel = (lv) => Object.keys(BOSSES).find((b) => BOSSES[b].level === lv) || null;
 function addDays(day, n) {
   const [y, m, d] = day.split('-').map(Number);
@@ -180,8 +186,12 @@ export function createWorldBoss(deps = {}) {
   const report = (kind, err) => {
     try { deps.report(kind, err instanceof Error ? err : new Error(String(err))); } catch { /* a reporter that throws must not stop the World Boss */ }
   };
-  const devIds = idSet(env.WB_DEV_IDS);
-  const reviewIds = idSet(env.WB_REVIEW_IDS);
+  // The developers' and App Review's account ids (5.11), read from Render's
+  // environment by server.js and parsed by dev.js, which checks them on
+  // every developer frame. The state frame's dev field reads the same sets
+  // (5.2: a sign-in sends state again only when it changes the role).
+  const devIds = parseIds(env.WB_DEV_IDS);
+  const reviewIds = parseIds(env.WB_REVIEW_IDS);
 
   // ---- The module's state (5.13, 7.6) ------------------------------------------------
   // mode: 'off' (WORLD_BOSS=off: nothing runs, every frame is answered with
@@ -211,7 +221,9 @@ export function createWorldBoss(deps = {}) {
   //   the database took), triedAt (the last refresh tried, taken or not),
   //   checkedAt (the try whose failure last had the row read), refreshing,
   //   again, nextTickAt, nextFullAt, over, stopBeat, trimmed, stepFailed,
-  //   played}.
+  //   played, and once a developer has ended it (endLive, S22): cancelled,
+  //   voided (the numbers of the arenas it ended), cancelWritten (the row is
+  //   cancelled in the database); mark is what its sender reads of that}.
   let held = null;
   // The live event this process has taken over and is waiting to resume
   // (5.10): {row, snapshot, pending, resumeAt, waiting (socket -> its join
@@ -238,24 +250,50 @@ export function createWorldBoss(deps = {}) {
   const reportedAt = new Map();      // kind -> when last reported (REPORT_EVERY_MS)
   const roles = new WeakMap();       // socket -> the role its last state frame was built for
   const rates = new WeakMap();       // socket -> {drive: [times], aim: [times]}
+  // The developers' test events (5.11), each {ev, owner (the identity that
+  // started it), nextTickAt, nextFullAt, stepFailed}, kept until they are
+  // over; stepped on a beat of their own (testBeat) while there are any.
+  const tests = new Set();
+  let testSeq = 0;
+  let stopTestBeat = null;
 
   // The one sender for every World Boss socket (protocol.js, 5.12). A socket
   // it lets go as slow keeps its seat for the disconnect hold and comes back
-  // with a snapshot.
-  const out = createOut({ onDetach: (ws) => { if (held && !held.over) held.ev.leave(ws, 'close', now()); } });
+  // with a snapshot, in the live fight or a test one.
+  const out = createOut({
+    onDetach: (ws) => {
+      const t = now();
+      if (held && !held.over) held.ev.leave(ws, 'close', t);
+      for (const T of tests) T.ev.leave(ws, 'close', t);
+    },
+  });
 
   // ---- Sockets and frames ----------------------------------------------------------------
   // Only a socket whose hello declared wb1 (5.2) is ever sent a World Boss
   // frame: builds 1-9 never declare it, and never get one.
   const wb1 = (ws) => !!ws && Array.isArray(ws.caps) && ws.caps.includes('wb1');
   const notice = (ws, frame) => { if (wb1(ws)) out.one(ws, { type: 'wb', ...frame }); };
+  // The Developer menu's frames (5.11): dev.js decides who may ask and
+  // checks what is asked; what it asks for is run here (the developers'
+  // part, below).
+  const dev = createDev({
+    devIds, reviewIds, now,
+    runtime: {
+      send: (ws, frame) => notice(ws, frame),
+      report: (kind, e) => report(kind, e),
+      testBoss: (ws, o) => startTest(ws, o, now()),
+      testCrowd: (ws, n) => crowdTest(ws, n, now()),
+      leaveTest: (ws) => leaveTestFor(ws, now()),
+      status: () => statusNow(),
+      moveSpawn: (at) => moveSpawn(at),
+      endLive: () => endLive(now()),
+      testAlert: (ws, kind) => testAlert(ws, kind),
+    },
+  });
   // A socket's role (5.11): a developer or an App Review account only when
-  // its hello verified a linked account whose id is listed.
-  function roleOf(ws) {
-    if (!ws || typeof ws.userId !== 'string' || ws.isGuest !== false) return null;
-    const id = ws.userId.toLowerCase();
-    return devIds.has(id) ? 'dev' : reviewIds.has(id) ? 'review' : null;
-  }
+  // its hello verified a linked account whose id is listed. dev.js's rule,
+  // so the state frame's dev field and the developer frames never disagree.
+  const roleOf = (ws) => dev.role(ws);
   const nextRow = () => (scheduler ? scheduler.next() : null);
 
   // What the state frame says of the live boss (5.9), from wherever this
@@ -265,7 +303,9 @@ export function createWorldBoss(deps = {}) {
   // and the arena reach a player only through this, and only for a row that
   // is live (house rule 28).
   function liveNow(t) {
-    if (held && !held.over) return held.ev.liveInfo(t);
+    // An event a developer has ended is over for every player at once: its
+    // arenas play their escape, and nothing may be joined (5.11).
+    if (held && !held.over) return held.cancelled ? null : held.ev.liveInfo(t);
     if (recovering) return liveFrom(recovering.row, recovering.snapshot, recovering.resumeAt, t);
     if (elsewhere) return liveFrom(elsewhere.row, elsewhere.row.snapshot, null, t);
     return null;
@@ -423,17 +463,37 @@ export function createWorldBoss(deps = {}) {
   function begin(row, spawnAt) {
     const t = now();
     const played = new Set();
-    const ev = createEvent({ id: row.id, day: row.day, level: row.level, spawnAt, seed: deps.randInt(2147483647), now: t, deps: eventDeps(played) });
-    run(row, ev, { rows: [], joiners: [], held: [] }, played, t);
+    const mark = { voided: null, who: null };
+    const ev = createEvent({ id: row.id, day: row.day, level: row.level, spawnAt, seed: deps.randInt(2147483647), now: t, deps: eventDeps(played, mark) });
+    run(row, ev, { rows: [], joiners: [], held: [] }, played, t, mark);
     fillPlayed(played, row.day);
   }
-  // What an event is given (event.js createEvent's deps).
-  function eventDeps(played) {
+  // What an event is given (event.js createEvent's deps). A live event's
+  // frames go through liveOut, which a developer's end of it reads (mark);
+  // a test event's go straight to the sender.
+  function eventDeps(played, mark = null) {
     return {
-      script, volumes, tuning, out,
+      script, volumes, tuning, out: mark ? liveOut(mark) : out,
       identityOf: deps.identityOf, nameOf: deps.nameOf, squadOf: deps.squadOf, blockedBy: deps.blockedBy,
       loadRecord, playedDays: played,
       nextAt: () => { const n = nextRow(); return n ? n.spawn_at : null; },
+    };
+  }
+  // The live event's sender. Once a developer has ended the boss (endLive),
+  // nobody gets rewards (5.11): the card of each player who was in an arena
+  // it ended (mark.voided, their identities) still shows their fight, the
+  // escape and their place, but no achievement and no record (shown as a
+  // record that could not be read, R15), since none of that fight is
+  // written; only the day counts, for the streak the card still shows (Q12).
+  // Every other frame, and every other card, goes as it is.
+  function liveOut(mark) {
+    return {
+      arena: (socks, frame) => out.arena(socks, frame),
+      one: (ws, frame) => {
+        if (mark.voided && frame && frame.op === 'endYou' && mark.voided.has(mark.who(ws))) out.one(ws, { ...frame, achievements: null, record: null });
+        else out.one(ws, frame);
+      },
+      forget: (ws) => out.forget(ws),
     };
   }
   // A player's record, read when they first sit down in the event (R15):
@@ -456,14 +516,15 @@ export function createWorldBoss(deps = {}) {
   }
 
   // ---- Running the event ----------------------------------------------------------------
-  function run(row, ev, carried, played, t) {
+  function run(row, ev, carried, played, t, mark) {
     held = {
       id: row.id, day: row.day, level: row.level, ev, carried, played,
       heldIds: new Set(carried.held), confirmed: new Set(), seen: new Map(),
       snapshotAt: null, triedAt: null, checkedAt: null,
       refreshing: false, again: false, nextTickAt: t, nextFullAt: t, over: false, stopBeat: null, trimmed: false, stepFailed: false,
-      megaAlerted: false,
+      megaAlerted: false, cancelled: false, voided: new Set(), cancelWritten: false, mark,
     };
+    mark.who = (ws) => ev.who(ws);
     for (const f of ev.arenas) held.seen.set(f.idx, { phase: f.phase, mega: f.mega, ended: f.state === 'ending' || f.state === 'closed' });
     held.stopBeat = timers.every(BEAT_MS, beat);
     elsewhere = null;
@@ -508,7 +569,9 @@ export function createWorldBoss(deps = {}) {
     }
     if (told) broadcast(t);
     roomCap();
-    if (E.over(t)) { eventEnded(h, t); return; }
+    // An event a developer ended opens no new arena, so it is over as soon
+    // as the arenas it ended have closed, whatever is left of its window.
+    if (E.over(t) || (h.cancelled && E.arenas.every((f) => f.state === 'closed'))) { eventEnded(h, t); return; }
     countState(t);
     // The 5 s runs from the last refresh tried, not the last one the
     // database took: a refresh that keeps failing is tried again on the 5 s,
@@ -596,6 +659,9 @@ export function createWorldBoss(deps = {}) {
   function refresh() {
     const h = held;
     if (!h || h.over || stopped) return;
+    // A developer ended the event: once its row is cancelled the row is
+    // nobody's to take over, and there is nothing left to resume.
+    if (h.cancelWritten) return;
     if (h.refreshing) { h.again = true; return; }
     h.again = false;
     h.refreshing = true;
@@ -613,7 +679,11 @@ export function createWorldBoss(deps = {}) {
     persist.refresh(h.id, boot, snap).then((ok) => {
       if (held !== h) return;
       if (ok) h.snapshotAt = t;
-      else leaseLost(h);
+      // Refused once a developer has ended it: the row has gone cancelled
+      // (this process's own write), which is no lease lost. Until that write
+      // lands the lease is kept fresh, so no other process takes over a
+      // fight that is ending here.
+      else if (!h.cancelled) leaseLost(h);
     }, (e) => {
       if (held !== h) return;
       reportOnce('worldBossRefresh', e);
@@ -641,7 +711,7 @@ export function createWorldBoss(deps = {}) {
     h.checkedAt = t;
     try {
       const [row] = await persist.events([h.day]);
-      if (held === h && row && row.id === h.id && (row.state !== 'live' || row.owner_boot !== boot)) leaseLost(h);
+      if (held === h && !h.cancelled && row && row.id === h.id && (row.state !== 'live' || row.owner_boot !== boot)) leaseLost(h);
     } catch { /* the next failed refresh asks again */ }
   }
   // The lease is lost (5.3): another process holds the event. This one
@@ -669,6 +739,10 @@ export function createWorldBoss(deps = {}) {
   // later arena's write, or a retry, never sets an older copy down. An arena
   // nobody sat in has nothing to set down.
   function arenaEnded(h, f) {
+    // An arena a developer ended writes nothing and earns nobody anything
+    // (5.11): not its rows, not Held the Line. Its joiners' day is in the
+    // event's pending (endLive).
+    if (h.voided.has(f.idx)) { h.confirmed.add(f.idx); return; }
     const players = f.results() || [];
     for (const p of players) if (p.held) h.heldIds.add(p.id);
     const rows = players.map((p) => p.row).filter(Boolean);
@@ -688,6 +762,9 @@ export function createWorldBoss(deps = {}) {
   // take over) and empties the snapshot (7.5). Its records are then folded
   // once, from its results rows (7.3), once those are in; then pending is
   // emptied and the row ended. Players see the next countdown at once (F5).
+  // An event a developer ended (endLive) is already cancelled, or on its way
+  // there: it never goes finishing, and only the rows of arenas that ended
+  // on their own before it are folded, with every joiner's day (Q12).
   function eventEnded(h, t) {
     h.over = true;
     if (h.stopBeat) h.stopBeat();
@@ -695,12 +772,15 @@ export function createWorldBoss(deps = {}) {
     lastEvent = { id: h.id, ev: h.ev, until: t + HANDLES_KEPT_MS };
     roomCap();
     const r = h.ev.results();
-    const rows = [...h.carried.rows, ...r.rows];
-    enqueue({ evId: h.id, kind: 'finishing', run: async () => { await persist.setState(h.id, 'finishing'); } });
-    finishWrites({ id: h.id, day: h.day, rows, joiners: [...h.carried.joiners, ...r.joiners], heldIds: h.heldIds, cancelled: false, firstAt: t });
+    const rows = rowsOf(h, r);
+    if (!h.cancelled) enqueue({ evId: h.id, kind: 'finishing', run: async () => { await persist.setState(h.id, 'finishing'); } });
+    finishWrites({ id: h.id, day: h.day, rows, joiners: [...h.carried.joiners, ...r.joiners], heldIds: h.heldIds, cancelled: h.cancelled, firstAt: t });
     broadcast(t);
     poll(true);
   }
+  // The event's results rows: those carried from before a restart and those
+  // of every arena that has ended, less the arenas a developer ended.
+  const rowsOf = (h, r) => [...h.carried.rows, ...r.rows].filter((x) => !h.voided.has(x.arena));
   // The event's pending (5.10): every results row of every arena that has
   // ended (with those carried from before a restart), the event's joiners
   // (the streak day of a developer-ended event, Q12) and who Held the Line
@@ -710,14 +790,24 @@ export function createWorldBoss(deps = {}) {
   // normal event's joiners are its rows' players), then the rows already
   // written (a fold after a restart would miss them), then the rest by
   // least damage, and it is reported: pending is only the copy for a
-  // restart, and the writes themselves go on from memory.
+  // restart, and the writes themselves go on from memory. A developer-ended
+  // event's joiners are what its fold is for (Q12), so there the rows
+  // already written go first, and the joiners only after them.
   function pendingOf(h) {
     const r = h.ev.results();
-    const rows = [...h.carried.rows, ...r.rows];
+    const rows = rowsOf(h, r);
     const joiners = [...new Set([...h.carried.joiners, ...r.joiners])];
-    let p = { v: 1, results: rows, joiners, cancelled: false, held: [...h.heldIds] };
+    const cancelled = !!h.cancelled;
+    let p = { v: 1, results: rows, joiners, cancelled, held: [...h.heldIds] };
     if (jsonbSize(p) <= PENDING_CAP) return p;
-    p = { v: 1, results: rows, joiners: [], cancelled: false, held: [] };
+    if (cancelled) {
+      p = { ...p, results: rows.filter((x) => !h.confirmed.has(x.arena)) };
+      if (jsonbSize(p) <= PENDING_CAP) {
+        reportOnce('worldBossPending', new Error(`event ${h.id}: its pending results were over 64 KB, so the rows already written are left out of the copy for a restart`));
+        return p;
+      }
+    }
+    p = { v: 1, results: rows, joiners: [], cancelled, held: [] };
     if (jsonbSize(p) > PENDING_CAP) p.results = rows.filter((x) => !h.confirmed.has(x.arena));
     if (jsonbSize(p) > PENDING_CAP) {
       const kept = [...p.results].sort((a, b) => b.damage - a.damage);
@@ -1037,18 +1127,19 @@ export function createWorldBoss(deps = {}) {
       held: p && Array.isArray(p.held) ? p.held.filter((x) => typeof x === 'string') : [],
     };
     const played = new Set();
+    const mark = { voided: null, who: null };
     const done = new Set(carried.rows.map((x) => x.arena));
     let ev = null;
     if (r.snapshot) {
       try {
-        ev = restoreEvent({ id: row.id, day: row.day, level: row.level, snapshot: r.snapshot, done, now: t, deps: eventDeps(played) });
+        ev = restoreEvent({ id: row.id, day: row.day, level: row.level, snapshot: r.snapshot, done, now: t, deps: eventDeps(played, mark) });
       } catch (e) { report('worldBossRecover', e); }
     }
     // PROPOSAL (plan S): with no snapshot to resume from (the holder went
     // before its first, or wrote one this code cannot read), the boss
     // spawns again now, fresh, rather than leave the day without its fight.
-    if (!ev) ev = createEvent({ id: row.id, day: row.day, level: row.level, spawnAt: t, seed: deps.randInt(2147483647), now: t, deps: eventDeps(played) });
-    run(row, ev, carried, played, t);
+    if (!ev) ev = createEvent({ id: row.id, day: row.day, level: row.level, spawnAt: t, seed: deps.randInt(2147483647), now: t, deps: eventDeps(played, mark) });
+    run(row, ev, carried, played, t, mark);
     fillPlayed(played, row.day);
     // The results carried over are written again (they may not have been
     // in before the restart; a second insert is harmless, 7.3).
@@ -1098,12 +1189,23 @@ export function createWorldBoss(deps = {}) {
   // resume, or 30 s while another process holds the lease (5.3).
   function joinOrResume(ws, msg, t) {
     const op = msg.op;
+    // A resume of a developer's test boss (their seat there is held 60 s
+    // after their connection dropped, as in any fight) goes back to it,
+    // unless the live fight holds a seat for them too.
+    if (op === 'resume') {
+      const ident = deps.identityOf(ws);
+      const T = testSeatOf(ident);
+      if (T && !liveSeatOf(ident)) { T.ev.input(ws, { op: 'resume' }, t); return; }
+    }
     if (recovering) {
       recovering.waiting.set(ws, op === 'join' ? { op, rack: msg.rack, skin: msg.skin } : { op });
       notice(ws, { op: 'resumeIn', ms: Math.max(0, recovering.resumeAt - t) });
       return;
     }
-    if (!held || held.over) {
+    // An event a developer has ended takes nobody new (5.11): a join is
+    // answered as when nothing is live. A resume still reaches its arena,
+    // which plays its escape.
+    if (!held || held.over || (op === 'join' && held.cancelled)) {
       if (elsewhere) {
         const fresh = elsewhere.row.owner_boot != null && t - elsewhere.row.snapshot_at <= STALE_MS;
         notice(ws, { op: 'resumeIn', ms: fresh ? HELD_ELSEWHERE_MS : Math.max(0, lastPollAt + POLL_MS - t) + RESUME_MS });
@@ -1119,6 +1221,9 @@ export function createWorldBoss(deps = {}) {
       try { hold = engine.holdForWorldBoss(ws); } catch (e) { report('worldBossHold', e); }
       if (hold === 'busy') { notice(ws, { op: 'busy', why: 'match' }); return; }
     }
+    // One fight at a time: a developer in a test boss leaves it for the
+    // live one (its card comes first).
+    leaveTests(ws, 'leave', t);
     held.ev.join(ws, { rack: msg.rack, skin: msg.skin }, t);
   }
 
@@ -1126,6 +1231,10 @@ export function createWorldBoss(deps = {}) {
   // to a linked account, or signed out) leaves the seat to the identity it
   // had (Review Focus 3).
   function identityMoved(ws, t) {
+    for (const T of tests) {
+      const was = T.ev.who(ws);
+      if (was !== null && was !== deps.identityOf(ws)) T.ev.leave(ws, 'identity', t);
+    }
     if (!held || held.over) return;
     const was = held.ev.who(ws);
     if (was !== null && was !== deps.identityOf(ws)) held.ev.leave(ws, 'identity', t);
@@ -1139,6 +1248,231 @@ export function createWorldBoss(deps = {}) {
     if (roles.has(ws) && roles.get(ws) === role) return;
     roles.set(ws, role);
     out.one(ws, stateFor(ws, t));
+  }
+
+  // ---- The developers' part (5.11, 2.15; S22) ---------------------------------------------
+  // dev.js has checked the role and the arguments of every call below.
+
+  // THE TEST ARENAS. A test boss is an event of its own (event.js, test:
+  // true): one arena, the same fight code, private to the developer and
+  // their computer tanks, never in the state frame, /health's counts or the
+  // database, merged 20 s in when asked, ended when the developer leaves it
+  // or after 15 minutes (event.js), and two at most at once. A socket is in
+  // one fight at a time: a test boss started leaves the live fight's seat
+  // and the developer's earlier test boss, and a join of the live boss
+  // leaves a test one, each before the new fight's snap, so the old fight's
+  // last frames (its card) come first.
+  const testLive = (T) => T.ev.arenas.some((f) => LIVE_STATES.has(f.state));
+  // The test event this socket holds a seat in now, or null.
+  function testOf(ws) {
+    for (const T of tests) if (T.ev.seated(ws)) return T;
+    return null;
+  }
+  // The identity's test boss still being fought, from whichever of its
+  // sockets: the one a crowd joins and a new start replaces.
+  function ownTest(ident) {
+    if (typeof ident !== 'string') return null;
+    for (const T of tests) if (T.owner === ident && testLive(T)) return T;
+    return null;
+  }
+  // The test event that holds a seat for this identity (a disconnect hold
+  // included), and whether the live one does: where a resume goes back to.
+  function testSeatOf(ident) {
+    if (typeof ident !== 'string') return null;
+    for (const T of tests) if (T.ev.arenas.some((f) => f.state !== 'closed' && f.seatOf(ident))) return T;
+    return null;
+  }
+  const liveSeatOf = (ident) => typeof ident === 'string' && !!held && !held.over && held.ev.arenas.some((f) => f.state !== 'closed' && f.seatOf(ident));
+  // The socket leaves every test arena it is in (an event that does not
+  // know it does nothing): why as event.js's leave.
+  function leaveTests(ws, why, t) {
+    for (const T of tests) T.ev.leave(ws, why, t);
+  }
+  const endTest = (T, t) => { for (const f of T.ev.arenas) f.end(t); };
+
+  function startTest(ws, { lv, mega }, t) {
+    const ident = deps.identityOf(ws);
+    if (typeof ident !== 'string') return { ok: false, error: 'join' };
+    // Two at once at most (5.11, 5.12), not counting the developer's own,
+    // which this one replaces. One that is playing its escape is not
+    // fought any more and is not counted either.
+    let n = 0;
+    for (const T of tests) if (T.owner !== ident && testLive(T)) n++;
+    if (n >= TEST_ARENAS_MAX) return { ok: false, error: 'limit' };
+    // 9.6, as for the live boss: a player in a match with another human
+    // cannot leave it for a fight; a match against the computer is held.
+    let hold = 'none';
+    try { hold = engine.holdForWorldBoss(ws); } catch (e) { report('worldBossHold', e); }
+    if (hold === 'busy') return { ok: false, error: 'match' };
+    if (held && !held.over) held.ev.leave(ws, 'leave', t);
+    leaveTests(ws, 'leave', t);
+    // Their earlier test boss still being fought on another of their
+    // sockets ends as they leave it.
+    const old = ownTest(ident);
+    if (old) endTest(old, t);
+    const boss = bossOfLevel(lv);
+    const ev = createEvent({
+      id: TEST_ID_BASE + (++testSeq), day: brisbaneDay(t), level: lv, spawnAt: t, seed: deps.randInt(2147483647), now: t, mega,
+      deps: { ...eventDeps(new Set()), test: true },
+    });
+    const T = { ev, owner: ident, nextTickAt: t, nextFullAt: t, stepFailed: false };
+    tests.add(T);
+    if (!stopTestBeat) stopTestBeat = timers.every(BEAT_MS, testBeat);
+    ev.join(ws, { rack: [...TEST_RACK], skin: 'olive' }, t);
+    if (!ev.seated(ws)) {
+      // Seated nowhere (the join was refused, and the socket told why): an
+      // arena with nobody in it would run its 15 minutes for nobody.
+      endTest(T, t);
+      return { ok: false, error: 'join' };
+    }
+    return { ok: true, data: { lv, boss, arena: BOSSES[boss].arena, mega } };
+  }
+  // The test crowd (5.11): CPU 1 ... CPU n in the developer's test boss,
+  // with the harness's typical profile (event.js crowd); dev.js works out
+  // the size it brings the arena to.
+  function crowdTest(ws, n, t) {
+    const T = ownTest(deps.identityOf(ws));
+    if (!T) return { ok: false, error: 'no_test' };
+    return { ok: true, data: { n: T.ev.crowd(n, t) } };
+  }
+  // Leave test: this socket leaves its test boss, and the developer's test
+  // boss still being fought on another of their sockets ends too.
+  function leaveTestFor(ws, t) {
+    const ident = deps.identityOf(ws);
+    const was = !!testOf(ws) || !!ownTest(ident);
+    leaveTests(ws, 'leave', t);
+    const still = ownTest(ident);
+    if (still) endTest(still, t);
+    return { ok: true, data: { left: was } };
+  }
+  // The test events' own beat, as the live fight's (beat): each brought up to
+  // now, its ticks at 5 Hz with every tank every 2 s, a fresh snap for a
+  // socket that has drained; dropped once over. The beat stops with the last.
+  function testBeat() {
+    const t = now();
+    for (const T of [...tests]) {
+      const E = T.ev;
+      try { E.step(t); } catch (e) {
+        if (!T.stepFailed) { T.stepFailed = true; report('worldBossTestStep', e); }
+      }
+      if (t >= T.nextTickAt) {
+        const full = t >= T.nextFullAt;
+        E.ticks(t, full);
+        T.nextTickAt = t + TICK_MS;
+        if (full) T.nextFullAt = t + FULL_TICK_MS;
+      }
+      for (const ws of E.fighters()) if (out.drained(ws)) E.resnap(ws, t);
+      if (E.over(t)) tests.delete(T);
+    }
+    // The live fight's beat sweeps the slow sockets (5.12); with none, this
+    // one does.
+    if (!held || held.over) out.sweep();
+    if (!tests.size && stopTestBeat) { stopTestBeat(); stopTestBeat = null; }
+  }
+
+  // END THE LIVE BOSS (5.11; Q12). Every arena still being fought ends now
+  // with the escape look, and no new one opens; nothing of those arenas is
+  // written (no results, no records but the day) and nobody gets rewards
+  // (liveOut). The row goes cancelled at once, which also ends the lease (a
+  // cancelled row is nobody's to take over), and then its pending holds the
+  // joiners, so their day is folded (Q12) even if this process stops before
+  // the end. An arena that had already ended on its own keeps its results.
+  // Only the process that runs the fight can end it: another (whose fight
+  // is held elsewhere, or down and waiting to resume) answers elsewhere, and
+  // the developer asks again in a moment.
+  function endLive(t) {
+    const h = held;
+    if (!h || h.over || h.cancelled) return { ok: false, error: recovering || elsewhere ? 'elsewhere' : 'none' };
+    const voided = new Set();
+    let players = 0;
+    for (const f of h.ev.arenas) {
+      if (!LIVE_STATES.has(f.state)) continue;
+      h.voided.add(f.idx);
+      const seats = f.seats();
+      players += seats.length;
+      for (const s of seats) voided.add(s.id);
+      for (const l of f.left) voided.add(l.id);
+    }
+    h.cancelled = true;
+    // Before the ends, so their cards are caught.
+    h.mark.voided = voided;
+    for (const f of h.ev.arenas) if (h.voided.has(f.idx)) f.end(t);
+    const job = { evId: h.id, kind: 'finishing', step: 1 };
+    job.run = async () => {
+      if (job.step === 1) {
+        const there = await persist.setState(h.id, 'cancelled');
+        h.cancelWritten = true;
+        job.step = there ? 2 : 3;
+        if (!there) report('worldBossEndLive', new Error(`event ${h.id}: the row could not be cancelled (it is no longer live or finishing)`));
+      }
+      if (job.step === 2) { await persist.finish(h.id, pendingOf(h)); job.step = 3; }
+    };
+    enqueue(job);
+    broadcast(t);
+    return { ok: true, data: { arenas: h.voided.size, players } };
+  }
+
+  // MOVE THE NEXT SPAWN (5.11): the scheduler's move, its range and its
+  // refusal once the 5-minute alert is out (schedule.js). A spawn moved is
+  // told to every player's timer at once. The spawn before it is read for
+  // dev.js's 8-hour warning: the moved one lies in its own Brisbane day,
+  // and any spawn under 8 hours before it is the day before's.
+  async function moveSpawn(at) {
+    const result = await scheduler.move(at, now());
+    if (result !== 'ok') return { result, prevSpawnAt: null };
+    broadcast(now());
+    let prevSpawnAt = null;
+    try {
+      const [prev] = await persist.events([addDays(brisbaneDay(at), -1)]);
+      if (prev && Number.isFinite(prev.spawn_at)) prevSpawnAt = prev.spawn_at;
+    } catch (e) { reportOnce('worldBossDev', e); }
+    return { result, prevSpawnAt };
+  }
+
+  // THE TEST ALERT (5.11, 8.4): either text to the developer's own devices
+  // (alerts.js sendTest: those with World Boss alerts on, quiet hours
+  // ignored, tag cc-wb-test). The mega text names the mega form of the boss
+  // live now, else of the next one, as the real alert would; the reply says
+  // what was sent (Plan C's C20 shows data.text) and to how many devices.
+  async function testAlert(ws, kind) {
+    const id = accountOf(ws);
+    if (!alerts || !id) return { ok: false, error: 'unavailable' };
+    const live = liveNow(now());
+    const nx = nextRow();
+    const boss = bossOfLevel(live ? live.lv : nx ? nx.level : 1) || 'cratermaw';
+    const megaName = BOSSES[boss].mega;
+    const copy = kind === 'mega' ? COPY.mega(megaName) : COPY.five;
+    const stats = await alerts.sendTest(id, kind, megaName);
+    return { ok: true, data: { kind, title: copy.title, body: copy.body, text: `${copy.title} - ${copy.body}`, ...stats } };
+  }
+
+  // THE SERVER STATUS (5.11): for developers only (dev.js; it carries the
+  // next spawn's level and arena). The lag and the room cap are server.js's
+  // and the room engine's, null when not handed in.
+  function statusNow() {
+    const t = now();
+    const nx = nextRow();
+    const mem = process.memoryUsage();
+    const st = out.stats();
+    let sockets = 0;
+    for (const ws of deps.sockets()) if (ws && ws.readyState === 1) sockets++;
+    let testArenas = 0;
+    for (const T of tests) if (testLive(T)) testArenas++;
+    const b = nx ? bossOfLevel(nx.level) : null;
+    // An optional reading (called on its own object), or null when it is
+    // not handed in, throws, or is not a number.
+    const ask = (from, name) => {
+      if (typeof from[name] !== 'function') return null;
+      try { const v = from[name](); return Number.isFinite(v) ? v : null; } catch { return null; }
+    };
+    return {
+      state: stateWord(), sockets, players: countNow(t), arenas: arenasNow(), testArenas,
+      rssMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576), lagP99Ms: ask(deps, 'lagP99Ms'),
+      outboundMB: st.outboundMB, roomCap: ask(engine, 'roomCap'), roomCapOffset: roomOffset,
+      pushesQueued: alerts ? alerts.queued() : 0, writesPending: writes.length, migration: verdictWord,
+      next: nx ? { at: nx.spawn_at, lv: nx.level, boss: b, arena: b ? BOSSES[b].arena : null } : null,
+      freeze: { on: freezeNow(t), from: nx ? nx.spawn_at - 30 * MINUTE : null },
+    };
   }
 
   // ---- What server.js calls ------------------------------------------------------------------
@@ -1169,11 +1503,14 @@ export function createWorldBoss(deps = {}) {
       if (op === 'leave') {
         if (recovering) recovering.waiting.delete(ws);
         if (held && !held.over) held.ev.leave(ws, 'leave', t);
+        leaveTests(ws, 'leave', t);
         return;
       }
       if (op === 'fire' || op === 'drive' || op === 'aim') {
         if (op !== 'fire' && !allow(ws, op, t)) return;
-        if (held && !held.over) held.ev.input(ws, msg, t);
+        const T = testOf(ws);
+        if (T) T.ev.input(ws, msg, t);
+        else if (held && !held.over) held.ev.input(ws, msg, t);
         // A fire with the fight down here: the player is shown the restart
         // notice and resumes (Plan C's busy recovering).
         else if (op === 'fire' && (recovering || elsewhere)) notice(ws, { op: 'busy', why: 'recovering' });
@@ -1181,9 +1518,8 @@ export function createWorldBoss(deps = {}) {
       }
       if (op === 'record') { sendRecord(ws).catch((e) => report('worldBossRecord', e)); return; }
       if (op === 'carry') { sendCarry(ws).catch((e) => report('worldBossCarry', e)); return; }
-      // S22 answers the developer frames; until then each is answered as for
-      // a player who is not one.
-      if (op === 'dev') notice(ws, { op: 'dev', cmd: typeof msg.cmd === 'string' ? msg.cmd.slice(0, 32) : null, ok: false, error: 'forbidden' });
+      // The Developer menu (5.11): dev.js checks who asks, on every frame.
+      if (op === 'dev') dev.handle(ws, msg);
     },
 
     // 5.2: every wb1 hello is sent the state at once, with or without a
@@ -1207,16 +1543,21 @@ export function createWorldBoss(deps = {}) {
       if (recovering) recovering.waiting.delete(ws);
       if (held && !held.over) held.ev.leave(ws, 'close', t);
       if (lastEvent) lastEvent.ev.leave(ws, 'close', t);
+      leaveTests(ws, 'close', t);
       out.forget(ws);
     },
     // A socket that creates or joins a room, or starts a squad match, leaves
     // its arena; its seat goes (5.2).
     leaveFor(ws, why) {
       if (why !== 'room' && why !== 'squad') throw new RangeError(`worldBoss leaveFor: why is room or squad, not ${String(why)}`);
+      const t = now();
       if (recovering) recovering.waiting.delete(ws);
-      if (held && !held.over) held.ev.leave(ws, why, now());
+      if (held && !held.over) held.ev.leave(ws, why, t);
+      leaveTests(ws, why, t);
     },
-    inFight(ws) { return !!held && !held.over && held.ev.seated(ws); },
+    // In the live fight, or a developer's test boss (9.6: a squad member in
+    // a fight is not ready).
+    inFight(ws) { return (!!held && !held.over && held.ev.seated(ws)) || !!testOf(ws); },
     // Report and Block on a score card (5.9): a handle of an arena of this
     // event, or of the last one for 30 minutes after its end. id is the
     // account id, or null for a player with no account (who can be reported
@@ -1269,24 +1610,9 @@ export function createWorldBoss(deps = {}) {
     // /health's supabaseWorldBoss: the probe's verdict, in supabaseNames'
     // words.
     verdict() { return verdictWord; },
-    // The developers' server status (5.11; S22 sends it, to developers only:
-    // it carries the next spawn's level and arena).
-    status() {
-      const t = now();
-      const nx = nextRow();
-      const mem = process.memoryUsage();
-      const st = out.stats();
-      let sockets = 0;
-      for (const ws of deps.sockets()) if (ws && ws.readyState === 1) sockets++;
-      const b = nx ? bossOfLevel(nx.level) : null;
-      return {
-        state: stateWord(), sockets, players: countNow(t), arenas: arenasNow(), testArenas: 0,
-        rssMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576),
-        outboundMB: st.outboundMB, roomCapOffset: roomOffset, pushesQueued: alerts ? alerts.queued() : 0, writesPending: writes.length, migration: verdictWord,
-        next: nx ? { at: nx.spawn_at, lv: nx.level, boss: b, arena: b ? BOSSES[b].arena : null } : null,
-        freeze: { on: freezeNow(t), from: nx ? nx.spawn_at - 30 * MINUTE : null },
-      };
-    },
+    // The developers' server status (5.11; dev.js sends it, to developers
+    // only: it carries the next spawn's level and arena).
+    status() { return statusNow(); },
 
     // SIGTERM (5.2, 5.3): the final snapshot and the lease released in ONE
     // request, so the other process takes over at once instead of waiting
@@ -1296,6 +1622,8 @@ export function createWorldBoss(deps = {}) {
       if (stopped) return;
       stopped = true;
       for (const stop of stops) stop();
+      // The test arenas are never written (5.11): they simply stop.
+      if (stopTestBeat) { stopTestBeat(); stopTestBeat = null; }
       const h = held;
       const r = recovering;
       if (h && h.stopBeat) h.stopBeat();

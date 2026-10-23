@@ -325,6 +325,18 @@ run wb_schedule node test/wb_schedule.mjs
 # in-memory PostgREST (test/wb/fake-rest.mjs) and a stand-in push send on a
 # virtual clock, never a database or a push service.
 run wb_alerts node test/wb_alerts.mjs
+# The World Boss's Developer backend (spec 2.15, 5.11; Q12): only a linked
+# account whose id is in WB_DEV_IDS (App Review's in WB_REVIEW_IDS, for its
+# two commands), checked on every frame, ten frames a minute; a private test
+# boss that never counts, two at once, over by 15 minutes, and its test crowd
+# counting toward health, size and the merge; the server status with the
+# next level, labelled; the spawn move with its range, its refusal once the
+# alert is out and the 8-hour warning; the live boss ended with the escape,
+# no results and the joiners' streak day kept; the test alert to the
+# developer's own devices only. Headless: an in-memory PostgREST
+# (test/wb/fake-rest.mjs) and a stand-in push send on a virtual clock, never
+# a database or a push service.
+run wb_dev node test/wb_dev.mjs
 run golf_hazards node test/golf_hazards.mjs
 
 if [ "$REMOTE" = "1" ]; then
