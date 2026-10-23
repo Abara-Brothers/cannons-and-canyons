@@ -247,6 +247,12 @@ run squad node test/squad.mjs
   # the same stub harness.
   run cloud_save      node test/cloud_save.mjs
 run validate    bash tools/backup/test-validate.sh
+# The migration can be reversed (spec 13.5): each supabase/rollback/ script,
+# run after its migration on a throwaway PostgreSQL cluster in a scratch
+# directory, gives back the public schema line for line, keeps the rows that
+# were there and deletes the nudges = false devices. Never touches production;
+# SKIPS where there is no initdb (the CI runners).
+run rollback    bash tools/backup/migration-roundtrip.sh
 # The deploy freeze (spec 13.3): the rule in tools/hooks/freeze-check.mjs, its
 # command line, and the pre-push hook asking before the suite and again after
 # it. Headless: every /health it reads is a stub on this machine's own free
