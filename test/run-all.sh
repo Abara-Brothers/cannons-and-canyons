@@ -299,6 +299,14 @@ run wb_clock node test/wb_clock.mjs
 # terrain, no surface inside a Skyline gap, and the spans the arena redraws,
 # merged. Headless: public/wb/wb-world.js is pure.
 run wb_world node test/wb_world.mjs
+# The World Boss's database (spec 5.3, 5.10, 7.2-7.6): the probe of every
+# migration column, day rows two processes race to make, the alert claims and
+# the lease won once, a spawn never moved after its alert, results written
+# once per key and dropped only for a holder that is gone, the record fold
+# counting each event once, the retention sweep, and server.js's sbRest, which
+# never throws. Headless: an in-memory PostgREST (test/wb/fake-rest.mjs) and
+# stand-ins on this machine's own free ports, never a database.
+run wb_recovery node test/wb_recovery.mjs
 run golf_hazards node test/golf_hazards.mjs
 
 if [ "$REMOTE" = "1" ]; then

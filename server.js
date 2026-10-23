@@ -430,6 +430,54 @@ async function sbAdmin(method, path, body, prefer) {
   return text ? JSON.parse(text) : null;
 }
 
+// The World Boss's PostgREST call (plan S, R5). sbAdmin above throws
+// `sb METHOD STATUS` and throws the body away with it, which suits every one
+// of its callers: to each of them any failure is simply 'unavailable'. The
+// World Boss's writes cannot work that way. Design 7.3 must tell a results
+// row whose account was deleted during the fight (PostgREST answers 409 with
+// code 23503, a foreign key) apart from a timeout, so that it drops that one
+// row and writes the rest; the alert claims and the lease must tell "the
+// database said no" apart from "the database could not be asked", because
+// one ends a fight and the other must not. A thrown `sb POST 409` has
+// already thrown away the code that tells them apart.
+//
+// So this one ANSWERS instead of throwing: {ok, status, code, data}, where
+// code is PostgREST's own error code ('23503', '23505', '42703', ...) or
+// null, and data is the parsed body (the text itself when it is not JSON,
+// null when it is empty, as return=minimal answers). status 0 means there
+// was no answer: code 'network' for a timeout or a connection that failed,
+// 'body' for a body that cannot be sent. Nothing it is handed and nothing
+// it is answered makes it throw, so a caller that forgets a catch still
+// cannot take the process down. Its wait is bounded exactly as sbAdmin's is,
+// for sbAdmin's reason (RISK-014): every World Boss write goes through here.
+async function sbRest(method, path, body, prefer) {
+  let payload;
+  try { payload = body !== undefined ? JSON.stringify(body) : undefined; }
+  catch { return { ok: false, status: 0, code: 'body', data: null }; }
+  try {
+    const res = await fetch(`${SB_URL}/rest/v1${path}`, {
+      method,
+      headers: {
+        apikey: SB_SECRET,
+        Authorization: `Bearer ${SB_SECRET}`,
+        'Content-Type': 'application/json',
+        ...(prefer ? { Prefer: prefer } : {}),
+      },
+      ...(payload !== undefined ? { body: payload } : {}),
+      signal: AbortSignal.timeout(8000),
+    });
+    const text = await res.text();
+    let data = null;
+    if (text) {
+      try { data = JSON.parse(text); } catch { data = text; }
+    }
+    const code = !res.ok && data && typeof data === 'object' && typeof data.code === 'string' ? data.code : null;
+    return { ok: res.ok, status: res.status, code, data };
+  } catch {
+    return { ok: false, status: 0, code: 'network', data: null };
+  }
+}
+
 // A socket says hello with its account token: verify, remember. The userId
 // rides on the socket object, so a resumed seat keeps its identity as long
 // as the reconnecting socket says hello too (the client does, on every open).
