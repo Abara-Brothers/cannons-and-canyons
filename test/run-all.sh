@@ -307,6 +307,15 @@ run wb_world node test/wb_world.mjs
 # never throws. Headless: an in-memory PostgREST (test/wb/fake-rest.mjs) and
 # stand-ins on this machine's own free ports, never a database.
 run wb_recovery node test/wb_recovery.mjs
+# The World Boss's daily schedule (spec 5.3, 5.11, 13.3): the fixed Brisbane
+# day, the level weights, spawns uniform to the second and 8 h apart, the
+# first boss after the deploy, one row a day when two processes race, an
+# outage spawning 60 s after boot or marking the day missed, the 5-minute
+# alert sent once, the developer's spawn move, a restart never moving a
+# published spawn, the deploy freeze, a live fight across midnight, and no
+# level in what a player is told before the spawn. Headless: an in-memory
+# PostgREST (test/wb/fake-rest.mjs) on a virtual clock, never a database.
+run wb_schedule node test/wb_schedule.mjs
 run golf_hazards node test/golf_hazards.mjs
 
 if [ "$REMOTE" = "1" ]; then
