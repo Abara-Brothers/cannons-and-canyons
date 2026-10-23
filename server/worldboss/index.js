@@ -48,9 +48,11 @@
 //   sockets()                every socket of the server, for a broadcast.
 // WorldBoss = { start, route, onHello, onAuth, onSignOut, onClose, leaveFor,
 //   inFight, resolveWbHandle, onDeviceAccount, health, verdict, status,
-//   shutdown }, each described where it is written. route('record' and
-//   'carry') and onDeviceAccount are filled in by S19, 'dev' by S22, and the
-//   alerts' call sites by S21.
+//   shutdown }, each described where it is written. A guest's rows moving to
+//   their account (7.4, S19) come through three of them: route('record') and
+//   route('carry'), onAuth (a linked account's hello carrying a carry key, its
+//   wbCarry) and onDeviceAccount (server/reservations.js's hook). route('dev')
+//   is filled in by S22, and the alerts' call sites by S21.
 //
 // Unlike the parts, this file is not pure: it runs on the timers it is given
 // and on the database's answers. It still reads the time only through
@@ -62,7 +64,7 @@ import { createScheduler, brisbaneDay } from './schedule.js';
 import { createEvent, restoreEvent, jsonbSize } from './event.js';
 import { snapshotClockLeft } from './fight.js';
 import { createOut, stateFrame } from './protocol.js';
-import { foldRecord, newRecord } from './score.js';
+import { foldRecord, newRecord, recordView } from './score.js';
 import { BOSSES, ARENA_CAP, ARENAS_MAX, ENTRANCE_MS, CLOCK_MS, DRIVE_TICK_MS } from '../../public/wb/wb-const.js';
 
 // ---- The values the spec gives (5.2, 5.3, 5.9, 5.10, 7.3, 7.5, 7.6) --------------------
@@ -117,6 +119,14 @@ const PLAYED_BACK_DAYS = 400;
 // PROPOSAL (plan S): a failure that recurs every second (the schedule's,
 // while the database is down) is reported at most once in 10 minutes.
 const REPORT_EVERY_MS = 10 * MINUTE;
+const CARRY_MAX = 64;               // 5.2: the hello's wbCarry is at most 64 characters
+// PROPOSAL (plan S): a carry key the database could not take in is tried
+// three times in all, 10 s apart. The player's page sends it once (7.4), so
+// one failed request would otherwise leave their record on the guest account
+// they have just left; the key works for 10 minutes, and a move half made is
+// made again from where it stopped (persist.js).
+const CARRY_TRIES = 3;
+const CARRY_RETRY_MS = 10 * SECOND;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LIVE_STATES = new Set(['open', 'fighting', 'merging']);
@@ -411,9 +421,12 @@ export function createWorldBoss(deps = {}) {
   }
   // A player's record, read when they first sit down in the event (R15):
   // the row, a new record when they have none, or null when the read fails
-  // (their card then shows no achievements rather than a guess).
+  // (their card then shows no achievements rather than a guess). An
+  // account's rows still on a reservation it holds are caught up first
+  // (7.4 step 3), so the card shows them.
   async function loadRecord(identity) {
     try {
+      await catchUpFor(identity);
       const got = await persist.loadRecords([identity]);
       return got.get(identity) || newRecord();
     } catch { return null; }
@@ -672,7 +685,7 @@ export function createWorldBoss(deps = {}) {
   function finishWrites({ id, day, rows, joiners, heldIds, cancelled, firstAt }) {
     const job = { evId: id, kind: 'end', step: 1, firstAt };
     job.run = async () => {
-      if (job.step === 1) { await fold(id, day, rows, cancelled ? joiners : rows.map(identityOfRow), heldIds); job.step = 2; }
+      if (job.step === 1) { await asFold(() => fold(id, day, rows, cancelled ? joiners : rows.map(identityOfRow), heldIds)); job.step = 2; }
       if (job.step === 2) { await persist.clearPending(id); job.step = 3; }
       if (job.step === 3) { if (!cancelled) await persist.setState(id, 'ended'); job.step = 4; }
     };
@@ -727,6 +740,142 @@ export function createWorldBoss(deps = {}) {
     report('worldBossWrites', new Error(`event ${evId}: its results could not be saved within 24 hours and were dropped`));
     try { await persist.clearPending(evId); } catch { /* the retention sweep empties it */ }
     try { await persist.setState(evId, 'ended'); } catch { /* the next process to find it finishing ends it */ }
+  }
+
+  // ---- A guest's rows move to their account (7.4, answer 20) -----------------------------
+  // Four ways in, each one move of persist.js (which says how a move is made
+  // safe to repeat and to race): onDeviceAccount (a claim by an account that
+  // presented a device's secret), the catch-up before every load of an
+  // account's record (the record frame, and a seat's record at sitting
+  // down), the carry frame (a guest account about to sign out asks for a
+  // key) and a linked account's hello carrying that key (onAuth).
+  //
+  // A MOVE NEVER RUNS BESIDE A FOLD. The event's fold (7.3) reads its
+  // players' records, works out each one's, and writes them back with an
+  // upsert; a move reads records, takes one and writes another. PostgREST can
+  // lock neither, so run side by side, a fold that read a guest's record just
+  // before a move took it writes it back just after (the upsert makes the row
+  // again), and the next catch-up adds to the account a record it already
+  // holds: a fight counted twice, which 7.3 forbids. So in this process a fold
+  // waits for the moves already running and a move waits for a running fold;
+  // moves into one account also run one after the other. Both are rare and
+  // short, so neither waits long. (Two processes overlap only for the minute
+  // of a deploy; a fold there would also need a sign-in in the same second.)
+  const chains = new Map();          // account id -> its last move, settled
+  const moving = new Set();          // the moves running now
+  let folding = null;                // the fold running now: settles when it is done
+  function asMove(userId, fn) {
+    const before = chains.get(userId);
+    const run = (async () => {
+      if (before) await before;
+      while (folding) await folding;
+      // Counted as running from this very turn, before fn starts, so a fold
+      // that begins in between waits for it.
+      const job = Promise.resolve().then(fn);
+      moving.add(job);
+      try { return await job; } finally { moving.delete(job); }
+    })();
+    const tail = run.then(noop, noop);
+    chains.set(userId, tail);
+    tail.then(() => { if (chains.get(userId) === tail) chains.delete(userId); });
+    return run;
+  }
+  // A fold never starts a move: the move would wait for the fold, which
+  // waits for it. So the fold catches nothing up. It needs no catch-up
+  // either: a guest's rows still on a reservation hold their own counts,
+  // and the next catch-up adds them to the account's record.
+  async function asFold(fn) {
+    while (folding) await folding;
+    let done = noop;
+    const mine = new Promise((r) => { done = r; });
+    folding = mine;
+    try {
+      await Promise.allSettled([...moving]);
+      return await fn();
+    } finally {
+      if (folding === mine) folding = null;
+      done();
+    }
+  }
+  const accountOf = (ws) => (ws && typeof ws.userId === 'string' && UUID.test(ws.userId) ? ws.userId.toLowerCase() : null);
+
+  // 7.4 step 3: an account's rows still on a reservation it holds (a hook
+  // that failed, a race) are folded in before its record is loaded. A
+  // catch-up that fails is reported and the load goes on: the next one
+  // catches up.
+  async function catchUpFor(identity) {
+    if (typeof identity !== 'string' || !identity.startsWith('u:') || !UUID.test(identity.slice(2))) return;
+    const id = identity.slice(2).toLowerCase();
+    try { await asMove(id, () => persist.catchUp(id)); } catch (e) { reportOnce('worldBossMove', e); }
+  }
+
+  // The record frame (5.9; the Service record): the record of the socket's
+  // identity as it is now, through recordView (never its key, its id, the
+  // last event folded or a carry key). A player with no record yet is shown
+  // an empty one, so a page never goes on showing an earlier account's copy;
+  // null when the socket has no identity, the record cannot be read, or the
+  // socket became someone else meanwhile (the page then shows its own last
+  // copy). PROPOSAL (plan S): one record and one carry at a time per socket;
+  // a frame that comes while one is being answered is answered by it.
+  const asking = { record: new WeakSet(), carry: new WeakSet() };
+  async function sendRecord(ws) {
+    if (asking.record.has(ws)) return;
+    asking.record.add(ws);
+    let identity = null;
+    let rec = null;
+    try {
+      identity = deps.identityOf(ws);
+      if (typeof identity === 'string') {
+        await catchUpFor(identity);
+        const got = await persist.loadRecords([identity]);
+        rec = recordView(got.get(identity) || newRecord());
+        if (deps.identityOf(ws) !== identity) rec = null;
+      }
+    } catch (e) {
+      reportOnce('worldBossRecord', e);
+      rec = null;
+    } finally { asking.record.delete(ws); }
+    if (!stopped) notice(ws, { op: 'record', rec });
+  }
+
+  // The carry frame (7.4 step 4): a guest account about to sign out (to sign
+  // in to an account it cannot be linked to) asks for a key that carries its
+  // World Boss rows across. Only a guest account, as its hello verified it,
+  // with World Boss data gets one; anybody else is answered key null.
+  async function sendCarry(ws) {
+    if (asking.carry.has(ws)) return;
+    asking.carry.add(ws);
+    let key = null;
+    try {
+      const id = ws.isGuest === true ? accountOf(ws) : null;
+      if (id) key = await asMove(id, () => persist.setCarry(id));
+    } catch (e) {
+      reportOnce('worldBossCarry', e);
+      key = null;
+    } finally { asking.carry.delete(ws); }
+    if (!stopped) notice(ws, { op: 'carry', key: typeof key === 'string' ? key : null });
+  }
+
+  // The key comes back on the next verified hello of a LINKED account
+  // (ws.wbCarry, at most 64 characters, server.js), read here once. A
+  // guest's hello never takes a key (7.4: only into a linked account), and
+  // leaves it where it is. persist.js refuses a key that is unknown, used,
+  // expired or the account's own.
+  function carryIn(ws) {
+    if (!ws || ws.wbCarry === undefined || ws.wbCarry === null || ws.isGuest !== false) return;
+    if (mode !== 'on' || stopped) return;
+    const key = ws.wbCarry;
+    ws.wbCarry = null;
+    const to = accountOf(ws);
+    if (!to || typeof key !== 'string' || key.length > CARRY_MAX) return;
+    takeCarry(key, to, 1);
+  }
+  function takeCarry(key, to, n) {
+    asMove(to, () => persist.takeCarry(key, to)).catch((e) => {
+      if (stopped) return;
+      if (n >= CARRY_TRIES) { report('worldBossCarry', e); return; }
+      timers.after(CARRY_RETRY_MS, () => { takeCarry(key, to, n + 1); });
+    });
   }
 
   // ---- Reading the lease, taking it over, resuming (5.3, 5.10) --------------------------------
@@ -964,23 +1113,27 @@ export function createWorldBoss(deps = {}) {
         else if (op === 'fire' && (recovering || elsewhere)) notice(ws, { op: 'busy', why: 'recovering' });
         return;
       }
-      // S19 answers record and carry, and S22 the developer frames; until
-      // then each is answered as for a player with none.
-      if (op === 'record') { notice(ws, { op: 'record', rec: null }); return; }
-      if (op === 'carry') { notice(ws, { op: 'carry', key: null }); return; }
+      if (op === 'record') { sendRecord(ws).catch((e) => report('worldBossRecord', e)); return; }
+      if (op === 'carry') { sendCarry(ws).catch((e) => report('worldBossCarry', e)); return; }
+      // S22 answers the developer frames; until then each is answered as for
+      // a player who is not one.
       if (op === 'dev') notice(ws, { op: 'dev', cmd: typeof msg.cmd === 'string' ? msg.cmd.slice(0, 32) : null, ok: false, error: 'forbidden' });
     },
 
     // 5.2: every wb1 hello is sent the state at once, with or without a
     // token. After the hello's account is verified the state is sent again
     // only if the developer role changed (onAuth), and a sign-in or out
-    // mid-fight leaves the seat to the identity it was.
+    // mid-fight leaves the seat to the identity it was. A linked account's
+    // verified hello may also bring a guest account's carry key (7.4).
     onHello(ws) {
       if (!wb1(ws) || stopped) return;
       roles.set(ws, mode === 'on' ? roleOf(ws) : null);
       out.one(ws, stateFor(ws, now()));
     },
-    onAuth(ws) { authChanged(ws); },
+    onAuth(ws) {
+      authChanged(ws);
+      carryIn(ws);
+    },
     onSignOut(ws) { authChanged(ws); },
     // A socket that closed keeps its seat 60 s (2.18).
     onClose(ws) {
@@ -1012,8 +1165,17 @@ export function createWorldBoss(deps = {}) {
       }
       return null;
     },
-    // S19: a device's World Boss rows move to its account.
-    async onDeviceAccount() {},
+    // server/reservations.js's hook (7.4): a verified account presented the
+    // secret of a device's row with no account on it, so the World Boss rows
+    // kept against that row move to the account. It never throws: a move
+    // that fails is reported, and the next claim, or the account's next
+    // catch-up, makes it again. Nothing runs while the module is not on.
+    async onDeviceAccount(devId, userId) {
+      const id = typeof devId === 'string' && /^[1-9][0-9]{0,15}$/.test(devId) ? Number(devId) : devId;
+      const to = typeof userId === 'string' && UUID.test(userId) ? userId.toLowerCase() : null;
+      if (mode !== 'on' || stopped || !(Number.isSafeInteger(id) && id > 0) || !to) return;
+      try { await asMove(to, () => persist.moveGuest(id, to)); } catch (e) { reportOnce('worldBossMove', e); }
+    },
 
     // /health's worldBoss (5.13). The level is here only while an event is
     // live (house rule 28); nextSpawnAt is ISO 8601 UTC or null (R14).

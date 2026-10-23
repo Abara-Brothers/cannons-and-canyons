@@ -33,11 +33,24 @@
 // sockets with nothing written, as a crash would. What a player would see is
 // read from the frames their socket was sent (a resumed fight's snap, the end
 // card), and what the database holds from the fake's own rows.
+//
+// PART 3, THE GUEST MOVE (task S19; spec 7.4, answer 20). A player's World
+// Boss rows follow them to their account on every kind of sign-in. Its 6
+// cases run the name desk server.js runs (server/reservations.js over
+// server/store.js) on the same fake database as the runtime, its
+// onDeviceAccount hook handed the runtime's as S23 wires it, so a claim is
+// the sign-in; the carry key goes out in a carry frame and comes back on a
+// linked account's verified hello (ws.wbCarry, read in onAuth). What moved is
+// read from the fake's own rows and the record frame, and every move is run
+// twice: the second finds nothing to move.
 import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { makeSuite, makeClock, KIT_RACK } from './wb/kit.mjs';
 import { createFakeRest } from './wb/fake-rest.mjs';
-import { resultRow, newRecord, foldRecord } from '../server/worldboss/score.js';
+import { resultRow, newRecord, foldRecord, mergeRecords, recordView } from '../server/worldboss/score.js';
+import { createReservations, hashSecret } from '../server/reservations.js';
+import { createStore } from '../server/store.js';
 import { brisbaneDay } from '../server/worldboss/schedule.js';
 import { createOut } from '../server/worldboss/protocol.js';
 import * as STUB from './fixtures/wb-script-stub.mjs';
@@ -89,9 +102,9 @@ function world({ migrated = true } = {}) {
   const reports = [];
   return { clock, fake, reports };
 }
-async function proc(w) {
+async function proc(w, rest = w.fake.rest) {
   const { createPersist } = await need();
-  return createPersist({ rest: w.fake.rest, now: w.clock.now, report: (kind, err) => w.reports.push([kind, err.message]) });
+  return createPersist({ rest, now: w.clock.now, report: (kind, err) => w.reports.push([kind, err.message]) });
 }
 const dayMs = (day) => Date.parse(`${day}T00:00:00Z`);
 const draw = (offset = 3 * H, level = 2) => (day) => ({ spawn_at: dayMs(day) + offset, level });
@@ -742,14 +755,17 @@ function rworld({ migrated = true } = {}) {
 // One server process: the runtime as server.js builds it (S23), on the
 // world's database and clock. Every request it makes is kept in calls (with
 // the moment it was made); fail(method, path, body), when set, answers a
-// request 503 instead of passing it on, as a database that refuses it would.
+// request 503 instead of passing it on, as a database that refuses it would;
+// gate(method, path, body), when set, is waited for before a request is
+// passed on, so a case can hold one request in flight (part 3).
 // sock(identity, name, {caps}) is a socket that has said hello (the runtime
 // is told of every one; it must send World Boss frames only to wb1 ones);
 // player(n) is the account u:NN's socket, the account made in auth.users.
 async function rproc(W, { boot = BOOT_A, env = {}, tuning = TUNING } = {}) {
   const { createWorldBoss } = await import(INDEX);
-  const p = { boot, socks: [], who: new Map(), names: new Map(), caps: [], calls: [], fail: null, draw: 7, dead: false };
+  const p = { boot, socks: [], who: new Map(), names: new Map(), caps: [], calls: [], fail: null, gate: null, draw: 7, dead: false };
   const rest = async (method, path, body, prefer) => {
+    if (p.gate) await p.gate(method, path, body);
     p.calls.push({ method, path, body: body === undefined ? undefined : JSON.parse(JSON.stringify(body)), prefer: prefer || null, at: W.clock.now() });
     if (p.fail && p.fail(method, path, body)) { await null; return { ok: false, status: 503, code: null, data: null }; }
     return W.fake.rest(method, path, body, prefer);
@@ -1653,6 +1669,563 @@ t.case('score card names a player who left before the restart', async () => {
   eq(B.wb.resolveWbHandle(yb, { ev: D.id, arena: 1, h: end.card.rows[0][0] }), null, 'and not 30 minutes after the end');
   const res = W.fake.tables.world_boss_results.filter((row) => row.event_id === D.id);
   eq(res.map((row) => [row.user_id, row.shots]).sort(), [[UUID(1), 1], [UUID(2), 0]], 'and both have their results row, with their numbers');
+});
+
+// ---- Part 3: the guest move (task S19) ----------------------------------------------
+
+const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+// Every request a move started, answered: the fake answers in the turn after a
+// request, so a few turns see a move of any length through.
+async function drain() { for (let i = 0; i < 20; i++) await settle(); }
+
+// The name desk server.js runs (server/reservations.js over server/store.js),
+// on the world's database, its guest-move hook the runtime's as S23 wires it
+// (onDeviceAccount: (devId, userId) => worldBoss.onDeviceAccount(devId,
+// userId)). Each hook's promise is kept so a case can wait for the move it
+// started (the desk itself never waits for one). checkName stands in for the
+// guidelines, which reserve.mjs holds the desk to, and no chosen callsign
+// stands in the way of a name.
+async function nameDesk(W, A) {
+  const sbAdmin = async (method, path, body, prefer) => {
+    const r = await W.fake.rest(method, path, body, prefer);
+    if (!r.ok) throw new Error(`sb ${method} ${r.status}`);
+    return r.data;
+  };
+  const d = { hooks: [], errors: [] };
+  d.res = createReservations({
+    store: createStore({ sbAdmin }), chosenState: () => 'free', now: W.clock.now, schedule: () => () => {},
+    checkName: (raw) => {
+      const n = String(raw || '').trim();
+      return n.length >= 3 && n.length <= 16 ? { ok: true, name: n, key: n.toLowerCase() } : { ok: false, error: 'length' };
+    },
+    onDeviceAccount: (devId, userId) => {
+      const p = A.wb.onDeviceAccount(devId, userId);
+      d.hooks.push([devId, userId, p]);
+      return p;
+    },
+    onError: (e) => d.errors.push(String((e && e.message) || e)),
+  });
+  await d.res.refresh();
+  d.moved = async () => { await Promise.all(d.hooks.map((h) => h[2])); await drain(); };
+  d.calls = () => d.hooks.map(([devId, userId]) => [devId, userId]);
+  return d;
+}
+
+// A past day's ended event, for results rows to point at.
+async function pastEvent(W, day, level = 2) {
+  const r = await W.fake.rest('POST', '/world_boss_events?select=id', { day, spawn_at: `${day}T02:00:00Z`, level, state: 'ended' }, 'return=representation');
+  if (!r.ok) throw new Error(`seeding an event failed: ${r.status} ${r.code}`);
+  return r.data[0].id;
+}
+async function putResults(W, rows) {
+  const r = await W.fake.rest('POST', '/world_boss_results', rows, 'return=minimal');
+  if (!r.ok) throw new Error(`seeding results failed: ${r.status} ${r.code}`);
+}
+// A record as a fold leaves one: newRecord() with o over it, kept against the
+// identity's account or reservation. Answers the record as written.
+const holderCols = (identity) => (identity.startsWith('u:') ? { user_id: identity.slice(2) } : { reservation_id: Number(identity.slice(2)) });
+async function putRecord(W, identity, o) {
+  const rec = { ...newRecord(), ...o };
+  const r = await W.fake.rest('POST', '/world_boss_records', { ...rec, ...holderCols(identity) }, 'return=minimal');
+  if (!r.ok) throw new Error(`seeding a record failed: ${r.status} ${r.code}`);
+  return rec;
+}
+const recordAt = (W, identity) => {
+  const h = holderCols(identity);
+  return W.fake.tables.world_boss_records.find((r) => (h.user_id ? r.user_id === h.user_id : r.reservation_id === h.reservation_id)) || null;
+};
+// What a record says, as the record frame shows it, and the last event folded.
+const shown = (rec) => (rec ? { ...recordView(rec), last_event_id: rec.last_event_id } : null);
+// Every results row as [event, arena, holder, damage], in that order.
+const ledger = (W) => rowsOf(W).map((r) => [r.event_id, r.arena, holderOf(r), r.damage])
+  .sort((a, b) => a[0] - b[0] || a[1] - b[1] || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0));
+const wbTables = (W) => JSON.stringify([W.fake.tables.world_boss_results, W.fake.tables.world_boss_records]);
+const NOTHING = { results: 0, summed: 0, record: null };
+// A socket of an account, as server.js leaves one after its hello: its
+// account and whether that account is a guest (anonymous).
+function acctSock(p, n, name, isGuest) {
+  const ws = p.sock(ID(n), name);
+  ws.userId = UUID(n);
+  ws.isGuest = isGuest;
+  return ws;
+}
+
+t.case('guest move: the reservation moves', async () => {
+  const W = rworld();
+  const A = await rproc(W);
+  const D = await nameDesk(W, A);
+  const P = await proc(W);
+  // A player with no account yet: their device's name, and the World Boss
+  // rows kept against it (two fights, and the record they were folded into).
+  const g = await D.res.claim({ name: 'Rust Vandal' });
+  const R = g.row.id;
+  const e1 = await pastEvent(W, '2026-10-01', 2);
+  const e2 = await pastEvent(W, '2026-10-02', 3);
+  await putResults(W, [result(e1, 1, `r:${R}`, { damage: 4000 }), result(e2, 2, `r:${R}`, { level: 3, damage: 900, credit: false })]);
+  const before = await putRecord(W, `r:${R}`, {
+    joined: 2, kills: 1, kills_l2: 1, best_damage: 4000, weak_hits: 4, volleys: 2, streak: 2, best_streak: 2,
+    last_day: '2026-10-02', best_level: 2, achievements: { wb_first: '2026-10-01T02:05:00.000Z', wb_l2: '2026-10-01T02:15:00.000Z' }, last_event_id: e2,
+  });
+  const fresh = A.player(42);
+  A.send(fresh, { op: 'record' });
+  const nobody = A.sock(null, null);
+  A.send(nobody, { op: 'record' });
+  await drain();
+  eq(lastOf(fresh, 'record'), { type: 'wb', op: 'record', rec: recordView(newRecord()) }, 'an account with no record yet is shown an empty one');
+  eq(lastOf(nobody, 'record'), { type: 'wb', op: 'record', rec: null }, 'a socket with no identity is answered null');
+  // Their first save makes them an account: the claim after it moves the
+  // device's row to the account, and its World Boss rows go with it.
+  const u = user(W, 41);
+  const m = await D.res.claim({ userId: UUID(41), linked: false, secret: g.secret, name: 'Rust Vandal' });
+  await D.moved();
+  eq(D.calls(), [[R, UUID(41)]], 'the claim hands the runtime the device\'s row and the account, once');
+  ok(m.ok && m.name === 'Rust Vandal' && m.row.user_id === UUID(41), 'the name moved to the account, as it always has');
+  eq(ledger(W), [[e1, 1, u, 4000], [e2, 2, u, 900]], 'both results rows are the account\'s now, with their numbers');
+  ok(rowsOf(W).every((r) => r.reservation_id === null), 'and none keeps the reservation');
+  eq(W.fake.tables.world_boss_records.length, 1, 'one record');
+  eq(shown(recordAt(W, u)), shown(before), 'the record is the account\'s now, every number as it was');
+  eq(recordAt(W, `r:${R}`), null, 'nothing is left on the reservation');
+  const ws = A.sock(u, 'Rust Vandal');
+  A.send(ws, { op: 'record' });
+  A.send(ws, { op: 'record' });
+  await drain();
+  eq(lastOf(ws, 'record'), { type: 'wb', op: 'record', rec: recordView(before) }, 'the record frame shows the moved record, its view and nothing else');
+  eq(ofOp(ws, 'record').length, 1, 'a second record frame sent while the first is answered is answered by it');
+  // A socket that becomes someone else while its record is read (a sign-out)
+  // is not shown that record.
+  A.send(ws, { op: 'record' });
+  A.who.set(ws, null);
+  await drain();
+  eq(lastOf(ws, 'record').rec, null, 'a socket that is someone else by the answer is answered null');
+  A.who.set(ws, u);
+  // Twice: a second move finds nothing, directly or through the runtime.
+  const was = wbTables(W);
+  eq(await P.moveGuest(R, UUID(41)), NOTHING, 'a second move finds nothing to move');
+  await A.wb.onDeviceAccount(R, UUID(41));
+  eq(wbTables(W), was, 'and changes nothing, through the runtime too');
+  // The device's secret came off its row with the move, so a later claim
+  // from that device is the account's alone and calls no hook.
+  await D.res.claim({ userId: UUID(41), linked: false, secret: g.secret, name: 'Rust Vandal' });
+  await D.moved();
+  eq(D.calls().length, 1, 'a later claim from the device calls no hook: its row is the account\'s');
+  eq(W.reports.filter((x) => /worldBoss(Move|Record)/.test(x[0])), [], 'nothing was reported');
+  // Under the kill switch (WORLD_BOSS=off) nothing runs: the hook and a
+  // carry key move nothing, ask the database nothing and report nothing.
+  const off = await rproc(W, { boot: BOOT_C, env: { WORLD_BOSS: 'off' } });
+  const g2 = await D.res.claim({ name: 'Idle Pike' });
+  await putResults(W, [result(e1, 2, `r:${g2.row.id}`, { damage: 10 })]);
+  await off.wb.onDeviceAccount(g2.row.id, UUID(41));
+  const os = acctSock(off, 41, 'Rust Vandal', false);
+  os.wbCarry = 'k'.repeat(43);
+  off.wb.onAuth(os);
+  await drain();
+  eq([off.calls.length, rowsOf(W, (r) => r.reservation_id === g2.row.id).length, W.reports.filter((x) => x[2] === BOOT_C)], [0, 1, []],
+    'while off, a device\'s rows stay where they are, with no request and no report');
+});
+
+t.case('guest move: the account already has a reservation', async () => {
+  const W = rworld();
+  const A = await rproc(W);
+  const D = await nameDesk(W, A);
+  // An account with a name of its own, signing in on a new phone that has
+  // played as a guest: the phone's reservation stays the phone's (the
+  // account keeps its own name), and the phone's World Boss rows still move.
+  const u = user(W, 43);
+  const own = await D.res.claim({ userId: UUID(43), linked: true, name: 'Cobalt Ranger' });
+  const g = await D.res.claim({ name: 'Dusty Lark' });
+  const R = g.row.id;
+  const e1 = await pastEvent(W, '2026-10-01', 2);
+  const e2 = await pastEvent(W, '2026-10-02', 3);
+  const e3 = await pastEvent(W, '2026-10-03', 2);
+  await putResults(W, [result(e1, 1, u, { damage: 2000 }), result(e2, 1, `r:${R}`, { level: 3, damage: 3000 }), result(e3, 2, `r:${R}`, { damage: 500, credit: false })]);
+  const mine = await putRecord(W, u, {
+    joined: 1, kills: 1, kills_l2: 1, best_damage: 2000, weak_hits: 1, volleys: 0, streak: 1, best_streak: 1, last_day: '2026-10-01', best_level: 2,
+    achievements: { wb_first: '2026-10-01T02:05:00.000Z', wb_credit: '2026-10-01T02:15:00.000Z' }, last_event_id: e1,
+  });
+  const theirs = await putRecord(W, `r:${R}`, {
+    joined: 2, kills: 1, kills_l3: 1, best_damage: 3000, weak_hits: 6, volleys: 3, streak: 2, best_streak: 2, last_day: '2026-10-03', best_level: 3,
+    achievements: { wb_first: '2026-10-02T02:05:00.000Z', wb_l3: '2026-10-02T02:15:00.000Z' }, last_event_id: e3,
+  });
+  const m = await D.res.claim({ userId: UUID(43), linked: true, secret: g.secret, name: 'Dusty Lark' });
+  await D.moved();
+  eq(D.calls(), [[R, UUID(43)]], 'the claim that finds the account\'s own row still hands the runtime the phone\'s row');
+  ok(own.ok && m.ok && m.name === 'Cobalt Ranger', 'the account is answered with its own name');
+  const dev = W.fake.tables.name_reservations.find((r) => r.id === R);
+  ok(!!dev && dev.user_id === null && dev.secret_hash === hashSecret(g.secret) && dev.name === 'Dusty Lark', 'the phone\'s reservation stays as it is');
+  eq(ledger(W), [[e1, 1, u, 2000], [e2, 1, u, 3000], [e3, 2, u, 500]], 'every results row is the account\'s');
+  const rec = recordAt(W, u);
+  eq(shown(rec), shown(mergeRecords(mine, theirs)), 'the phone\'s record is folded into the account\'s (7.4)');
+  ok(!!rec && rec.joined === 3 && rec.kills === 2 && rec.best_damage === 3000 && rec.weak_hits === 7 && rec.streak === 2 && rec.best_streak === 2
+    && rec.last_day === '2026-10-03' && rec.best_level === 3 && rec.last_event_id === e3,
+    'counters summed, bests and badge the higher, the streak of the later day, last_event_id the larger');
+  eq(rec && rec.achievements, { wb_first: '2026-10-01T02:05:00.000Z', wb_credit: '2026-10-01T02:15:00.000Z', wb_l3: '2026-10-02T02:15:00.000Z' }, 'achievements united, each at its earliest date');
+  eq(recordAt(W, `r:${R}`), null, 'and the phone\'s record is deleted');
+  // Twice: the phone's row is still the phone's, so its next claim calls the
+  // hook again, and the move finds nothing.
+  const was = wbTables(W);
+  await D.res.claim({ userId: UUID(43), linked: true, secret: g.secret, name: 'Dusty Lark' });
+  await D.moved();
+  eq(D.calls().length, 2, 'the next claim from the phone calls the hook again');
+  eq(wbTables(W), was, 'and finds nothing left to move');
+  // A merged record that cannot be written puts the phone's record back, so
+  // nothing is lost, and the next sign-in folds it in once.
+  const u2 = user(W, 44);
+  await D.res.claim({ userId: UUID(44), linked: true, name: 'Basalt Heron' });
+  const g2 = await D.res.claim({ name: 'Ember Stoat' });
+  const R2 = g2.row.id;
+  const mine2 = await putRecord(W, u2, { joined: 4, best_damage: 100, last_day: '2026-10-01', last_event_id: e1 });
+  const theirs2 = await putRecord(W, `r:${R2}`, { joined: 1, kills: 1, kills_l2: 1, best_damage: 800, last_day: '2026-10-03', best_level: 2, last_event_id: e3 });
+  W.fake.failNext(503, null, { method: 'PATCH', path: /^\/world_boss_records\?id=eq\./ });
+  await D.res.claim({ userId: UUID(44), linked: true, secret: g2.secret, name: 'Ember Stoat' });
+  await D.moved();
+  ok(W.reports.some((x) => x[0] === 'worldBossMove'), 'the failed move is reported');
+  eq(shown(recordAt(W, `r:${R2}`)), shown(theirs2), 'the phone\'s record is back, as it was');
+  eq(shown(recordAt(W, u2)), shown(mine2), 'and the account\'s is unchanged');
+  await D.res.claim({ userId: UUID(44), linked: true, secret: g2.secret, name: 'Ember Stoat' });
+  await D.moved();
+  eq(shown(recordAt(W, u2)), shown(mergeRecords(mine2, theirs2)), 'the next sign-in folds it in');
+  eq(recordAt(W, `r:${R2}`), null, 'once');
+  ok(W.reports.every((x) => !String(x[1]).includes(UUID(44))), 'a report names no account');
+});
+
+t.case('guest move: linked account with a chosen callsign', async () => {
+  const W = rworld();
+  const A = await rproc(W);
+  const D = await nameDesk(W, A);
+  const P = await proc(W);
+  // A linked account with a chosen callsign signs in on a device that has
+  // played as a guest. Its claim answers the callsign and returns before it
+  // ever looked at the device's row, so the hook is called ahead of that.
+  const u = user(W, 45);
+  const g = await D.res.claim({ name: 'Ashen Wolf' });
+  const R = g.row.id;
+  const e1 = await pastEvent(W, '2026-10-01', 1);
+  const e2 = await pastEvent(W, '2026-10-02', 4);
+  await putResults(W, [result(e1, 3, `r:${R}`, { level: 1, damage: 1200 }), result(e2, 1, `r:${R}`, { level: 4, damage: 60, credit: false })]);
+  const before = await putRecord(W, `r:${R}`, { joined: 2, kills: 1, kills_l1: 1, best_damage: 1200, streak: 2, best_streak: 2, last_day: '2026-10-02', best_level: 1, achievements: { wb_first: '2026-10-01T02:05:00.000Z' }, last_event_id: e2 });
+  const c = await D.res.claim({ userId: UUID(45), linked: true, chosen: 'Marguerite Vale', secret: g.secret, name: 'Ashen Wolf' });
+  await D.moved();
+  ok(c.ok && c.chosen === true && c.name === 'Marguerite Vale' && c.row === null, 'the claim is answered with the chosen callsign, as before');
+  eq(D.calls(), [[R, UUID(45)]], 'and the hook was called before that early return');
+  const dev = W.fake.tables.name_reservations.find((r) => r.id === R);
+  ok(!!dev && dev.user_id === null && dev.secret_hash === hashSecret(g.secret), 'the device\'s reservation stays the device\'s');
+  eq(ledger(W), [[e1, 3, u, 1200], [e2, 1, u, 60]], 'its results rows are the account\'s');
+  eq(shown(recordAt(W, u)), shown(before), 'its record is the account\'s (the account had none)');
+  eq(recordAt(W, `r:${R}`), null, 'nothing is left on the reservation');
+  // Twice: the next claim calls the hook again, and finds nothing.
+  const was = wbTables(W);
+  await D.res.claim({ userId: UUID(45), linked: true, chosen: 'Marguerite Vale', secret: g.secret, name: 'Ashen Wolf' });
+  await D.moved();
+  eq(D.calls().length, 2, 'the next claim calls the hook again');
+  eq(wbTables(W), was, 'and the move finds nothing');
+  eq(await P.moveGuest(R, UUID(45)), NOTHING, 'nothing, directly too');
+});
+
+t.case('guest move: the carry key across a sign-out', async () => {
+  const W = rworld();
+  const A = await rproc(W);
+  const P = await proc(W);
+  const e1 = await pastEvent(W, '2026-10-01', 2);
+  const e2 = await pastEvent(W, '2026-10-02', 2);
+  const e3 = await pastEvent(W, '2026-10-03', 3);
+  // A guest account (anonymous) with World Boss rows: two fights and its
+  // record, and one fight still on the name reservation it holds (left
+  // there by a hook that failed).
+  const G = user(W, 46);
+  const rG = await reservation(W, 46, UUID(46));
+  await putResults(W, [result(e1, 1, G, { damage: 1500 }), result(e2, 1, G, { damage: 2500 }), result(e3, 1, `r:${rG}`, { level: 3, damage: 700, credit: false })]);
+  const gRec = await putRecord(W, G, { joined: 2, kills: 2, kills_l2: 2, best_damage: 2500, streak: 2, best_streak: 2, last_day: '2026-10-02', best_level: 2, achievements: { wb_first: '2026-10-01T02:05:00.000Z' }, last_event_id: e2 });
+  const rRec = await putRecord(W, `r:${rG}`, { joined: 1, best_damage: 700, streak: 3, best_streak: 3, last_day: '2026-10-03', last_event_id: e3 });
+  // The existing linked account the player signs in to, with its own.
+  const L = user(W, 47);
+  await putResults(W, [result(e1, 2, L, { damage: 900 })]);
+  const lRec = await putRecord(W, L, { joined: 1, kills: 1, kills_l2: 1, best_damage: 900, streak: 1, best_streak: 1, last_day: '2026-10-01', best_level: 2, achievements: { wb_first: '2026-09-30T02:05:00.000Z' }, last_event_id: e1 });
+  // Just before signing out, the guest's page asks for a key.
+  const gs = acctSock(A, 46, 'Guest Tank', true);
+  A.send(gs, { op: 'carry' });
+  await drain();
+  const key = (lastOf(gs, 'carry') || {}).key;
+  ok(typeof key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(key), 'a guest account with World Boss data gets a key: 43 characters of base64url');
+  const kept = recordAt(W, G);
+  ok(!!kept && kept.carry_hash === sha256(key) && Date.parse(kept.carry_until) === W.clock.now() + 10 * MIN, 'its record keeps the key\'s SHA-256, and now + 10 minutes');
+  ok(!JSON.stringify(W.fake.tables).includes(key) && !JSON.stringify(A.calls).includes(key), 'and the key itself is never stored or sent to the database');
+  eq(rowsOf(W, (r) => r.reservation_id === rG).length + (recordAt(W, `r:${rG}`) ? 1 : 0), 0, 'the fight left on the guest account\'s reservation was caught up onto the account first, so the key carries it too');
+  // Signed out, and signed in to the linked account two minutes later: its
+  // first verified hello carries the key.
+  W.clock.advance(2 * MIN);
+  const ls = acctSock(A, 47, 'Linked Tank', false);
+  ls.wbCarry = key;
+  A.wb.onAuth(ls);
+  await drain();
+  ok(ls.wbCarry == null, 'the key is read once');
+  eq(ledger(W), [[e1, 1, L, 1500], [e1, 2, L, 900], [e2, 1, L, 2500], [e3, 1, L, 700]], 'every results row of the guest account is the linked account\'s');
+  eq(shown(recordAt(W, L)), shown(mergeRecords(lRec, mergeRecords(gRec, rRec))), 'the guest\'s record is folded into the account\'s');
+  ok(recordAt(W, L).carry_hash === null && recordAt(W, L).carry_until === null, 'the account\'s record holds no key');
+  eq(recordAt(W, G), null, 'the guest account\'s record is gone, and its key with it');
+  // Single use.
+  const was = wbTables(W);
+  eq(await P.takeCarry(key, UUID(47)), false, 'a second takeCarry is refused');
+  eq(await P.takeCarry(key, UUID(48)), false, 'into any account');
+  ls.wbCarry = key;
+  A.wb.onAuth(ls);
+  await drain();
+  eq(wbTables(W), was, 'and moves nothing');
+  // Ten minutes, to the millisecond.
+  const g2 = user(W, 49), g3 = user(W, 50);
+  const two = await putRecord(W, g2, { joined: 1, last_day: '2026-10-01', last_event_id: e1 });
+  await putRecord(W, g3, { joined: 1, best_damage: 50, last_day: '2026-10-01', last_event_id: e1 });
+  const s2 = acctSock(A, 49, 'Guest Two', true), s3 = acctSock(A, 50, 'Guest Three', true);
+  A.send(s2, { op: 'carry' });
+  A.send(s3, { op: 'carry' });
+  await drain();
+  const key2 = lastOf(s2, 'carry').key, key3 = lastOf(s3, 'carry').key;
+  ok(typeof key2 === 'string' && typeof key3 === 'string' && key2 !== key3, 'every key is new');
+  W.clock.advance(10 * MIN - 1);
+  // Into a linked account with no record: the guest's record becomes its own,
+  // and the key goes in the same write, so it can never move that record on.
+  const L2 = user(W, 60);
+  eq(await P.takeCarry(key3, UUID(60)), true, 'a key is good until its 10 minutes are up');
+  const moved3 = recordAt(W, L2);
+  ok(!!moved3 && moved3.best_damage === 50 && moved3.carry_hash === null && moved3.carry_until === null && !recordAt(W, g3),
+    'into an account with no record, the guest\'s record becomes the account\'s, without its key');
+  const L3 = user(W, 61);
+  eq(await P.takeCarry(key3, UUID(61)), false, 'so the key cannot move it on to a third account');
+  ok(!!recordAt(W, L2) && !recordAt(W, L3), 'which keeps it');
+  W.clock.advance(1);
+  eq(await P.takeCarry(key2, UUID(47)), false, 'and refused once they are');
+  eq(shown(recordAt(W, g2)), shown(two), 'an expired key moves nothing');
+  // The same account: linking a guest account keeps its id, so nothing moves.
+  const g4 = user(W, 51);
+  const four = await putRecord(W, g4, { joined: 3, last_day: '2026-10-02', last_event_id: e2 });
+  const s4 = acctSock(A, 51, 'Guest Four', true);
+  A.send(s4, { op: 'carry' });
+  await drain();
+  const key4 = lastOf(s4, 'carry').key;
+  eq(await P.takeCarry(key4, UUID(51)), false, 'a key never moves an account into itself');
+  eq(shown(recordAt(W, g4)), shown(four), 'its record stays');
+  // A guest's hello is not where a key is read: only a linked account's is.
+  const g5 = user(W, 52);
+  const s5b = acctSock(A, 52, 'Guest Five', true);
+  s5b.wbCarry = key4;
+  A.wb.onAuth(s5b);
+  await drain();
+  ok(!!recordAt(W, g4) && recordAt(W, g4).carry_hash === sha256(key4) && !recordAt(W, g5) && s5b.wbCarry === key4,
+    'another guest account\'s hello carrying the key leaves it unread, and moves nothing');
+  // No key for a linked account, a guest with no World Boss data, or a
+  // socket with no account; and a malformed key moves nothing.
+  const lk = acctSock(A, 47, 'Linked Tank', false);
+  const s5 = acctSock(A, 52, 'Guest Five', true);
+  const none = A.sock(null, null);
+  for (const ws of [lk, s5, none]) A.send(ws, { op: 'carry' });
+  await drain();
+  eq([lk, s5, none].map((ws) => lastOf(ws, 'carry')), [lk, s5, none].map(() => ({ type: 'wb', op: 'carry', key: null })), 'carry is answered key null for a linked account, a guest with no data and a socket with no account');
+  eq(recordAt(W, g5), null, 'and makes no record');
+  const before = wbTables(W);
+  for (const bad of ['x'.repeat(80), 42, `${key4}=`]) {
+    const b = acctSock(A, 47, 'Linked Tank', false);
+    b.wbCarry = bad;
+    A.wb.onAuth(b);
+  }
+  await drain();
+  eq(wbTables(W), before, 'a malformed key moves nothing');
+  // The page sends a key once, so a key the database could not take in is
+  // tried again, 10 s later, three times in all; then the failure is
+  // reported.
+  const g6 = user(W, 63), g7 = user(W, 64), L4 = user(W, 65);
+  await putRecord(W, g6, { joined: 1, best_damage: 66, last_day: '2026-10-01', last_event_id: e1 });
+  await putRecord(W, g7, { joined: 1, best_damage: 77, last_day: '2026-10-01', last_event_id: e1 });
+  const s6 = acctSock(A, 63, 'Guest Six', true), s7 = acctSock(A, 64, 'Guest Seven', true);
+  A.send(s6, { op: 'carry' });
+  A.send(s7, { op: 'carry' });
+  await drain();
+  const key6 = lastOf(s6, 'carry').key, key7 = lastOf(s7, 'carry').key;
+  const into = (key) => { const s = acctSock(A, 65, 'Linked Four', false); s.wbCarry = key; A.wb.onAuth(s); };
+  W.fake.failNext(503, null, { method: 'GET', path: /carry_hash=eq\./ });
+  into(key6);
+  await drain();
+  ok(!!recordAt(W, g6) && !recordAt(W, L4), 'a key the database did not answer for has moved nothing yet');
+  await W.run(10 * SEC);
+  ok(!recordAt(W, g6) && !!recordAt(W, L4) && recordAt(W, L4).best_damage === 66, 'and is taken in 10 s later');
+  const carryReports = () => W.reports.filter((x) => x[0] === 'worldBossCarry').length;
+  const r0 = carryReports();
+  for (let i = 0; i < 3; i++) W.fake.failNext(503, null, { method: 'GET', path: /carry_hash=eq\./ });
+  into(key7);
+  await drain();
+  await W.run(10 * SEC);
+  eq(carryReports(), r0, 'a second failure is not reported yet');
+  await W.run(10 * SEC);
+  ok(carryReports() === r0 + 1 && !!recordAt(W, g7), 'the third is, and the guest\'s record stays where it is');
+  await W.run(30 * SEC);
+  ok(!!recordAt(W, g7) && carryReports() === r0 + 1, 'and nothing is tried after the third');
+});
+
+t.case('catch-up folds rows left on a reservation the account now holds', async () => {
+  const W = rworld();
+  await seedDays(W, { spawnIn: 10 * SEC });
+  const A = await rproc(W);
+  const D = await nameDesk(W, A);
+  const P = await proc(W);
+  const u = user(W, 53);
+  const g = await D.res.claim({ name: 'Tin Badger' });
+  const R = g.row.id;
+  const e1 = await pastEvent(W, '2026-10-01', 2);
+  await putResults(W, [result(e1, 1, `r:${R}`, { damage: 1800 })]);
+  const before = await putRecord(W, `r:${R}`, { joined: 1, kills: 1, kills_l2: 1, best_damage: 1800, streak: 1, best_streak: 1, last_day: '2026-10-01', best_level: 2, last_event_id: e1 });
+  // The hook fails (the database does not answer the move's first read):
+  // the device's row is the account's now, and its World Boss rows are not.
+  W.fake.failNext(503, null, { method: 'GET', path: /^\/world_boss_results\?reservation_id=eq\./ });
+  await D.res.claim({ userId: UUID(53), linked: false, secret: g.secret, name: 'Tin Badger' });
+  await D.moved();
+  ok(W.reports.some((x) => x[0] === 'worldBossMove'), 'the failed move is reported');
+  eq(ledger(W), [[e1, 1, `r:${R}`, 1800]], 'its rows stayed on the reservation, which the account holds now');
+  // The Service record is opened: the record is loaded, and before it every
+  // row still on a reservation the account holds is folded in.
+  const ws = A.sock(u, 'Tin Badger');
+  A.send(ws, { op: 'record' });
+  await drain();
+  eq(lastOf(ws, 'record'), { type: 'wb', op: 'record', rec: recordView(before) }, 'the record frame shows them');
+  eq(ledger(W), [[e1, 1, u, 1800]], 'the results row is the account\'s');
+  eq(recordAt(W, `r:${R}`), null, 'and nothing is left on the reservation');
+  eq(await P.catchUp(UUID(53)), NOTHING, 'a second catch-up finds nothing');
+  // A fight written on the reservation later (a seat stays with the identity
+  // that took it, Review Focus 3) is caught up when the account sits down in
+  // the next fight: its record is loaded then too.
+  const e2 = await pastEvent(W, '2026-10-02', 3);
+  await putResults(W, [result(e2, 1, `r:${R}`, { level: 3, damage: 300, credit: false })]);
+  const later = await putRecord(W, `r:${R}`, { joined: 1, best_damage: 300, streak: 2, best_streak: 2, last_day: '2026-10-02', last_event_id: e2 });
+  await W.run(10 * SEC);
+  const f = A.sock(u, 'Tin Badger');
+  A.join(f);
+  ok(!!lastOf(f, 'snap'), 'the account sits down in the fight');
+  await W.run(SEC);
+  await drain();
+  eq(ledger(W), [[e1, 1, u, 1800], [e2, 1, u, 300]], 'the later fight is the account\'s');
+  eq(shown(recordAt(W, u)), shown(mergeRecords(before, later)), 'and folded into its record');
+  // A race (7.4 step 3): a device signs in while its event's records are
+  // being folded. The move waits for the fold, and the fold's write never
+  // brings back a record the move has taken, so nothing is counted twice.
+  // (The fight before is an older event, so its id is the lower: a fold skips
+  // a record that has folded an event of the same id or a later one.)
+  const W2 = rworld();
+  const old = await pastEvent(W2, '2026-10-01', 1);
+  const Ev2 = await seedDays(W2, { spawnIn: 10 * SEC });
+  const B = await rproc(W2);
+  const D2 = await nameDesk(W2, B);
+  const g2 = await D2.res.claim({ name: 'Quick Otter' });
+  const R2 = g2.row.id;
+  const first = await putRecord(W2, `r:${R2}`, { joined: 1, kills: 1, kills_l1: 1, best_damage: 800, streak: 1, best_streak: 1, last_day: '2026-10-01', best_level: 1, achievements: { wb_first: '2026-10-01T02:05:00.000Z' }, last_event_id: old });
+  user(W2, 54);
+  await W2.run(10 * SEC);
+  const ds = B.sock(`r:${R2}`, 'Quick Otter');
+  B.join(ds);
+  let during = null;
+  B.gate = async (method, path) => {
+    if (method !== 'POST' || !path.startsWith('/world_boss_records?on_conflict=reservation_id')) return;
+    B.gate = null;
+    const n = B.calls.length;
+    await D2.res.claim({ userId: UUID(54), linked: false, secret: g2.secret, name: 'Quick Otter' });
+    await drain();
+    during = B.calls.slice(n).filter((c) => c.path.includes(`reservation_id=eq.${R2}`)).map((c) => `${c.method} ${c.path}`);
+  };
+  await runBusy(W2, B, [ds], 11 * MIN);
+  await D2.moved();
+  ok(!!lastOf(ds, 'end'), 'the event ended');
+  eq(D2.calls(), [[R2, UUID(54)]], 'the device signed in while its fold was being written');
+  eq(during, [], 'the move waited: none of its requests went out while the fold\'s write was in flight');
+  const folded = recordAt(W2, ID(54));
+  ok(!!folded && folded.joined === first.joined + 1 && folded.kills === first.kills && folded.last_event_id === Ev2.id,
+    `the account's record holds the fight before and this event, once each (joined ${folded && folded.joined})`);
+  eq(recordAt(W2, `r:${R2}`), null, 'and nothing is left on the reservation');
+  const bs = B.sock(ID(54), 'Quick Otter');
+  B.send(bs, { op: 'record' });
+  await drain();
+  eq((lastOf(bs, 'record') || { rec: {} }).rec.joined, first.joined + 1, 'a catch-up after it finds nothing more to count');
+});
+
+t.case('results clash on the same fight and arena is summed', async () => {
+  const W = rworld();
+  const A = await rproc(W);
+  const P = await proc(W);
+  const u = user(W, 55);
+  const R = await reservation(W, 55);
+  const e1 = await pastEvent(W, '2026-10-01', 2);
+  const e2 = await pastEvent(W, '2026-10-02', 2);
+  // The same player in one arena of one fight before and after signing in: a
+  // row on the device's reservation and one on the account; and a fight of
+  // the device's alone.
+  const acctRow = { ...result(e1, 1, u, { damage: 3000, share: 0.6, rank: 1 }), seconds_in: 700 };
+  const devRow = { ...result(e1, 1, `r:${R}`, { damage: 2500, share: 0.55, rank: 2, finalBlow: true }), seconds_in: 600 };
+  await putResults(W, [acctRow, devRow, result(e2, 1, `r:${R}`, { damage: 400, credit: false })]);
+  eq(await P.moveGuest(R, UUID(55)), { results: 1, summed: 1, record: null }, 'one row moves whole, one is summed');
+  const one = rowsOf(W, (r) => r.event_id === e1);
+  eq(one.length, 1, 'the clash is one row now');
+  const s = one[0];
+  eq(s && [s.user_id, s.reservation_id, s.damage, s.share_bp, s.shots, s.hits, s.weak_hits, s.volleys, s.minions, s.deaths, s.seconds_in, s.rank, s.players, s.kill_credit, s.final_blow, s.level, s.outcome, s.mega],
+    [UUID(55), null, 5500, 10000, 20, 16, 4, 2, 0, 2, 1200, 1, 5, true, true, 2, 'defeated', false],
+    'the account\'s, every count summed (share and time held to their limits), the better rank, credit and final blow either\'s');
+  eq(ledger(W), [[e1, 1, u, 5500], [e2, 1, u, 400]], 'and the other fight is the account\'s');
+  const was = wbTables(W);
+  eq(await P.moveGuest(R, UUID(55)), NOTHING, 'a second move finds nothing');
+  eq(wbTables(W), was, 'and sums nothing twice');
+  // A sum that cannot be written puts the device's row back, so the next
+  // move sums it, once.
+  const R2 = await reservation(W, 56);
+  const acct = result(e2, 2, u, { damage: 100 });
+  await putResults(W, [acct, result(e2, 2, `r:${R2}`, { damage: 250 })]);
+  W.fake.failNext(503, null, { method: 'PATCH', path: /^\/world_boss_results\?id=eq\./ });
+  const e = await rejects(P.moveGuest(R2, UUID(55)));
+  ok(!!e && e.status === 503, `the move fails with the database's answer (${e && e.message})`);
+  eq(rowsOf(W, (r) => r.event_id === e2 && r.arena === 2).map((r) => [holderOf(r), r.damage]).sort(), [[`r:${R2}`, 250], [u, 100]], 'the device\'s row is back, and the account\'s unchanged');
+  eq(await P.moveGuest(R2, UUID(55)), { results: 0, summed: 1, record: null }, 'the next move sums it');
+  eq(rowsOf(W, (r) => r.event_id === e2 && r.arena === 2).map((r) => [holderOf(r), r.damage, r.shots]), [[u, 350, 20]], 'once');
+  // Two processes moving one device's rows at once (two sockets' claims
+  // during a deploy): the fake answers one request at a time from each, in
+  // turn, so the two moves interleave request by request. Every row ends up
+  // the account's once, the clash summed once, the record folded once.
+  const R4 = await reservation(W, 58);
+  const e3 = await pastEvent(W, '2026-10-03', 2);
+  await putResults(W, [result(e3, 1, u, { damage: 1000 }), result(e3, 1, `r:${R4}`, { damage: 700 }), result(e3, 2, `r:${R4}`, { damage: 30 })]);
+  const acctRec = await putRecord(W, u, { joined: 2, best_damage: 1000, last_day: '2026-10-02', last_event_id: e2 });
+  const devRec = await putRecord(W, `r:${R4}`, { joined: 1, kills: 1, kills_l2: 1, best_damage: 700, last_day: '2026-10-03', best_level: 2, last_event_id: e3 });
+  const Q = await proc(W);
+  const both = await Promise.all([P.moveGuest(R4, UUID(55)), Q.moveGuest(R4, UUID(55))]);
+  eq(both.reduce((s, m) => [s[0] + m.results, s[1] + m.summed, s[2] + (m.record === 'merged' ? 1 : 0)], [0, 0, 0]), [1, 1, 1],
+    'between them, one row moved, one summed and one record folded');
+  eq(rowsOf(W, (r) => r.event_id === e3).map((r) => [r.arena, holderOf(r), r.damage]).sort((a, b) => a[0] - b[0]), [[1, u, 1700], [2, u, 30]], 'the clash summed once');
+  eq(shown(recordAt(W, u)), shown(mergeRecords(acctRec, devRec)), 'the record folded once');
+  eq(recordAt(W, `r:${R4}`), null, 'and nothing left on the reservation');
+  // The account's own row of a fight written while the move runs (its
+  // arena's results going in just then): the move's re-key is refused on
+  // the unique key, and that row is summed instead. Likewise the account's
+  // own record made meanwhile: the device's is folded into it.
+  const R5 = await reservation(W, 59);
+  const e4 = await pastEvent(W, '2026-10-04', 2);
+  await putResults(W, [result(e4, 1, `r:${R5}`, { damage: 600 }), result(e4, 2, `r:${R5}`, { damage: 5 })]);
+  const u2 = user(W, 62);
+  const late = await putRecord(W, `r:${R5}`, { joined: 1, best_damage: 600, last_day: '2026-10-04', last_event_id: e4 });
+  let landed = false, made = null;
+  const sly = await proc(W, async (method, path, body, prefer) => {
+    if (!landed && method === 'PATCH' && path.startsWith('/world_boss_results?id=in.(')) {
+      landed = true;
+      await putResults(W, [result(e4, 1, u2, { damage: 400 })]);
+    }
+    if (!made && method === 'PATCH' && path.startsWith('/world_boss_records?id=eq.') && body && body.user_id === UUID(62)) {
+      made = await putRecord(W, u2, { joined: 1, best_damage: 400, last_day: '2026-10-04', last_event_id: e4 });
+    }
+    return W.fake.rest(method, path, body, prefer);
+  });
+  eq(await sly.moveGuest(R5, UUID(62)), { results: 1, summed: 1, record: 'merged' }, 'one row moved, the one that met a row written meanwhile summed, and the record folded into one made meanwhile');
+  eq(rowsOf(W, (r) => r.event_id === e4).map((r) => [r.arena, holderOf(r), r.damage]).sort((a, b) => a[0] - b[0]), [[1, ID(62), 1000], [2, ID(62), 5]], 'the rows');
+  eq(shown(recordAt(W, ID(62))), shown(mergeRecords(made, late)), 'the record');
+  ok(landed && !!made, 'both writes did land in the middle of the move');
+  // Through the runtime, a failure is reported, not thrown.
+  const R3 = await reservation(W, 57);
+  await putResults(W, [result(e1, 2, `r:${R3}`, { damage: 10 })]);
+  W.fake.failNext(503, null, { method: 'GET', path: /^\/world_boss_results\?reservation_id=eq\./ });
+  await A.wb.onDeviceAccount(R3, UUID(55));
+  ok(W.reports.some((x) => x[0] === 'worldBossMove'), 'the runtime reports a move that failed');
+  await A.wb.onDeviceAccount(R3, UUID(55));
+  eq(rowsOf(W, (r) => r.event_id === e1 && r.arena === 2).map((r) => holderOf(r)), [u], 'and the next one moves it');
 });
 
 t.run();

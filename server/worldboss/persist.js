@@ -52,9 +52,16 @@
 //   finish(id, pending), clearPending(id)   the results not yet saved (5.10)
 //   insertResults(rows)     one arena's results rows (7.3)
 //   loadRecords(identities), upsertRecords(records)   the record fold (7.3)
+//   moveGuest(reservationId, userId), catchUp(userId)   a guest's rows to
+//                           their account (7.4)
+//   setCarry(userId), takeCarry(key, toUserId)   a guest account's one-time
+//                           carry key (7.4)
 //   sweep()                 the retention sweep (7.5)
 // }
 // Each is described where it is written.
+
+import { createHash, randomBytes } from 'node:crypto';
+import { mergeRecords } from './score.js';
 
 const EVENTS = '/world_boss_events';
 const RESULTS = '/world_boss_results';
@@ -106,6 +113,22 @@ const KEEP_MS = DAY_MS;
 const IN_CHUNK = 100;
 
 const FK = '23503';
+const UNIQUE = '23505';
+// 7.4: a guest account's carry key works for 10 minutes. It is the
+// 43-character base64url of 32 random bytes (the hello's wbCarry), and the
+// table keeps only its SHA-256 (hex), as the name reservations keep a
+// device's secret: 256 random bits need no salt, and a copy of the table
+// cannot carry anybody's record anywhere.
+const CARRY_MS = 10 * 60 * 1000;
+const CARRY_KEY = /^[A-Za-z0-9_-]{43}$/;
+const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+// The results columns two rows of one fight and arena add up in (7.4: the
+// same player before and after signing in), each held to its column's
+// limit (7.2).
+const SUMMED = {
+  damage: 100000000, share_bp: 10000, shots: 100000, hits: 100000, weak_hits: 100000,
+  volleys: 100000, minions: 100000, deaths: 100000, seconds_in: 1200,
+};
 // The answers that say this one row can never be written as it stands,
 // however often it is retried: a column's NOT NULL or CHECK, a value of the
 // wrong type or out of range (class 22), or a unique key the request's
@@ -176,6 +199,11 @@ function holder(identity, op) {
   throw new TypeError(`world boss ${op}: an identity is 'u:' and an account id, or 'r:' and a reservation id`);
 }
 const identityOfRow = (row) => (row.user_id != null ? `u:${String(row.user_id).toLowerCase()}` : `r:${row.reservation_id}`);
+function accountId(id, op) {
+  if (typeof id !== 'string' || !UUID.test(id)) throw new TypeError(`world boss ${op}: an account id is a uuid`);
+  return id.toLowerCase();
+}
+const num = (v) => (Number.isFinite(v) ? v : 0);
 
 function eventRow(row) {
   const out = { ...row };
@@ -644,6 +672,225 @@ export function createPersist({ rest, now, report = () => {} } = {}) {
   }
   const postRecords = (key, body) => rest('POST', `${RECORDS}?on_conflict=${key}`, body, 'resolution=merge-duplicates,return=minimal');
 
+  // ---- The guest move (7.4, answer 20) -------------------------------------------------
+  // A player's World Boss rows go to their account on every kind of sign-in:
+  //   moveGuest(reservationId, userId)  the rows kept against a device's name
+  //       reservation (a player with no account yet) to an account
+  //       (server/reservations.js's onDeviceAccount, on every claim of an
+  //       account that presents that device's secret);
+  //   catchUp(userId)  the rows still kept against a reservation that the
+  //       account now holds (a hook that failed, a race), before any load of
+  //       the account's record;
+  //   setCarry(userId) and takeCarry(key, toUserId)  a guest account's rows
+  //       to the linked account it signs in to after signing out.
+  // A move answers {results, summed, record}: how many results rows became
+  // the account's whole, how many were summed into the account's own row of
+  // the same fight and arena (the same player before and after signing in),
+  // and 'moved' (the record became the account's: it had none), 'merged'
+  // (folded into the account's with score.js mergeRecords, and deleted) or
+  // null (no record to move).
+  //
+  // EVERY STEP CAN BE RUN AGAIN, AND RACED, AND COUNTS NOTHING TWICE. A row
+  // becomes the account's by an update that names its old holder, so of two
+  // moves only one finds it, and a move run again finds nothing left. A row
+  // that must be added into the account's (a results row of a fight the
+  // account has its own row of, or a record when the account has one) is
+  // first TAKEN: deleted, and handed back by the same request, so only one
+  // move ever holds it. The sum is written next; if that write fails, the
+  // row taken is put back as it was and the failure thrown, so a later move
+  // adds it, once. A row taken is lost only if putting it back fails as well
+  // (reported), or if the process stops between the two requests: taking
+  // first is what makes a fight never count twice, which 7.3 puts first. A
+  // fold that reads a record before a move takes it and writes it back after
+  // would bring it back; the runtime never runs the two side by side in one
+  // process (index.js).
+  const fromReservation = (id) => ({ col: 'reservation_id', filter: `reservation_id=eq.${id}` });
+  const fromAccount = (id) => ({ col: 'user_id', filter: `user_id=eq.${id}` });
+
+  async function moveGuest(reservationId, userId) {
+    if (!(Number.isSafeInteger(reservationId) && reservationId > 0)) throw new RangeError(`world boss moveGuest: a reservation id is a whole number above 0, not ${String(reservationId)}`);
+    return moveInto(fromReservation(reservationId), accountId(userId, 'moveGuest'), 'moveGuest');
+  }
+
+  // Every reservation the account holds (a name reservation has one holder,
+  // so at most one), and the rows still kept against it.
+  async function catchUp(userId) {
+    const to = accountId(userId, 'catchUp');
+    const out = { results: 0, summed: 0, record: null };
+    for (const row of await getRows(`/name_reservations?user_id=eq.${to}&select=id`, 'catchUp')) {
+      if (!(Number.isSafeInteger(row.id) && row.id > 0)) throw shape('catchUp', { status: 200 });
+      const m = await moveInto(fromReservation(row.id), to, 'catchUp');
+      out.results += m.results;
+      out.summed += m.summed;
+      out.record = out.record || m.record;
+    }
+    return out;
+  }
+
+  // setCarry(userId): the key a guest account's page takes with it across a
+  // sign-out (7.4 step 4), or null when the account has no World Boss data,
+  // in which case nothing is written. Whether the account is a guest's is the
+  // runtime's to know (the socket's verified hello); this keeps the key on
+  // the account's record, made empty if it has none yet, as its SHA-256 and
+  // an expiry, and never the key. Rows still on a reservation the account
+  // holds are caught up onto it first, so the key carries them too. A key
+  // asked for again replaces the one before.
+  async function setCarry(userId) {
+    const u = accountId(userId, 'setCarry');
+    await catchUp(u);
+    const [rec] = await getRows(`${RECORDS}?user_id=eq.${u}&select=id`, 'setCarry');
+    if (!rec && !(await getRows(`${RESULTS}?user_id=eq.${u}&select=id&limit=1`, 'setCarry')).length) return null;
+    const key = randomBytes(32).toString('base64url');
+    const w = await rest('POST', `${RECORDS}?on_conflict=user_id`,
+      { user_id: u, carry_hash: sha256(key), carry_until: iso(now() + CARRY_MS, 'now() + 10 minutes') },
+      'resolution=merge-duplicates,return=minimal');
+    if (!w.ok) throw failure('setCarry', w);
+    return key;
+  }
+
+  // takeCarry(key, toUserId): the guest account that holds this key moves
+  // into the linked account `toUserId` (the runtime calls this only for a
+  // linked account's verified hello). True when it did. False, and nothing
+  // moved, for a key that is malformed, unknown, used, expired (10 minutes
+  // after it was made, to the millisecond) or held by this very account
+  // (linking a guest account keeps its id: nothing needs to move). A key is
+  // used once: the move ends by re-keying or deleting the record that holds
+  // it, which takes the key with it. Until that last step the key still
+  // works, so a move that failed half-way can simply be made again.
+  async function takeCarry(key, toUserId) {
+    const to = accountId(toUserId, 'takeCarry');
+    if (typeof key !== 'string' || !CARRY_KEY.test(key)) return false;
+    const [rec] = await getRows(`${RECORDS}?carry_hash=eq.${sha256(key)}&select=user_id,carry_until`, 'takeCarry');
+    if (!rec || typeof rec.user_id !== 'string' || !UUID.test(rec.user_id)) return false;
+    const from = rec.user_id.toLowerCase();
+    const until = msOf(rec.carry_until);
+    if (from === to || until === null || !(until > now())) return false;
+    await catchUp(from);
+    await moveInto(fromAccount(from), to, 'takeCarry');
+    return true;
+  }
+
+  async function moveInto(src, to, op) {
+    const out = { results: 0, summed: 0, record: null };
+    await moveResults(src, to, out, op);
+    out.record = await moveRecord(src, to, op);
+    return out;
+  }
+
+  // The results rows: those of a fight and arena the account has no row of
+  // become its own, IN_CHUNK at a time; the others are summed into the
+  // account's. A row of the account's own that is written meanwhile (its
+  // arena's results, inserted as the move runs) refuses the chunk on the
+  // unique key; its rows are then moved one by one, and the clash summed.
+  async function moveResults(src, to, out, op) {
+    const rows = await getRows(`${RESULTS}?${src.filter}&select=*&order=id.asc`, op);
+    if (!rows.length) return;
+    const keyOf = (r) => `${r.event_id}/${r.arena}`;
+    const mine = new Map();
+    for (const part of chunks([...new Set(rows.map((r) => r.event_id))])) {
+      for (const r of await getRows(`${RESULTS}?user_id=eq.${to}&event_id=${inList(part)}&select=*`, op)) mine.set(keyOf(r), r);
+    }
+    const clash = rows.filter((r) => mine.has(keyOf(r)));
+    const rekey = { user_id: to, reservation_id: null };
+    for (const part of chunks(rows.filter((r) => !mine.has(keyOf(r))))) {
+      const r = await rest('PATCH', `${RESULTS}?id=${inList(part.map((x) => x.id))}&${src.filter}&select=id`, rekey, 'return=representation');
+      if (r.ok) {
+        if (!Array.isArray(r.data)) throw shape(op, r);
+        out.results += r.data.length;
+        continue;
+      }
+      if (r.code !== UNIQUE) throw failure(op, r);
+      for (const row of part) {
+        const one = await rest('PATCH', `${RESULTS}?id=eq.${row.id}&${src.filter}&select=id`, rekey, 'return=representation');
+        if (one.ok) {
+          if (!Array.isArray(one.data)) throw shape(op, one);
+          out.results += one.data.length;
+          continue;
+        }
+        if (one.code !== UNIQUE) throw failure(op, one);
+        const [own] = await getRows(`${RESULTS}?user_id=eq.${to}&event_id=eq.${row.event_id}&arena=eq.${row.arena}&select=*`, op);
+        if (!own) throw failure(op, one);
+        mine.set(keyOf(row), own);
+        clash.push(row);
+      }
+    }
+    for (const row of clash) {
+      const own = mine.get(keyOf(row));
+      const sum = await sumInto(own, row, src, to, op);
+      if (sum) { out.summed++; mine.set(keyOf(row), { ...own, ...sum }); }
+    }
+  }
+
+  // Two rows of one fight and arena, one player's: the counts added up (each
+  // held to its column's limit), credit and final blow either row's, the
+  // better rank. The level, the outcome and the arena's player count are
+  // the arena's, the same in both. Answers what was written, or null when
+  // another move took the row first.
+  async function sumInto(own, row, src, to, op) {
+    const taken = await take(RESULTS, row.id, src, op);
+    if (!taken) return null;
+    const sum = {};
+    for (const [k, max] of Object.entries(SUMMED)) sum[k] = Math.min(max, num(own[k]) + num(taken[k]));
+    sum.kill_credit = own.kill_credit === true || taken.kill_credit === true;
+    sum.final_blow = own.final_blow === true || taken.final_blow === true;
+    const ranks = [own.rank, taken.rank].filter((v) => Number.isInteger(v) && v > 0);
+    if (ranks.length) sum.rank = Math.min(...ranks);
+    const w = await rest('PATCH', `${RESULTS}?id=eq.${own.id}&user_id=eq.${to}&select=id`, sum, 'return=representation');
+    if (w.ok && Array.isArray(w.data) && w.data.length) return sum;
+    await putBack(RESULTS, taken, `event_id,arena,${src.col}`, op);
+    throw notWritten(op, w);
+  }
+
+  // The record: the account's when it has none, in one update naming its old
+  // holder (the carry key, if it held one, goes in the same update); else
+  // taken and folded into the account's. An account's record made meanwhile
+  // refuses the update on the unique key, and the fold is made instead.
+  async function moveRecord(src, to, op) {
+    for (let tries = 0; tries < 3; tries++) {
+      const [rec] = await getRows(`${RECORDS}?${src.filter}&select=*`, op);
+      if (!rec) return null;
+      const [own] = await getRows(`${RECORDS}?user_id=eq.${to}&select=*`, op);
+      if (!own) {
+        const r = await rest('PATCH', `${RECORDS}?id=eq.${rec.id}&${src.filter}&select=id`,
+          { user_id: to, reservation_id: null, carry_hash: null, carry_until: null, updated_at: at() }, 'return=representation');
+        if (r.ok) {
+          if (!Array.isArray(r.data)) throw shape(op, r);
+          return r.data.length ? 'moved' : null;
+        }
+        if (r.code === UNIQUE) continue;
+        throw failure(op, r);
+      }
+      const taken = await take(RECORDS, rec.id, src, op);
+      if (!taken) return null;
+      const merged = mergeRecords(recordRow(own), recordRow(taken));
+      const body = { updated_at: at() };
+      for (const k of RECORD_WRITE) body[k] = merged[k];
+      const w = await rest('PATCH', `${RECORDS}?id=eq.${own.id}&user_id=eq.${to}&select=id`, body, 'return=representation');
+      if (w.ok && Array.isArray(w.data) && w.data.length) return 'merged';
+      await putBack(RECORDS, taken, src.col, op);
+      throw notWritten(op, w);
+    }
+    throw failure(op, { status: 409, code: UNIQUE });
+  }
+
+  // A row taken for a move: deleted, and answered by the same request, so of
+  // two moves only one gets it. null when it was gone already.
+  async function take(table, id, src, op) {
+    const r = await rest('DELETE', `${table}?id=eq.${id}&${src.filter}&select=*`, undefined, 'return=representation');
+    if (!r.ok) throw failure(op, r);
+    if (!Array.isArray(r.data)) throw shape(op, r);
+    return r.data[0] || null;
+  }
+  // A row taken for a move whose sum could not be written goes back as it
+  // was (under a new id), so that a later move finds it.
+  async function putBack(table, row, conflict, op) {
+    const body = { ...row };
+    delete body.id;
+    const r = await rest('POST', `${table}?on_conflict=${conflict}`, body, 'resolution=ignore-duplicates,return=minimal');
+    if (!r.ok) report('worldBossMove', failure(`${op} (a row taken for the move could not be put back)`, r));
+  }
+  const notWritten = (op, w) => (w.ok ? failure(op, { status: w.status, code: Array.isArray(w.data) ? 'no_row' : 'shape' }) : failure(op, w));
+
   // ---- The retention sweep (7.5) ------------------------------------------------------
   // At boot and once a day (the runtime's timer): no row keeps a snapshot
   // unless it is live and was written in the last 24 hours, and no row
@@ -672,6 +919,7 @@ export function createPersist({ rest, now, report = () => {} } = {}) {
 
   return {
     probe, ensureDays, events, playedDays, claim, setLive, moveSpawn, setState,
-    takeLease, refresh, release, finish, clearPending, insertResults, loadRecords, upsertRecords, sweep,
+    takeLease, refresh, release, finish, clearPending, insertResults, loadRecords, upsertRecords,
+    moveGuest, catchUp, setCarry, takeCarry, sweep,
   };
 }

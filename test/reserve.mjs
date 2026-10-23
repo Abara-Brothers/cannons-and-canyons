@@ -13,7 +13,8 @@
 //   C. the holder: a device by its secret (only the hash is stored), the move
 //      to an account keeps the name and takes the device's secret off the row,
 //      a signed-out or shared device gets a name of its own, an account's own
-//      row, a chosen callsign
+//      row, a chosen callsign, and the World Boss's guest-move hook in all
+//      three of those branches
 //   D. defaults are always unused, the numbered tier when the pairs run out,
 //      then the wide tier no flood can use up, never a computer's name, never
 //      a chosen callsign
@@ -162,8 +163,9 @@ function mkChosen(keys = []) {
 // ONE WORLD, built as server.js builds it: the proofs over the shipped list,
 // keyState over both namespaces, the reservations over the table.
 // `live`: the names live in the engine's rooms and squads are asked by the
-// default pick, as server.js wires it (liveNameReadings).
-function world({ chosen = [], table = mkTable(), sweeps = [], live = false } = {}) {
+// default pick, as server.js wires it (liveNameReadings). `hooks`: more of
+// createReservations' own options (C's guest-move hook and onError).
+function world({ chosen = [], table = mkTable(), sweeps = [], live = false, hooks = {} } = {}) {
   const ci = mkChosen(chosen);
   let res = null;
   const keyState = (k) => combineStates(ci.state(k), res ? res.state(k) : 'free');
@@ -172,7 +174,7 @@ function world({ chosen = [], table = mkTable(), sweeps = [], live = false } = {
   const counted = { n: 0 };
   const checkName = (raw) => { counted.n++; return proofs.checkPlayerName(raw); };
   res = createReservations({ store: table, chosenState: ci.state, checkName, now, pick, schedule: (fn, ms) => { sweeps.push({ fn, ms }); return () => {}; },
-    ...(live ? { liveNames: () => eng.liveNameReadings(null) } : {}) });
+    ...(live ? { liveNames: () => eng.liveNameReadings(null) } : {}), ...hooks });
   return { table, ci, res, proofs, sweeps, counted };
 }
 const secretOf = (r) => (r && typeof r.secret === 'string' ? r.secret : null);
@@ -352,6 +354,92 @@ const secretOf = (r) => (r && typeof r.secret === 'string' ? r.secret : null);
   const n5 = await w.res.claim({ userId: '00000000-0000-4000-8000-000000000021', linked: false, chosen: 'Marguerite Vale', name: 'Quiet Gunner' });
   if (n5.name === 'Quiet Gunner' && !n5.chosen) ok('C: a chosen name on a guest\'s socket is ignored: only a linked account holds one');
   else fail('C: guest chosen: ' + JSON.stringify(n5));
+}
+{
+  // THE WORLD BOSS'S GUEST MOVE (spec 7.4, answer 20). A verified account
+  // that presents the secret of a device row with no account on it hands the
+  // World Boss that row and the account (onDeviceAccount), in all three of
+  // the branches that answer it: the device's row moving to the account
+  // (called after the move), the account's own row found (the device's row
+  // stays the device's), and a linked account's chosen callsign (called
+  // before that early return, which never reads the device's row
+  // otherwise). The hook is never awaited: one that never settles holds no
+  // claim, and one that throws or rejects is reported to onError and changes
+  // no answer. Each call is recorded with whose the device's row was at that
+  // moment.
+  const seen = [], errors = [];
+  let how = 'ok';
+  const hw = world({ hooks: {
+    onDeviceAccount: (devId, userId) => {
+      const row = hw.table.rows.find((r) => r.id === devId);
+      seen.push([devId, userId, row ? row.user_id : 'gone']);
+      if (how === 'throw') throw new Error('the hook threw');
+      if (how === 'reject') return Promise.reject(new Error('the hook rejected'));
+      if (how === 'hang') return new Promise(() => {});
+      return Promise.resolve();
+    },
+    onError: (e) => errors.push(String(e && e.message)),
+  } });
+  await hw.res.refresh();
+  // 1. The device's row moves to the account.
+  const d1 = await hw.res.claim({ name: 'Copper Finch' });
+  const r1 = byName(hw.table, 'Copper Finch');
+  const m1 = await hw.res.claim({ userId: U1, linked: false, secret: secretOf(d1), name: 'Copper Finch' });
+  // 2. The account already has a row of its own (a new phone signing in).
+  const own = await hw.res.claim({ userId: U2, linked: true, name: 'Slate Heron' });
+  const d2 = await hw.res.claim({ name: 'Amber Moth' });
+  const r2 = byName(hw.table, 'Amber Moth');
+  const m2 = await hw.res.claim({ userId: U2, linked: true, secret: secretOf(d2), name: 'Amber Moth' });
+  // 3. A linked account with a chosen callsign.
+  const d3 = await hw.res.claim({ name: 'Velvet Crane' });
+  const r3 = byName(hw.table, 'Velvet Crane');
+  const m3 = await hw.res.claim({ userId: U3, linked: true, chosen: 'Marguerite Vale', secret: secretOf(d3), name: 'Velvet Crane' });
+  const three = seen.splice(0);
+  const want = [[r1.id, U1, U1], [r2.id, U2, null], [r3.id, U3, null]];
+  if (same(three, want) && m1.ok && m1.name === 'Copper Finch' && own.ok && m2.ok && m2.name === 'Slate Heron'
+      && m3.ok && m3.chosen === true && m3.name === 'Marguerite Vale'
+      && r2.user_id === null && r2.secret_hash === hashSecret(secretOf(d2)) && r3.user_id === null && r3.secret_hash === hashSecret(secretOf(d3)))
+    ok('C: the World Boss\'s guest-move hook gets (the device\'s row, the account) in all three branches: after the row moves, when the account\'s own row is found (the device\'s row stays the device\'s), and before a chosen callsign\'s early return');
+  else fail('C: guest-move hook, three branches: ' + JSON.stringify({ three, want, m1, m2, m3, r2, r3 }));
+  // No hook without an account, for a secret no row holds, or for a device
+  // whose row has already moved (its secret is off the row).
+  await hw.res.claim({ secret: secretOf(d2), name: 'Amber Moth' });
+  await hw.res.claim({ userId: U2, linked: true, secret: 'A'.repeat(43), name: 'Amber Moth' });
+  await hw.res.claim({ userId: U1, linked: false, secret: secretOf(d1), name: 'Copper Finch' });
+  await hw.res.claim({ userId: U3, linked: true, chosen: 'Marguerite Vale', name: 'Velvet Crane' });
+  const none = seen.splice(0);
+  if (none.length === 0) ok('C: no hook for a claim with no account, a secret no row holds, a device whose row has moved, or no secret at all');
+  else fail('C: guest-move hook, none: ' + JSON.stringify(none));
+  // Never awaited, and its failures are reported, not answered. A rejection
+  // nobody handled would end the process; here it is caught and failed.
+  const loose = [];
+  const onLoose = (e) => loose.push(String((e && e.message) || e));
+  process.on('unhandledRejection', onLoose);
+  const claimed = (q) => hw.res.claim(q).catch((e) => ({ threw: String((e && e.message) || e) }));
+  how = 'hang';
+  let held = null;
+  const hung = await Promise.race([claimed({ userId: U2, linked: true, secret: secretOf(d2), name: 'Amber Moth' }), new Promise((r) => { held = setTimeout(() => r('held'), 1000); })]);
+  clearTimeout(held);
+  how = 'throw';
+  const threw = await claimed({ userId: U3, linked: true, chosen: 'Marguerite Vale', secret: secretOf(d3), name: 'Velvet Crane' });
+  how = 'reject';
+  const rejected = await claimed({ userId: U2, linked: true, secret: secretOf(d2), name: 'Amber Moth' });
+  await new Promise((r) => setImmediate(r));
+  how = 'ok';
+  process.off('unhandledRejection', onLoose);
+  if (hung && hung.ok && hung.name === 'Slate Heron' && threw.ok && threw.chosen === true && rejected.ok && rejected.name === 'Slate Heron'
+      && seen.length === 3 && errors.includes('the hook threw') && errors.includes('the hook rejected') && loose.length === 0)
+    ok('C: the hook is not awaited (one that never settles holds no claim), and one that throws or rejects is reported to onError and changes no answer');
+  else fail('C: guest-move hook, not awaited: ' + JSON.stringify({ hung, threw, rejected, seen, errors, loose }));
+  seen.length = 0; errors.length = 0;
+  // The device's row read first is no new way for a chosen callsign's claim
+  // to fail: a read that throws is reported, and the callsign is answered.
+  hw.table.secretFail = new Error('sb 503');
+  const down = await claimed({ userId: U3, linked: true, chosen: 'Marguerite Vale', secret: secretOf(d3), name: 'Velvet Crane' });
+  hw.table.secretFail = null;
+  if (down.ok && down.chosen === true && down.name === 'Marguerite Vale' && seen.length === 0 && errors.includes('sb 503'))
+    ok('C: with the device\'s row unreadable, a chosen callsign\'s claim is still answered with it; the failure goes to onError and no hook is called');
+  else fail('C: guest-move hook, store down: ' + JSON.stringify({ down, seen, errors }));
 }
 
 // ==== D. defaults are always unused =============================================

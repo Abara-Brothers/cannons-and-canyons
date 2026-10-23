@@ -309,12 +309,15 @@ export const WIDE_DEFAULTS = (() => {
 // `liveNames()` is the room engine's liveNameReadings (server.js): every
 // reading of every name a live player is shown under right now, in a room or a
 // squad, or null when it cannot say. The clock, the secret and the random
-// pick are injected so a suite can drive them.
+// pick are injected so a suite can drive them. `onDeviceAccount(devId,
+// userId)` is the World Boss's guest move (server/worldboss/index.js, design
+// 7.4): it is told every time a verified account presents the secret of a
+// device's row that has no account on it, and THE CLAIM below says when.
 export function createReservations({
   store, chosenState = () => 'unknown', checkName, liveNames = () => null,
   now = Date.now, mint = newSecret, pick = (n) => randomInt(n),
   schedule = (fn, ms) => { const t = setTimeout(fn, ms); if (typeof t.unref === 'function') t.unref(); return () => clearTimeout(t); },
-  refreshMs, retryMs, onError = () => {},
+  refreshMs, retryMs, onError = () => {}, onDeviceAccount = () => {},
 } = {}) {
   if (!store || typeof checkName !== 'function') throw new TypeError('createReservations needs a store and checkName');
   // EVERY READING OF EVERY KEY, as the chosen callsigns' index keeps them
@@ -482,6 +485,23 @@ export function createReservations({
     try { await store.touchReservation(row.id, linked, t, reuse || row.reused === true); } catch { /* the next connect writes it */ }
   }
 
+  // A failure nobody waits for goes to onError, and a reporter that throws
+  // stops there: from a promise nobody waits for, its throw would be an
+  // unhandled rejection, which ends the process.
+  function failed(e) {
+    try { onError(e); } catch { /* reported as far as it can be */ }
+  }
+  // The World Boss's guest move (THE CLAIM, below), told and never waited for:
+  // a claim answers the player's name, and a move that is slow or fails must
+  // neither hold that answer nor change it. A hook that throws, or whose
+  // promise rejects, is reported.
+  function deviceAccount(devId, userId) {
+    try {
+      const p = onDeviceAccount(devId, userId);
+      if (p && typeof p.then === 'function') p.then(undefined, failed);
+    } catch (e) { failed(e); }
+  }
+
   // THE CLAIM. `userId` is the socket's account (anonymous or linked) or
   // null; `linked` whether it is a linked one; `chosen` its chosen callsign
   // (server.js's ws.chosenName) or null; `secret` what the device holds;
@@ -493,25 +513,52 @@ export function createReservations({
   // and `addr` its address key (server/client-address.js, or null), for the
   // first and third layers above. Every default here is the permissive one,
   // for a caller with no socket; the social layer passes all three.
+  //
+  // THE DEVICE'S WORLD BOSS ROWS GO WITH THE PLAYER (owner's answer 20: "Guests
+  // join and earn; their stats are kept against the device and move to their
+  // account on sign-in, like names"; design 7.4). A player with no account
+  // fights under the device's row, so their World Boss results and record
+  // are kept against it, and they must reach the account on EVERY kind of
+  // sign-in, not only the one that moves the row. So whenever a verified
+  // account presents the secret of a device's row with no account on it,
+  // onDeviceAccount is told (that row, that account), in all three branches
+  // that answer such a claim: after the row has moved to the account; when the
+  // account already has a row of its own (a reinstall, or a new phone signing
+  // in to a named account: the device's row stays the device's, and its World
+  // Boss rows still move); and when a linked account holds a chosen callsign.
+  // THE DEVICE'S ROW IS THEREFORE READ BEFORE THAT LAST BRANCH'S EARLY RETURN:
+  // the return answers the callsign without ever reading the device's row, so
+  // with the row read only after it, the hook would never run for a linked
+  // account with a chosen callsign, the very player most likely to sign in on
+  // a phone they played on as a guest. The read is new on that branch, and it
+  // must not become a new way for a callsign's claim to fail: a read that
+  // throws there is reported and the callsign answered, as before. The move
+  // is the World Boss's and is never waited for (deviceAccount, above).
   async function claim({ userId = null, linked = false, chosen = null, secret = null, name = '', fresh = false, mayInsert = true, helloed = true, addr = null } = {}) {
     if (!index.ready) return { ok: false, error: 'unavailable' };
     linked = !!(userId && linked);
-    if (linked && typeof chosen === 'string' && chosen) {
-      await release(userId).catch(() => {});
-      return { ok: true, name: chosen, chosen: true, row: null };
-    }
+    const chosenNow = linked && typeof chosen === 'string' && chosen;
     // A SECRET NO DEVICE'S ROW HOLDS IS NO SECRET: one this server never
     // issued, one whose row was swept or deleted, or one whose row has moved
     // to an account (which no longer carries it). A row with an account on it
     // is never answered for a secret, whatever the table holds: that is the
     // account's name, and the secret is only the device's.
     const sh = typeof secret === 'string' && SECRET_RE.test(secret) ? hashSecret(secret) : null;
-    let dev = sh ? await store.reservationBySecret(sh) : null;
+    let dev = null;
+    if (sh) {
+      try { dev = await store.reservationBySecret(sh); } catch (e) { if (!chosenNow) throw e; failed(e); }
+    }
     if (dev && dev.user_id) dev = null;
+    if (chosenNow) {
+      if (dev) deviceAccount(dev.id, userId);
+      await release(userId).catch(() => {});
+      return { ok: true, name: chosen, chosen: true, row: null };
+    }
     let row = null;
     if (userId) {
       row = await store.reservationByUser(userId);
       if (!row && dev) row = (await store.moveReservation(dev.id, userId, linked, now())) || (await store.reservationByUser(userId));
+      if (dev) deviceAccount(dev.id, userId);
     } else row = dev;
     if (row) {
       await touch(row, userId ? linked : false);
