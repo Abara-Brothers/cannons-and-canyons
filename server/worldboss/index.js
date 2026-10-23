@@ -29,7 +29,9 @@
 //   rest                     sbRest (method, path, body, prefer) -> {ok,
 //                            status, code, data}, never throwing (R5), or
 //                            null with no Supabase (state unconfigured);
-//   sendToDevice             the device-level push send (8.4; S21's alerts);
+//   sendToDevice             the device-level push send (8.4): the alerts
+//                            (alerts.js) send through it; without it no
+//                            alert is sent;
 //   report(kind, err)        reportServerError;
 //   randInt(n)               crypto.randomInt: the day draws and each
 //                            event's seed;
@@ -52,7 +54,9 @@
 //   their account (7.4, S19) come through three of them: route('record') and
 //   route('carry'), onAuth (a linked account's hello carrying a carry key, its
 //   wbCarry) and onDeviceAccount (server/reservations.js's hook). route('dev')
-//   is filled in by S22, and the alerts' call sites by S21.
+//   is filled in by S22. The alerts (8.4, S21) are sent from two moments
+//   here: the schedule's 5-minute moment (onAlert5), and the event's first
+//   merge, claimed first (megaAlert).
 //
 // Unlike the parts, this file is not pure: it runs on the timers it is given
 // and on the database's answers. It still reads the time only through
@@ -60,6 +64,7 @@
 // two processes and a restart on a virtual clock (wb_recovery).
 
 import { createPersist } from './persist.js';
+import { createAlerts } from './alerts.js';
 import { createScheduler, brisbaneDay } from './schedule.js';
 import { createEvent, restoreEvent, jsonbSize } from './event.js';
 import { snapshotClockLeft } from './fight.js';
@@ -127,6 +132,12 @@ const CARRY_MAX = 64;               // 5.2: the hello's wbCarry is at most 64 ch
 // made again from where it stopped (persist.js).
 const CARRY_TRIES = 3;
 const CARRY_RETRY_MS = 10 * SECOND;
+// PROPOSAL (plan S): the mega alert's claim, when the request fails (the
+// database did not answer, which is not a claim lost), is tried three times
+// in all, 5 s apart, while the merged fight goes on: the alert is only worth
+// sending while the mega form can still be joined.
+const MEGA_CLAIM_TRIES = 3;
+const MEGA_CLAIM_RETRY_MS = 5 * SECOND;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LIVE_STATES = new Set(['open', 'fighting', 'merging']);
@@ -183,6 +194,9 @@ export function createWorldBoss(deps = {}) {
   let verdictWord = mode === 'unconfigured' ? 'unconfigured' : 'unchecked';
   let persist = null;
   let scheduler = null;
+  // The alerts (alerts.js): made with persist, so only once there is a
+  // database, and only when server.js hands over its device send.
+  let alerts = null;
   let started = false;
   let stopped = false;
   const stops = [];                  // the timers to stop at shutdown
@@ -353,7 +367,10 @@ export function createWorldBoss(deps = {}) {
     scheduler = createScheduler({
       persist, now, randInt: deps.randInt, report: (kind, e) => report(kind, e),
       onSpawn: (row, at) => spawn(row, at),
-      onAlert5: noop,                  // S21: the 5-minute alert
+      // The 5-minute alert, once the schedule has claimed it (8.4). The
+      // schedule does not wait for it (a run takes up to 90 s) and reports
+      // a rejection.
+      onAlert5: (row) => (alerts ? alerts.sendFive(row) : undefined),
       onMissed: () => broadcast(now()),
     });
     stops.push(timers.every(SCHEDULE_MS, onSecond));
@@ -445,6 +462,7 @@ export function createWorldBoss(deps = {}) {
       heldIds: new Set(carried.held), confirmed: new Set(), seen: new Map(),
       snapshotAt: null, triedAt: null, checkedAt: null,
       refreshing: false, again: false, nextTickAt: t, nextFullAt: t, over: false, stopBeat: null, trimmed: false, stepFailed: false,
+      megaAlerted: false,
     };
     for (const f of ev.arenas) held.seen.set(f.idx, { phase: f.phase, mega: f.mega, ended: f.state === 'ending' || f.state === 'closed' });
     held.stopBeat = timers.every(BEAT_MS, beat);
@@ -480,7 +498,7 @@ export function createWorldBoss(deps = {}) {
       const s = h.seen.get(f.idx) || { phase: 1, mega: false, ended: false };
       h.seen.set(f.idx, s);
       if (f.phase !== s.phase) { s.phase = f.phase; h.again = true; }
-      if (f.mega && !s.mega) { s.mega = true; h.again = true; told = true; }
+      if (f.mega && !s.mega) { s.mega = true; h.again = true; told = true; megaAlert(h, f); }
       if (!s.ended && (f.state === 'ending' || f.state === 'closed')) {
         s.ended = true;
         arenaEnded(h, f);
@@ -498,6 +516,53 @@ export function createWorldBoss(deps = {}) {
     // it is never earlier than snapshotAt). A phase change or a merge
     // (again) is written at once all the same.
     if (h.again || h.triedAt === null || t - h.triedAt >= REFRESH_MS) refresh();
+  }
+
+  // ---- The mega alert (8.4; answer 37) ------------------------------------------------------
+  // The first merge of an event this process runs is claimed on the row's
+  // mega_alert_sent_at, and only the claim's winner sends: of two processes
+  // during a deploy one sends, and a day has one row, so a device gets at
+  // most one mega alert a day. A later merge in the same event (an overflow
+  // arena's) tries no claim at all. An arena that merged before a restart
+  // was seen merged when this process took the event over (run: seen), so
+  // it is not taken for a first merge here. The alert goes to every device
+  // with World Boss alerts on whose account is not in this event's fight,
+  // and expires with the merged arena's clock.
+  function megaAlert(h, f) {
+    if (h.megaAlerted || !alerts || f.test) return;
+    h.megaAlerted = true;
+    claimMega(h, f.idx, 1);
+  }
+  async function claimMega(h, idx, n) {
+    let won = false;
+    try {
+      won = await persist.claim(h.id, 'mega_alert_sent_at');
+    } catch (e) {
+      if (stopped || held !== h || h.over) return;
+      if (n >= MEGA_CLAIM_TRIES) { report('worldBossMegaAlert', e); return; }
+      timers.after(MEGA_CLAIM_RETRY_MS, () => { claimMega(h, idx, n + 1); });
+      return;
+    }
+    if (!won || stopped || held !== h || h.over) return;
+    // The merged arena as it stands now: an alert to join a fight that has
+    // ended would be a false one, so none is sent then (the claim stays
+    // spent: it was this event's one).
+    const f = h.ev.arenas.find((a) => a.idx === idx);
+    if (!f || (f.state !== 'merging' && f.state !== 'fighting')) return;
+    const boss = bossOfLevel(h.level);
+    alerts.sendMega({ id: h.id, day: h.day }, BOSSES[boss].mega, fightingIds(h), f.clockLeft(now()) / 1000)
+      .catch((e) => report('worldBossMegaAlert', e));
+  }
+  // The accounts in this event's fight: every seat, a disconnect hold's
+  // included, in every arena not yet closed. A player with no account (a
+  // reservation's identity) has no device to leave out.
+  function fightingIds(h) {
+    const ids = new Set();
+    for (const f of h.ev.arenas) {
+      if (f.state === 'closed') continue;
+      for (const s of f.seats()) if (typeof s.id === 'string' && s.id.startsWith('u:')) ids.add(s.id.slice(2).toLowerCase());
+    }
+    return ids;
   }
 
   // 5.12: while an event is live, the room engine's cap is lowered by the
@@ -1086,6 +1151,7 @@ export function createWorldBoss(deps = {}) {
       started = true;
       if (mode !== 'migration_missing') return;
       persist = createPersist({ rest: deps.rest, now, report: (kind, e) => report(kind, e) });
+      if (typeof deps.sendToDevice === 'function') alerts = createAlerts({ rest: deps.rest, sendToDevice: deps.sendToDevice, now, report: (kind, e) => report(kind, e) });
       await probeOnce();
       if (mode === 'migration_missing' && !stopped) stopProbe = timers.every(PROBE_MS, () => { probeOnce(); });
       if (stopProbe) stops.push(stopProbe);
@@ -1196,7 +1262,7 @@ export function createWorldBoss(deps = {}) {
         socketsDetached: st.socketsDetached,
         outboundMB: st.outboundMB,
         roomCapOffset: roomOffset,
-        pushesQueued: 0,
+        pushesQueued: alerts ? alerts.queued() : 0,
         writesPending: writes.length,
       };
     },
@@ -1216,7 +1282,7 @@ export function createWorldBoss(deps = {}) {
       return {
         state: stateWord(), sockets, players: countNow(t), arenas: arenasNow(), testArenas: 0,
         rssMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576),
-        outboundMB: st.outboundMB, roomCapOffset: roomOffset, pushesQueued: 0, writesPending: writes.length, migration: verdictWord,
+        outboundMB: st.outboundMB, roomCapOffset: roomOffset, pushesQueued: alerts ? alerts.queued() : 0, writesPending: writes.length, migration: verdictWord,
         next: nx ? { at: nx.spawn_at, lv: nx.level, boss: b, arena: b ? BOSSES[b].arena : null } : null,
         freeze: { on: freezeNow(t), from: nx ? nx.spawn_at - 30 * MINUTE : null },
       };

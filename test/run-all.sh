@@ -316,6 +316,15 @@ run wb_recovery node test/wb_recovery.mjs
 # level in what a player is told before the spawn. Headless: an in-memory
 # PostgREST (test/wb/fake-rest.mjs) on a virtual clock, never a database.
 run wb_schedule node test/wb_schedule.mjs
+# The World Boss's phone alerts (spec 8.4, 8.5): the 5-minute, mega and test
+# alerts' exact copy and tags, Quiet at night on by default with 22:00-07:59
+# skipped by each device's own zone (daylight saving, either side of Brisbane,
+# an unknown zone read as Brisbane), the mega alert claimed once an event and
+# never to anyone fighting, ten devices an account, dead rows deleted, sixteen
+# sends in flight and the stop at 90 s, and each expiry. Headless: an
+# in-memory PostgREST (test/wb/fake-rest.mjs) and a stand-in push send on a
+# virtual clock, never a database or a push service.
+run wb_alerts node test/wb_alerts.mjs
 run golf_hazards node test/golf_hazards.mjs
 
 if [ "$REMOTE" = "1" ]; then
