@@ -1136,7 +1136,9 @@ async function boot(port, env) {
   // players by timing it (D-BLOCK-2 E REVISED). Arrival order across processes is a race, so
   // this reads the ORDER in the source: the dry run returns before any send;
   // every send is inside sendAll; and sendAll is only ever handed to
-  // setImmediate's promise, never called.
+  // setImmediate's promise, never called. Since build 10 every device is sent
+  // to through sendToDevice (design 8.4), so a send is that call or any of the
+  // transports' own, and none may sit outside sendAll.
   {
     const src = fs.readFileSync(new URL('../server.js', import.meta.url), 'utf8');
     const at = src.indexOf('async function pushToUser(');
@@ -1153,14 +1155,14 @@ async function boot(port, env) {
         else if (code[i] === '}' && --depth === 0) { close = i; break; }
       }
     }
-    const sends = [...code.matchAll(/\b(webPushSend|sendNotification|apnsSend|fcmSend)\s*\(/g)].map((m) => m.index);
+    const sends = [...code.matchAll(/\b(sendToDevice|webPushSend|sendNotification|apnsSend|fcmSend)\s*\(/g)].map((m) => m.index);
     const stray = sends.filter((i) => !(i > dry && i > open && i < close));
     const named = [...code.matchAll(/\bsendAll\b/g)].length;
     const deferred = /\n\s*new Promise\(\(go\) => setImmediate\(go\)\)\.then\(sendAll\)\.catch\(\(\) => \{\}\);/.test(code);
     if (!code) fail('server.js has no pushToUser to read');
     else if (dry < 0 || open < 0 || close < 0) fail(`pushToUser lost its shape: dryRun return at ${dry}, sendAll at ${open}..${close}`);
     else if (dry > open) fail('pushToUser builds its sends before the dry run has returned');
-    else if (sends.length < 3 || stray.length) fail(`a send runs outside sendAll (or before the dry run returns): ${sends.length} sends, ${stray.length} outside`);
+    else if (sends.length < 1 || stray.length) fail(`a send runs outside sendAll (or before the dry run returns): ${sends.length} sends, ${stray.length} outside`);
     else if (named !== 2 || !deferred || /\bsendAll\s*\(/.test(code)) {
       fail(`sendAll is not dispatched only through setImmediate: ${named} mentions, deferred line ${deferred ? 'present' : 'MISSING'}`);
     } else step('every send waits a turn of the event loop, after the answer: a real invite answers when a dropped one does');

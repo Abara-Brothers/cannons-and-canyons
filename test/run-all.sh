@@ -354,6 +354,14 @@ else
   # dead-endpoint cleanup, and the squad invite's own collapse key on all three
   # transports. Mocks Supabase, Apple, FCM and the web push endpoint locally.
   run push_invite node test/push_invite.mjs
+  # Build 10's push plumbing (design 7.6, 8.1, 8.2, 8.4): one device-level send
+  # with a per-send expiry on every transport, turn nudges and squad invites
+  # kept apart from World Boss alerts (a subscription's kinds, wbPushOk, and the
+  # nudges filter that waits for the column probe), and pushPrefs, by the
+  # device's owner only. Spawns two servers on free ports, one before the
+  # migration and one after, against an in-memory PostgREST and local GoTrue,
+  # FCM, APNs and web push mocks; it never reaches production.
+  run wb_push node test/wb_push.mjs
   # A squad's Start, seated into one room by the REAL seatSquad in server.js --
   # the only place it can be reached, because server.js exports nothing and
   # binds a port on import, so a headless suite could only stub the thing under

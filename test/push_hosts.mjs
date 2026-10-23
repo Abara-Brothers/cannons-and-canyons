@@ -386,7 +386,10 @@ const requestTargetOk = (s, extra) => {
 //   * https.request is called ONCE: with that request's URL and no option that
 //     could move the connection (no host, hostname, port, path or agent);
 //   * on the line between the two, that same URL is refused unless webPushGate
-//     allows it, and webPushGate is webPushHostAllowed(<url>, PUSH_EXTRA_HOSTS).
+//     allows it, and webPushGate is webPushHostAllowed(<url>, PUSH_EXTRA_HOSTS);
+//   * the only option ever handed to the builder is the TTL (build 10's
+//     per-send expiry, design 8.4): `opts` is undefined or { TTL: ttl } and
+//     nothing else, so no option can reach how or where the request is made.
 // A second sender, a rewritten one, or a gate moved off the request fails here
 // until it is gated and section 6 is re-derived for how it connects.
 {
@@ -396,15 +399,21 @@ const requestTargetOk = (s, extra) => {
   const builds = count('generateRequestDetails(');
   const libSends = count('sendNotification');
   const requests = count('https.request(') + count('https.get(');
-  const gated = /\n([ \t]*)sent = webpush\.generateRequestDetails\(sub, payload\);\n\1if \(!webPushGate\(sent\.endpoint\)\) return reject\(new Error\('web push host not allowed'\)\);\n\1req = https\.request\(sent\.endpoint, \{ method: sent\.method, headers: sent\.headers \}\);\n/
+  const gated = /\n([ \t]*)sent = webpush\.generateRequestDetails\(sub, payload, opts\);\n\1if \(!webPushGate\(sent\.endpoint\)\) return reject\(new Error\('web push host not allowed'\)\);\n\1req = https\.request\(sent\.endpoint, \{ method: sent\.method, headers: sent\.headers \}\);\n/
     .test(code);
   const gate = /\nfunction webPushGate\(endpoint\) \{\n[ \t]*if \(webPushHostAllowed\(endpoint, PUSH_EXTRA_HOSTS\)\) return true;\n[ \t]*noteRefusedPushHost\(endpoint\);\n[ \t]*return false;\n\}\n/
     .test(code) && count('function webPushGate(') === 1;
-  if (builds === 1 && libSends === 0 && requests === 1 && gated && gate) {
+  // In webPushSend's own body: `opts` is made once, as the TTL alone, and is
+  // otherwise only handed to the builder (two mentions in all).
+  const sendAt = code.indexOf('\nfunction webPushSend(');
+  const sendBody = sendAt < 0 ? '' : code.slice(sendAt, code.indexOf('\n}\n', sendAt + 1));
+  const ttlOnly = /\n[ \t]*const opts = ttl === undefined \? undefined : \{ TTL: ttl \};\n/.test(sendBody)
+    && sendBody.split(/\bopts\b/).length - 1 === 2;
+  if (builds === 1 && libSends === 0 && requests === 1 && gated && gate && ttlOnly) {
     ok('(7) server.js builds a web push in one place and requests it with one https.request(url, { method, headers }), straight after webPushGate refuses that same url — and never calls sendNotification');
   } else {
     fail(`(7) server.js's web push path moved: ${builds} generateRequestDetails, ${libSends} sendNotification, ${requests} https.request/get, `
-      + `gate on the requested url ${gated ? 'present' : 'MISSING'}, webPushGate ${gate ? 'intact' : 'CHANGED'} — every web push request must be gated on the URL it requests, and section 6 re-derived for a new sender`);
+      + `gate on the requested url ${gated ? 'present' : 'MISSING'}, webPushGate ${gate ? 'intact' : 'CHANGED'}, builder options ${ttlOnly ? 'TTL only' : 'CHANGED'} — every web push request must be gated on the URL it requests, and section 6 re-derived for a new sender`);
   }
   // pushToUser gates sub.endpoint when it COUNTS a device (push_invite Part 7b
   // proves it by behaviour). That is the URL requested only while web-push's

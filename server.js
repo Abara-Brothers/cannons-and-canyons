@@ -23,7 +23,7 @@ import {
   setNameReadings, setNameLive, liveNameReadings, nameReadingsOf, standInFor,
   MODE_SEATS, TEE_IDS, validRackFor, abandonRoom,
 
-  setPushNudge, setAuthSink, setPushSubSink, setFaultSink, setCapacitySink, setMatchSink,
+  setPushNudge, setAuthSink, setPushSubSink, setFaultSink, setCapacitySink, setMatchSink, clearPushSeatCopies,
 } from './public/room-engine.js';
 // Server-only, and under server/ rather than public/ for a reason: the static
 // route serves nothing outside PUBLIC (containment check below), so
@@ -50,6 +50,10 @@ import { clientAddressOf } from './server/client-address.js';
 // Which hosts a web push may be sent to. See server/push-hosts.js for why a
 // client-supplied endpoint must never choose where this process connects.
 import { webPushHostAllowed } from './server/push-hosts.js';
+// A device's two switches, Nudges and World Boss alerts, read back and changed
+// by the account that owns it (design 8.1, 8.2); and the one rule for a time
+// zone a phone gives us, which the push-subscription sink below applies too.
+import { createPushPrefs, pushTz } from './server/push-prefs.js';
 // The page a squad link opens in a browser: never the game (owner, 2026-10-10).
 import { squadPage, squadPathCode } from './server/squad-page.js';
 
@@ -151,12 +155,19 @@ function webPushGate(endpoint) {
 // DEADLINE, armed before the connect, and the status line is all that is read:
 // the connection is closed the moment it arrives. Rejects like sendNotification
 // did, with `statusCode` for an HTTP refusal — that is all its callers read.
+//
+// `ttl` (seconds) is how long the push service may hold the push for a device
+// that is offline: web push's TTL header (design 8.4). Left out, it is
+// web-push's own default (four weeks), which is what every turn nudge and
+// squad invite has always had; the only option ever passed is TTL, which sets
+// that one header and moves nothing about where the request goes.
 const WEB_PUSH_MS = 10000;
-function webPushSend(sub, payload) {
+function webPushSend(sub, payload, ttl) {
+  const opts = ttl === undefined ? undefined : { TTL: ttl };
   return new Promise((resolve, reject) => {
     let req, sent;
     try {
-      sent = webpush.generateRequestDetails(sub, payload);
+      sent = webpush.generateRequestDetails(sub, payload, opts);
       if (!webPushGate(sent.endpoint)) return reject(new Error('web push host not allowed'));
       req = https.request(sent.endpoint, { method: sent.method, headers: sent.headers });
     } catch (e) { return reject(e); }
@@ -652,7 +663,19 @@ setAuthSink(helloSink);
 // socket — Cloud.token(true) mints the account and no hello follows — so the
 // identity still lands, now the one way every identity does. A hello already
 // in flight is waited for first; a null token (no cloud) introduces nobody.
-setPushSubSink((ws, sub, token) => {
+//
+// THE KINDS (design 8.1, 8.2). Since build 10 the engine hands over which
+// kinds this subscription turns on (the ones it acknowledged), the phone's
+// time zone and Quiet at night. With the build 10 columns there (wbColumns,
+// the column probe further down) the row stores them: nudges, wb_alerts, tz (pushTz's rule,
+// else null, which Quiet at night reads as Brisbane) and quiet (on unless the
+// frame says off: a new subscription starts with it on, 8.5). BEFORE THE
+// MIGRATION the body is exactly today's, because PostgREST refuses a body
+// naming a column it does not have and the opt-in would be lost; and a
+// subscription that does not turn nudges on writes no row at all (7.6): the
+// row it would write has no column to say "no nudges", so every turn nudge
+// would reach a device that only asked for World Boss alerts.
+setPushSubSink((ws, sub, token, opts) => {
   (async () => {
     if (!ws.userId && ws.authPending) await ws.authPending;
     if (!ws.userId && typeof token === 'string' && token) {
@@ -667,15 +690,34 @@ setPushSubSink((ws, sub, token) => {
     const native = sub.platform === 'android' || sub.platform === 'ios';
     const endpoint = native ? sub.token : sub.endpoint;
     if (!endpoint) return;
-    await sbAdmin('POST', '/push_subscriptions?on_conflict=endpoint', {
+    // A caller with no kinds is a build 1-9 opt-in: nudges, and nothing else.
+    const kinds = opts && opts.kinds ? opts.kinds : { nudges: true, wb: false };
+    const row = {
       user_id: id,
       endpoint,
       sub,
       platform: native ? sub.platform : 'web',
       last_seen_at: new Date().toISOString(),
-    }, 'resolution=merge-duplicates,return=minimal');
+    };
+    if (wbColumns === true) {
+      if (kinds.nudges !== true && kinds.wb !== true) return;
+      row.nudges = kinds.nudges === true;
+      row.wb_alerts = kinds.wb === true;
+      row.tz = pushTz(opts && opts.tz);
+      row.quiet = !(opts && opts.quiet === false);
+    } else if (kinds.nudges !== true) {
+      return;
+    }
+    await sbAdmin('POST', '/push_subscriptions?on_conflict=endpoint', row, 'resolution=merge-duplicates,return=minimal');
   })().catch(() => {});
 });
+
+// THE pushPrefs FRAME (server/push-prefs.js): built here, beside the sink that
+// writes the rows it reads, from the same three things: the store (sbRest,
+// which answers rather than throws), the column probe, and the engine's seat
+// copies, which nudges off must clear at once. The message loop routes the
+// frame to it and sends its one answer.
+const pushPrefs = createPushPrefs({ rest: sbRest, columns: () => wbColumns === true, clearSeatCopies: clearPushSeatCopies });
 
 // ---- Firebase Cloud Messaging (native push, batch 8.57) ----------------------
 // FCM's HTTP v1 API needs an OAuth2 access token, which means signing a JWT
@@ -755,9 +797,17 @@ async function mintFcmToken() {
 // Deliver one nudge to one native device. Resolves to 'gone' when FCM says the
 // token is dead, so the caller can clean the row out — the same self-cleaning
 // contract the web push path has.
-async function fcmSend(token, title, body, url, tag) {
+//
+// `ttl` (seconds) becomes android.ttl, how long FCM may hold the message for an
+// offline phone (design 8.4: a World Boss alert is worthless once its boss has
+// spawned). Left out, the message carries no ttl at all, exactly as a turn
+// nudge and a squad invite always have, so FCM keeps its own default.
+async function fcmSend(token, title, body, url, tag, ttl) {
   const access = await fcmAccessToken();
   if (!access) return 'skip';
+  // PASSED IN since squads. A squad invite reusing 'cc-turn' would replace
+  // an unread turn alert in the shade rather than sit beside it (R13).
+  const notification = { tag: String(tag || 'cc-turn') };
   const res = await fetch(`${FCM_API_BASE}/v1/projects/${fcm.project}/messages:send`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
@@ -766,9 +816,9 @@ async function fcmSend(token, title, body, url, tag) {
         token,
         notification: { title, body },
         data: { url: String(url || '/') },
-        // PASSED IN since squads. A squad invite reusing 'cc-turn' would replace
-        // an unread turn alert in the shade rather than sit beside it (R13).
-        android: { priority: 'high', notification: { tag: String(tag || 'cc-turn') } },
+        android: ttl === undefined
+          ? { priority: 'high', notification }
+          : { priority: 'high', ttl: `${ttl}s`, notification },
       },
     }),
   });
@@ -853,7 +903,7 @@ function apnsSession(host) {
   return s;
 }
 
-function apnsRequest(host, token, payload, jwt, tag) {
+function apnsRequest(host, token, payload, jwt, tag, ttl) {
   return new Promise((resolve, reject) => {
     let req;
     try {
@@ -866,8 +916,10 @@ function apnsRequest(host, token, payload, jwt, tag) {
         'apns-priority': '10',
         // Drop rather than store-and-forward. A turn nudge delivered an hour
         // late is worse than none: the turn has moved on and the notification
-        // is a lie about the state of the match.
-        'apns-expiration': String(Math.floor(Date.now() / 1000) + 600),
+        // is a lie about the state of the match. Ten minutes unless the send
+        // says otherwise (`ttl`, seconds): a World Boss alert expires when its
+        // boss spawns (design 8.4).
+        'apns-expiration': String(Math.floor(Date.now() / 1000) + (ttl === undefined ? 600 : ttl)),
         // Same intent as the Android notification tag, and the same key — one
         // pending nudge per player, replaced rather than stacked into a column
         // of them, and an invite beside it rather than over it (R13).
@@ -899,7 +951,8 @@ function apnsRequest(host, token, payload, jwt, tag) {
 const APNS_DEAD = /(BadDeviceToken|Unregistered|DeviceTokenNotForTopic)/;
 
 // Same contract as fcmSend: 'ok' | 'gone' | 'skip', throws on transient.
-async function apnsSend(token, title, body, url, tag) {
+// `ttl` (seconds) is apnsRequest's: left out, ten minutes, as always.
+async function apnsSend(token, title, body, url, tag, ttl) {
   if (!apns) return 'skip';
   const payload = JSON.stringify({
     aps: { alert: { title, body }, sound: 'default', 'thread-id': String(tag || 'cc-turn') },
@@ -910,16 +963,16 @@ async function apnsSend(token, title, body, url, tag) {
     url: String(url || '/'),
   });
 
-  let r = await apnsRequest(APNS_HOST, token, payload, apnsJwt(), tag);
+  let r = await apnsRequest(APNS_HOST, token, payload, apnsJwt(), tag, ttl);
   // The cached provider token aged out mid-flight. Mint once and retry rather
   // than dropping a nudge every time one expires.
   if (r.status === 403 && /ExpiredProviderToken/.test(r.body)) {
     apns.jwt = null;
-    r = await apnsRequest(APNS_HOST, token, payload, apnsJwt(), tag);
+    r = await apnsRequest(APNS_HOST, token, payload, apnsJwt(), tag, ttl);
   }
   if (r.status === 200) return 'ok';
   if (r.status === 400 && /BadDeviceToken/.test(r.body) && APNS_FALLBACK_HOST) {
-    const alt = await apnsRequest(APNS_FALLBACK_HOST, token, payload, apnsJwt(), tag);
+    const alt = await apnsRequest(APNS_FALLBACK_HOST, token, payload, apnsJwt(), tag, ttl);
     if (alt.status === 200) return 'ok';
     if (alt.status === 410 || APNS_DEAD.test(alt.body)) return 'gone';
     throw new Error(`apns send ${alt.status} ${alt.body.slice(0, 120)}`);
@@ -928,12 +981,112 @@ async function apnsSend(token, title, body, url, tag) {
   throw new Error(`apns send ${r.status} ${r.body.slice(0, 120)}`);
 }
 
+// ---- the build 10 push columns (design 7.6) ---------------------------------
+// The World Boss migration adds four columns to push_subscriptions: nudges,
+// wb_alerts, tz and quiet. The migration is applied by hand, after a deploy
+// may already be running this file, so nothing may assume them: until a read
+// has seen them, every push read and write is exactly today's (the nudges
+// filter in pushToUser, the push-subscription sink's body, the pushPrefs
+// frame). This is that read: a zero-row select naming the four, which reads
+// nobody's data and which PostgREST refuses (42703) while any is missing. At
+// boot, then at most once a minute until it is answered, and never again
+// after that: the columns do not go away under a running process (a rollback
+// of the migration is a release step, and a restart follows it).
+//
+// IT FOLLOWS THE COLUMNS, NOT THE WORLD BOSS'S KILL SWITCH (7.6): under
+// WORLD_BOSS=off the columns are still there, and a device that declined
+// nudges must still never get them. The World Boss runtime's own probe of its
+// tables is a separate question with a separate answer; this flag is the one
+// the push path reads.
+let wbColumns = false;
+let pushColumnsProbing = false;
+async function probePushColumns() {
+  if (wbColumns || pushColumnsProbing) return;
+  pushColumnsProbing = true;
+  try {
+    const r = await sbRest('GET', '/push_subscriptions?select=nudges,wb_alerts,tz,quiet&limit=0');
+    if (r.ok) wbColumns = true;
+  } finally {
+    pushColumnsProbing = false;
+  }
+}
+if (SB_URL && SB_SECRET) {
+  probePushColumns();
+  const pushColumnsTimer = setInterval(() => {
+    if (wbColumns) clearInterval(pushColumnsTimer);
+    else probePushColumns();
+  }, 60000);
+  pushColumnsTimer.unref();
+}
+
+// ---- one device, one send (design 8.4) --------------------------------------
+// The device-level half of every push, extracted from pushToUser when the World
+// Boss's alerts became a sender that is not one account at a time: they page
+// thousands of rows, keep sixteen sends in flight and count what came back, so
+// each send must be a promise with an answer of its own, which pushToUser's
+// fire-and-forget sends never were. pushToUser below is now a thin wrapper
+// over it, with exactly the values it always sent.
+//
+// `row` is a stored device ({endpoint, sub, platform}, a push_subscriptions
+// row; a seat's copy is one too, as a web row). The payload is the
+// notification; `tag` is its collapse key on every transport (R13), the
+// payload's own when the options do not name one. `ttl` (seconds) is how long
+// a push service may hold it for a device that is offline: web push's TTL,
+// FCM's android.ttl and APNs' apns-expiration (now + ttl). Left out, each
+// transport gets exactly what a turn nudge has always had: web-push's own
+// default TTL, no FCM ttl, and APNs now + 600.
+//
+// It answers 'ok', 'dead' (the transport says this device is gone for good:
+// web push 404 or 410, FCM UNREGISTERED, APNs' narrow APNS_DEAD; the caller
+// deletes the row) or 'error' (anything else: a transport this host does not
+// have, a host that is no push service, a configuration fault that applies to
+// every device, a timeout). Nothing it is handed and nothing it is answered
+// makes it throw, so a caller that forgets a catch still cannot take the
+// process down; it deletes nothing itself.
+async function sendToDevice(row, payload, opts) {
+  try {
+    // Unpacked in here, not in the parameter list: a null there would throw
+    // before this try, as a rejection the caller never expected.
+    const { title, body, url, tag } = payload || {};
+    const { ttl, tag: key } = opts || {};
+    if (!row || typeof row !== 'object') return 'error';
+    const collapse = key || tag;
+    // Whole seconds, never negative: what all three transports can carry. A
+    // ttl that is not a number is left out, which is today's expiry.
+    const secs = Number.isFinite(ttl) ? Math.max(0, Math.floor(ttl)) : undefined;
+    const platform = row.platform || 'web';
+    if (platform === 'web') {
+      if (!webpush || !row.sub) return 'error';
+      try {
+        await webPushSend(row.sub, JSON.stringify({ title, body, url, tag: collapse }), secs);
+        return 'ok';
+      } catch (err) {
+        // A deadline, a lost connection or a refused host has no statusCode:
+        // not a dead endpoint.
+        return err && (err.statusCode === 404 || err.statusCode === 410) ? 'dead' : 'error';
+      }
+    }
+    // A native row's endpoint IS its token: a raw APNs device token for iOS,
+    // which goes straight to Apple and which FCM would reject; an FCM
+    // registration token for Android.
+    const r = platform === 'ios'
+      ? await apnsSend(row.endpoint, title, body, url, collapse, secs)
+      : await fcmSend(row.endpoint, title, body, url, collapse, secs);
+    return r === 'ok' ? 'ok' : r === 'gone' ? 'dead' : 'error';
+  } catch {
+    return 'error';   // transient: the next send tries again
+  }
+}
+
 // ---- one transport, two callers ---------------------------------------------
 // Every device on one account, one payload, one collapse key. Extracted from
 // pushNudgeAsync when squad invites became a second sender: the target
 // gathering, the per-platform fan-out and the dead-endpoint DELETE are generic,
 // and a second copy of them would mean a second copy of the narrow APNS_DEAD
 // contract to keep in step.
+//
+// Each device is sent to through sendToDevice above, with no ttl, so every
+// transport carries exactly the expiry a turn nudge always has.
 //
 // THREE THINGS ARE NOT GENERIC, so they are parameters rather than assumptions:
 //   * `tag` — the collapse key (R13). See fcmSend / apnsSend.
@@ -966,8 +1119,20 @@ async function pushToUser(uid, { title, body, url, tag }, { seed = null, onDrop 
       // to it a thousand sends. last_seen_at is refreshed by every upsert, so
       // the devices still in use come first. The window is wider than the ten
       // sends below, because some rows can never be sent to (see `ready`).
+      //
+      // AND ONLY THE DEVICES THAT TAKE NUDGES, once there is a column to say
+      // so (design 7.6, 8.1). A turn nudge and a squad invite skip a row with
+      // nudges = false from the moment the build 10 migration's columns exist,
+      // so a device that turned nudges off, or opted in to World Boss alerts
+      // alone, is never sent one. NOT BEFORE THEM: PostgREST refuses a filter
+      // on a column it does not have, this read would fail inside its catch,
+      // and every stored-row turn nudge and squad invite would silently stop.
+      // So the filter follows the column probe (wbColumns, above), never the
+      // World Boss's kill switch: with the columns present it stays on under
+      // WORLD_BOSS=off, so a device that declined nudges never gets them.
       const rows = await sbAdmin('GET',
         `/push_subscriptions?user_id=eq.${encodeURIComponent(uid)}&select=endpoint,sub,platform`
+        + `${wbColumns === true ? '&nudges=is.true' : ''}`
         + `&order=last_seen_at.desc&limit=${PUSH_ROWS_READ}`);
       for (const r of rows || []) {
         if (r.endpoint) targets.set(r.endpoint, { sub: r.sub, platform: r.platform || 'web' });
@@ -989,7 +1154,6 @@ async function pushToUser(uid, { title, body, url, tag }, { seed = null, onDrop 
   // 'abort' listener that throws is an uncaughtException, which is shutdown.
   if (!ready.length || (signal && signal.aborted)) return false;
   if (dryRun) return true;
-  const payload = JSON.stringify({ title, body, url, tag });
 
   const drop = (endpoint) => {
     // The caller's half FIRST: a throw out of it must not cost the DELETE.
@@ -1002,24 +1166,11 @@ async function pushToUser(uid, { title, body, url, tag }, { seed = null, onDrop 
 
   const sendAll = () => {
     for (const [endpoint, { sub, platform }] of ready) {
-      if (platform === 'web') {
-        // A deadline or a lost connection has no statusCode: not a dead
-        // endpoint, so nothing is deleted.
-        webPushSend(sub, payload).catch((err) => {
-          if (err && (err.statusCode === 404 || err.statusCode === 410)) drop(endpoint);
-        });
-      } else if (platform === 'ios') {
-        // The endpoint IS the raw APNs device token, and it goes straight to
-        // Apple. It is NOT an FCM registration token and FCM would reject it.
-        apnsSend(endpoint, title, body, url, tag)
-          .then((r) => { if (r === 'gone') drop(endpoint); })
-          .catch(() => { /* transient: the next send tries again */ });
-      } else {
-        // android: the endpoint IS the FCM registration token.
-        fcmSend(endpoint, title, body, url, tag)
-          .then((r) => { if (r === 'gone') drop(endpoint); })
-          .catch(() => { /* transient: the next send tries again */ });
-      }
+      // Only 'dead' deletes: a deadline, a lost connection or a fault that
+      // applies to every device is 'error', and the next send tries again.
+      sendToDevice({ endpoint, sub, platform }, { title, body, url, tag })
+        .then((r) => { if (r === 'dead') drop(endpoint); })
+        .catch(() => {});
     }
   };
   // SENT ON THE NEXT TURN OF THE EVENT LOOP, after the caller has used this
@@ -2112,6 +2263,18 @@ wss.on('connection', (ws, req) => {
     // A token's verification is still waited for by every social frame.
     if (msg.type === 'hello') ws.saidHello = true;
     try {
+      // A DEVICE'S PUSH SWITCHES (design 8.2, server/push-prefs.js). A server
+      // frame, like the social ones: it never enters the engine, whose
+      // offline copy has no database (ADR-001). And like them it WAITS for an
+      // in-flight hello, because it is matched by the socket's account: a
+      // read-back sent right after sign-in must find the account's row, not
+      // answer "no row" for a race the client cannot see.
+      if (msg.type === 'pushPrefs') {
+        const run = () => pushPrefs.handle(ws, msg).then((a) => send(ws, a));
+        (ws.authPending ? ws.authPending.then(run, run) : run())
+          .catch((e) => reportServerError('pushPrefs', e));
+        return;
+      }
       if (SOCIAL_TYPES.has(msg.type)) {
         // Social frames never enter the engine: the offline page imports the
         // same file and must gain no database (ADR-001). They also WAIT for an

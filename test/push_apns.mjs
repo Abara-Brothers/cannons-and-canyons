@@ -126,7 +126,7 @@ function apnsMock(record, reply) {
         sigOk = crypto.verify('sha256', Buffer.from(`${h}.${c}`),
           { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url'));
       } catch {}
-      record.push({ token, headers: req.headers, payload: parsed, header, claim, sigOk });
+      record.push({ token, headers: req.headers, payload: parsed, header, claim, sigOk, at: Date.now() });
       const [status, reason] = reply(token);
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(reason ? JSON.stringify({ reason }) : '');
@@ -239,6 +239,14 @@ const until = async (test, ms, what) => {
   } else fail(`APNs request headers wrong: ${JSON.stringify({
     path: h[':path'], topic: h['apns-topic'], type: h['apns-push-type'],
     pri: h['apns-priority'], collapse: h['apns-collapse-id'], exp: h['apns-expiration'] })}`);
+
+  // THE EXPIRY IS TODAY'S (build 10, design 8.4). Every send now goes through
+  // sendToDevice, which takes a per-send ttl for the World Boss's alerts; a
+  // turn nudge passes none, so it must still drop ten minutes after it is
+  // sent rather than be stored and delivered late.
+  const exp = Number(h['apns-expiration']);
+  if (Math.abs(exp - (d.at / 1000 + 600)) <= 2) step('a turn nudge still expires 600 s after it is sent');
+  else fail(`a turn nudge's apns-expiration is ${exp}, not ${Math.floor(d.at / 1000) + 600} (now + 600)`);
 
   const pl = d.payload || {};
   if (pl.aps && pl.aps.alert && /your move/i.test(pl.aps.alert.title || '') && pl.aps.alert.body) {

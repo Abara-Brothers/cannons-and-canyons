@@ -90,7 +90,7 @@ const RESET_SUB = { endpoint: `https://127.0.0.1:${INBOX_PORT}/push-inbox/alice-
 
 // ---- Mock Supabase + push endpoint ------------------------------------------
 const hits = { user: [], upsert: [], nudgeGet: [], pushPost: [], del: [], adminDel: [], errIns: [],
-               fcmOauth: [], fcmSend: [] };
+               fcmOauth: [], fcmSend: [], colProbe: 0 };
 
 // A throwaway RSA key so the server can really sign the OAuth2 JWT — the test
 // verifies the signature, so a broken signing path (wrong crypto, wrong
@@ -173,6 +173,15 @@ const mock = http.createServer((req, res) => {
       if (req.method === 'POST') {
         hits.upsert.push({ query: u.search, prefer: req.headers.prefer, apikey: req.headers.apikey, body: JSON.parse(body || '{}') });
         res.writeHead(201); return res.end();
+      }
+      // The build 10 column probe (design 7.6): a zero-row read naming the
+      // four new columns. This project has them, so from the moment it is
+      // answered the subscription carries its kinds and a nudge reads only
+      // the devices that take nudges.
+      if (req.method === 'GET' && u.searchParams.get('select') === 'nudges,wb_alerts,tz,quiet') {
+        hits.colProbe++;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end('[]');
       }
       if (req.method === 'GET') {
         hits.nudgeGet.push({ query: u.search, apikey: req.headers.apikey });
@@ -268,6 +277,8 @@ const until = async (test, ms, what) => {
   child.stdout.on('data', (d) => { serverOut += d; });
   child.stderr.on('data', (d) => { serverOut += d; });
   if (!(await until(() => ready, 8000, 'game server boot'))) return finish();
+  // The column probe is made at boot; everything below runs after its answer.
+  if (!(await until(() => hits.colProbe >= 1, 5000, 'the build 10 push column probe'))) return finish();
 
   // Two humans in an invited duel; both say hello with their tokens.
   const a = await openWs(), b = await openWs();
@@ -289,6 +300,11 @@ const until = async (test, ms, what) => {
     && up.apikey === 'sk_test' && up.body.user_id === USER && up.body.endpoint === SUB.endpoint) {
     step('subscription upserted with the SECRET key, keyed to the verified user');
   } else fail(`upsert shape wrong: ${JSON.stringify({ q: up.query, prefer: up.prefer, body: up.body })}`);
+  // A frame with no kinds is a build 1-9 nudge opt-in: with the build 10
+  // columns there, the row says so (design 8.2), and Quiet at night starts on.
+  if (up.body.nudges === true && up.body.wb_alerts === false && up.body.tz === null && up.body.quiet === true) {
+    step('the stored row carries its kinds: nudges on, World Boss alerts off, no zone, Quiet at night on');
+  } else fail(`the stored row's kinds are wrong: ${JSON.stringify({ nudges: up.body.nudges, wb_alerts: up.body.wb_alerts, tz: up.body.tz, quiet: up.body.quiet })}`);
 
   // A second subscription, at a host that is not a push service. Registering it
   // is deliberately unchanged: accepted and persisted like any other, because
@@ -339,6 +355,8 @@ const until = async (test, ms, what) => {
   const g = hits.nudgeGet.find(isNudge);
   if (g.query.includes(`user_id=eq.${USER}`) && g.apikey === 'sk_test') step('nudge looks subscriptions up by account with the secret key');
   else fail(`nudge lookup wrong: ${JSON.stringify(g)}`);
+  if (/[?&]nudges=is\.true(&|$)/.test(g.query)) step('and, with the build 10 columns there, only the devices that take nudges');
+  else fail(`the nudge lookup does not skip nudges=false rows: ${g.query}`);
   // Every inbox request not addressed to the admitted host, bar the test's own probe.
   const offList = () => hits.pushPost.filter((p) => p.host !== `127.0.0.1:${INBOX_PORT}` && p.path !== '/probe');
   if (!inbox) {

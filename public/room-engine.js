@@ -2436,8 +2436,11 @@ export function handleClientMessage(ws, msg) {
       break;
     }
     case 'pushSub': {
-      // Turn-nudge opt-in: hang the browser subscription off the player so a
-      // disconnected seat can still be pinged when its turn comes up.
+      // A push opt-in. Since build 10 a subscription carries two KINDS (design
+      // 8.1, 8.2): nudges (your turn, and squad invites from friends), for
+      // which the browser subscription is also hung off the player so a
+      // disconnected seat can still be pinged when its turn comes up; and
+      // World Boss alerts, which the host sends to stored rows only.
       const pl2 = room && ws.seat != null ? room.players[ws.seat] : null;
       const s = msg.sub;
       // Two shapes now (8.57). WEB: an https endpoint plus keys, which the
@@ -2484,14 +2487,45 @@ export function handleClientMessage(ws, msg) {
       // every later, valid subscription was then dropped with NO frame back at
       // all. A dead nudge button with no toast and no error. The flood ceiling is
       // unchanged: five ACCEPTED rows per socket.
-      if (pl2 && (webSub || nativeSub)) {
+      //
+      // THE KINDS. A frame without them is a build 1-9 client's, and meant
+      // what it always meant: nudges on, World Boss alerts off. A frame that
+      // has them says each one exactly, and anything but `true` is off, so a
+      // malformed `kinds` turns nothing on rather than guessing.
+      const k = msg.kinds;
+      const kinds = k === undefined ? { nudges: true, wb: false }
+        : k && typeof k === 'object' && !Array.isArray(k) ? { nudges: k.nudges === true, wb: k.wb === true }
+          : { nudges: false, wb: false };
+      // WHO MAY SUBSCRIBE (8.2). Until build 10 only a SEATED socket could, so
+      // turning nudges on from Bay controls stored nothing; now any socket the
+      // host has identified (ws.userId), or whose frame carries an account
+      // token for the host to identify it by, is taken, seated or not. A
+      // seated socket with neither keeps today's path for nudges: the seat
+      // copy alone, which is how a player with no cloud has always been
+      // nudged (app.js sends a null token then). World Boss alerts have no
+      // seat copy, only the stored row, so they need the identity.
+      const identified = !!ws.userId || (typeof msg.token === 'string' && msg.token.length > 0);
+      const nudges = kinds.nudges && (identified || !!pl2);
+      const wb = kinds.wb && identified;
+      if ((webSub || nativeSub) && (nudges || wb)) {
         ws.pushSubCount = (ws.pushSubCount || 0) + 1;
         if (ws.pushSubCount > PUSH_SUBS_PER_SOCKET) break;
-        if (webSub) pl2.pushSub = s;
-        send(ws, { type: 'pushOk' });
+        // THE SEAT COPY AND pushOk ARE THE NUDGES' ALONE (8.2, plan S R10).
+        // pushOk's toast is the Nudges consent line, and pushNudge sends to
+        // the seat copy whatever the database says, so a World Boss-only
+        // opt-in must make neither: it would start turn nudges the player
+        // never asked for. It gets its own answer, wbPushOk.
+        if (nudges) {
+          if (webSub && pl2) pl2.pushSub = s;
+          send(ws, { type: 'pushOk' });
+        }
+        if (wb) send(ws, { type: 'wbPushOk' });
         // The host may also persist it keyed to the account (ISSUE-003) —
-        // best-effort and async; the pushOk above is the in-room ack.
-        pushSubSink(ws, msg.sub, msg.token);
+        // best-effort and async; the acks above are the in-room answer. The
+        // kinds just answered (so the row never holds one the player was not
+        // told is on), the phone's time zone and Quiet at night ride along
+        // for the host to validate and store (8.2, 8.5).
+        pushSubSink(ws, msg.sub, msg.token, { kinds: { nudges, wb }, tz: msg.tz, quiet: msg.quiet });
       }
       break;
     }
@@ -2716,6 +2750,27 @@ function seatByHandle(ws, handle) {
 export function resolveSeatName(ws, handle) {
   const p = seatByHandle(ws, handle);
   return p && seatAccount(p) && typeof p.name === 'string' ? p.name : null;
+}
+
+// NUDGES OFF, AT ONCE (design 8.2). A turn nudge sends to the seat's own copy
+// of a browser subscription (pl.pushSub) whatever the database says, so a
+// player who turns nudges off mid-match would go on being nudged by it until
+// the room ended. The host's pushPrefs (server/push-prefs.js) calls this when
+// nudges are turned off: every seat that socket holds, and every seat that
+// account holds through any socket (or held, for a seat whose socket has
+// gone: handleClose carries the account onto the player), drops its copy.
+// The stored rows are the host's half. Returns how many copies were dropped.
+export function clearPushSeatCopies({ ws = null, userId = null } = {}) {
+  let dropped = 0;
+  for (const room of rooms.values()) {
+    for (const p of room.players) {
+      if (!p || !p.pushSub) continue;
+      const mine = (ws && p.ws === ws)
+        || (userId && (p.userId === userId || (p.ws && p.ws.userId === userId)));
+      if (mine) { p.pushSub = null; dropped++; }
+    }
+  }
+  return dropped;
 }
 
 // For test/golf_order.mjs only: the golf turn rule and the winner rule, pure
