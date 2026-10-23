@@ -1536,6 +1536,76 @@ t.case('a lost lease stops the fight and closes its fighters with 1012', async (
   await W2.fake.rest('PATCH', `/world_boss_events?id=eq.${D2.id}`, { owner_boot: BOOT_C, snapshot_at: new Date(W2.clock.now()).toISOString() });
   await W2.run(5 * SEC + SEC);
   eq(z.closed, [1012, 'server restarting'], 'a failed refresh reads the row, finds the lease gone and stops the fight');
+
+  // Refreshes the database keeps refusing while the lease is still this
+  // process's (a database that is struggling, or a CHECK that refuses the
+  // snapshot): the fight goes on, a refused refresh is tried again on the
+  // 5 s, not on every 45 ms beat, and the row is read at most once in 5 s
+  // after them. A phase change is still written at once, and its own
+  // refused refresh adds no read.
+  const gaps = (ats) => ats.slice(1).map((a, i) => a - ats[i]);
+  const least = (gs) => (gs.length ? Math.min(...gs) : 'no');
+  const leaseReads = (calls, day) => calls.filter((c) => c.method === 'GET' && c.path === `/world_boss_events?day=in.(${day})&select=*&order=day.asc`);
+  const W3 = rworld();
+  const D3 = await seedDays(W3, { spawnIn: 10 * SEC });
+  const s = await rproc(W3, { tuning: TUNING_60 });
+  await W3.run(10 * SEC);
+  const v = s.player(1);
+  s.join(v);
+  await W3.run(4 * SEC);
+  s.fail = (method, path, body) => method === 'PATCH' && body && 'snapshot' in body;
+  const from3 = s.calls.length, ticks3 = ofOp(v, 'tick').length;
+  await W3.run(12 * SEC);
+  s.send(v, CROWN_L);
+  await W3.run(23 * SEC);
+  const win3 = s.calls.slice(from3);
+  const tries3 = win3.filter((c) => c.method === 'PATCH' && c.body && 'snapshot' in c.body).map((c) => c.at);
+  const reads3 = leaseReads(win3, D3.day).map((c) => c.at);
+  const ph3 = ofOp(v, 'phase')[0];
+  const atPh3 = ph3 ? tries3.findIndex((at) => at >= ph3.at && at - ph3.at <= BEAT) : -1;
+  ok(atPh3 > 0 && tries3[atPh3] - tries3[atPh3 - 1] < 5000, `the phase change is still written at once, within 5 s of the refresh before it (${atPh3 > 0 ? tries3[atPh3] - tries3[atPh3 - 1] : 'none'} ms)`);
+  const g3 = gaps(tries3).filter((g, i) => i !== atPh3 - 1);
+  ok(tries3.length >= 7 && g3.every((g) => g >= 5000), `a refused refresh is tried again on the 5 s, not on every beat (${tries3.length} in 35 s, the phase change's aside at least ${least(g3)} ms apart)`);
+  ok(reads3.length >= 6 && gaps(reads3).every((g) => g >= 5000), `the row is read at most once in 5 s after them (${reads3.length} reads, at least ${least(gaps(reads3))} ms apart)`);
+  eq(reads3.length, tries3.length - 1, 'once for each refused refresh but the phase change\'s own');
+  eq([v.closed, s.wb.health().state], [null, 'live'], 'the lease still this process\'s, the fight goes on');
+  ok(ofOp(v, 'tick').length > ticks3, 'its ticks still sent');
+
+  // A snapshot that cannot be built (a player's name whose measure throws
+  // stands in here for any fault in building one) writes nothing, so the
+  // lease goes stale all the same: it is tried again on the 5 s, not on
+  // every beat, the row is read after each try, and a lease another process
+  // has taken meanwhile stops the fight.
+  const W4 = rworld();
+  const D4 = await seedDays(W4, { spawnIn: 10 * SEC });
+  const u = await rproc(W4);
+  await W4.run(10 * SEC);
+  const k = u.player(1);
+  let fault = false;
+  const built = [];
+  u.names.set(k, {
+    toJSON: () => named(1),
+    get n() {
+      if (!fault) return named(1);
+      built.push(W4.clock.now());
+      throw new Error('a fault in building the snapshot');
+    },
+  });
+  u.join(k);
+  await W4.run(4 * SEC);
+  fault = true;
+  const from4 = u.calls.length;
+  await W4.run(30 * SEC);
+  const win4 = u.calls.slice(from4);
+  const reads4 = leaseReads(win4, D4.day).map((c) => c.at);
+  eq(win4.filter((c) => c.method === 'PATCH' && c.body && 'snapshot' in c.body).length, 0, 'a snapshot that cannot be built writes nothing');
+  ok(built.length >= 5 && gaps(built).every((g) => g >= 5000), `it is tried again on the 5 s, not on every beat (${built.length} in 30 s, at least ${least(gaps(built))} ms apart)`);
+  ok(reads4.length >= 5 && gaps(reads4).every((g) => g >= 5000), `the row is read after it, at most once in 5 s (${reads4.length} reads, at least ${least(gaps(reads4))} ms apart)`);
+  eq(k.closed, null, 'the lease still this process\'s, the fight goes on');
+  ok(W4.reports.some((x) => x[0] === 'worldBossSnapshot'), 'the failure is reported');
+  await W4.fake.rest('PATCH', `/world_boss_events?id=eq.${D4.id}`, { owner_boot: BOOT_C, snapshot_at: new Date(W4.clock.now()).toISOString() });
+  await W4.run(5 * SEC + SEC);
+  eq(k.closed, [1012, 'server restarting'], 'a lease another process has taken meanwhile stops the fight');
 });
 
 t.case('score card names a player who left before the restart', async () => {

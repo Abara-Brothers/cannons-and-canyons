@@ -183,8 +183,11 @@ export function createWorldBoss(deps = {}) {
   //   {id, day, level, ev, carried: {rows, joiners, held} (from pending,
   //   after a restart), heldIds (who Held the Line in this process's
   //   arenas), confirmed (arenas whose results are in), seen (each arena's
-  //   phase, mega and end as last looked at), snapshotAt, refreshing, again,
-  //   nextTickAt, nextFullAt, over, stopBeat, trimmed, stepFailed, played}.
+  //   phase, mega and end as last looked at), snapshotAt (the last refresh
+  //   the database took), triedAt (the last refresh tried, taken or not),
+  //   checkedAt (the try whose failure last had the row read), refreshing,
+  //   again, nextTickAt, nextFullAt, over, stopBeat, trimmed, stepFailed,
+  //   played}.
   let held = null;
   // The live event this process has taken over and is waiting to resume
   // (5.10): {row, snapshot, pending, resumeAt, waiting (socket -> its join
@@ -427,7 +430,8 @@ export function createWorldBoss(deps = {}) {
     held = {
       id: row.id, day: row.day, level: row.level, ev, carried, played,
       heldIds: new Set(carried.held), confirmed: new Set(), seen: new Map(),
-      snapshotAt: null, refreshing: false, again: false, nextTickAt: t, nextFullAt: t, over: false, stopBeat: null, trimmed: false, stepFailed: false,
+      snapshotAt: null, triedAt: null, checkedAt: null,
+      refreshing: false, again: false, nextTickAt: t, nextFullAt: t, over: false, stopBeat: null, trimmed: false, stepFailed: false,
     };
     for (const f of ev.arenas) held.seen.set(f.idx, { phase: f.phase, mega: f.mega, ended: f.state === 'ending' || f.state === 'closed' });
     held.stopBeat = timers.every(BEAT_MS, beat);
@@ -475,7 +479,12 @@ export function createWorldBoss(deps = {}) {
     roomCap();
     if (E.over(t)) { eventEnded(h, t); return; }
     countState(t);
-    if (h.again || h.snapshotAt === null || t - h.snapshotAt >= REFRESH_MS) refresh();
+    // The 5 s runs from the last refresh tried, not the last one the
+    // database took: a refresh that keeps failing is tried again on the 5 s,
+    // not on every beat (triedAt is set at every try, a taken one's too, so
+    // it is never earlier than snapshotAt). A phase change or a merge
+    // (again) is written at once all the same.
+    if (h.again || h.triedAt === null || t - h.triedAt >= REFRESH_MS) refresh();
   }
 
   // 5.12: while an event is live, the room engine's cap is lowered by the
@@ -499,7 +508,13 @@ export function createWorldBoss(deps = {}) {
   // the lease lost. A request that fails is not (a database that cannot be
   // reached is no reason to end a fight), but then the row is read: a
   // refresh the database keeps refusing would let the lease go stale, and a
-  // lease another process has taken must stop this fight even then.
+  // lease another process has taken must stop this fight even then. The row
+  // is read after a snapshot that cannot be built too: nothing is written
+  // then, and the lease goes stale all the same. A failed refresh is tried
+  // again on the 5 s (beat), not on the next beat, so a database that is
+  // struggling, or a CHECK that refuses the snapshot, is sent one snapshot
+  // of up to 64 KB in 5 s (and one at each phase change and merge), and the
+  // fight's own beat does not build one every 45 ms.
   function refresh() {
     const h = held;
     if (!h || h.over || stopped) return;
@@ -507,12 +522,14 @@ export function createWorldBoss(deps = {}) {
     h.again = false;
     h.refreshing = true;
     const t = now();
+    h.triedAt = t;
     let snap;
     try {
       snap = h.ev.snapshot(t, { owner: boot, onTrim: (info) => trimmed(h, info) });
     } catch (e) {
       h.refreshing = false;
       reportOnce('worldBossSnapshot', e);
+      checkLease(h, t);
       return;
     }
     persist.refresh(h.id, boot, snap).then((ok) => {
@@ -522,8 +539,10 @@ export function createWorldBoss(deps = {}) {
     }, (e) => {
       if (held !== h) return;
       reportOnce('worldBossRefresh', e);
-      if (h.snapshotAt === null) h.snapshotAt = t;    // tried; the next comes on the 5 s
-      checkLease(h);
+      // /health's snapshot age then counts from the first try, rather than
+      // showing none for a holder that has never written one.
+      if (h.snapshotAt === null) h.snapshotAt = t;
+      checkLease(h, t);
     }).finally(() => {
       h.refreshing = false;
       if (h.again && held === h && !h.over) refresh();
@@ -534,11 +553,18 @@ export function createWorldBoss(deps = {}) {
     h.trimmed = true;
     report('worldBossSnapshot', new Error(`event ${h.id}: the snapshot was over 64 KB even with its ground every 32 units; the ground was left out${info.players ? ` and ${info.players} players` : ''}`));
   }
-  async function checkLease(h) {
+  // The row read after the refresh tried at `t` failed: at most once in 5 s
+  // of tries. The 5 s is counted between the tries, not the answers, so an
+  // answer that comes back quicker than the one before it does not skip a
+  // read and leave the lease unchecked for 10 s; and a phase change's own
+  // refresh, failing within 5 s of the one before it, adds no read.
+  async function checkLease(h, t) {
+    if (h.checkedAt !== null && t - h.checkedAt < REFRESH_MS) return;
+    h.checkedAt = t;
     try {
       const [row] = await persist.events([h.day]);
       if (held === h && row && row.id === h.id && (row.state !== 'live' || row.owner_boot !== boot)) leaseLost(h);
-    } catch { /* the next refresh asks again */ }
+    } catch { /* the next failed refresh asks again */ }
   }
   // The lease is lost (5.3): another process holds the event. This one
   // stops its fight and closes its fighters' sockets with the restart close
