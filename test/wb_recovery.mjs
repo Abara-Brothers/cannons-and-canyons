@@ -18,27 +18,47 @@
 // set an event back), and the results not yet saved with the sweep that
 // empties them.
 //
-// The last case reads sbRest out of server.js itself (from its declaration
+// The tenth case reads sbRest out of server.js itself (from its declaration
 // to the next top-level close, as house rule 13 reads sbAdmin) and runs it
 // against stand-ins on this machine's own free ports: server.js cannot be
 // imported without starting a server.
+//
+// PART 2, THE RUNTIME (task S18; spec 5.2, 5.3, 5.10, 7.3, 7.5). Its 13
+// cases drive server/worldboss/index.js (createWorldBoss) as server.js will:
+// stand-in sockets that declared wb1, the fake database, the stub boss script
+// (test/fixtures/wb-script-stub.mjs) and a virtual clock whose timers fire in
+// time order, each process's own. Two runtimes on one fake are two server
+// processes during a deploy, so the lease, the takeover and the SIGTERM
+// release run for real; killing a process stops its timers and closes its
+// sockets with nothing written, as a crash would. What a player would see is
+// read from the frames their socket was sent (a resumed fight's snap, the end
+// card), and what the database holds from the fake's own rows.
 import { readFileSync, readdirSync } from 'node:fs';
 import http from 'node:http';
-import { makeSuite, makeClock } from './wb/kit.mjs';
+import { makeSuite, makeClock, KIT_RACK } from './wb/kit.mjs';
 import { createFakeRest } from './wb/fake-rest.mjs';
 import { resultRow, newRecord, foldRecord } from '../server/worldboss/score.js';
+import { brisbaneDay } from '../server/worldboss/schedule.js';
+import { createOut } from '../server/worldboss/protocol.js';
+import * as STUB from './fixtures/wb-script-stub.mjs';
+import { CLOCK_MS, ENTRANCE_MS, MERGE_MS, ESCAPE_MS, TANK_HP } from '../public/wb/wb-const.js';
+import { laneX } from '../public/wb/arena-ground.js';
 
 // persist.js is loaded inside the cases, so that before it exists every case
-// fails on its own line rather than the whole suite on the import.
+// fails on its own line rather than the whole suite on the import. The
+// runtime (index.js) and the event (event.js) are loaded the same way.
 const PERSIST = new URL('../server/worldboss/persist.js', import.meta.url);
 let P = null;
 async function need() {
   if (!P) P = await import(PERSIST);
   return P;
 }
+const INDEX = new URL('../server/worldboss/index.js', import.meta.url);
+const EVENT = new URL('../server/worldboss/event.js', import.meta.url);
+const FIGHT = new URL('../server/worldboss/fight.js', import.meta.url);
 
 const t = makeSuite('wb_recovery');
-const { ok, eq } = t;
+const { ok, eq, near } = t;
 
 // Ids in the one synthetic shape house rule 27 allows: n is 1-255 (hex NN).
 const UUID = (n) => `00000000-0000-4000-8000-0000000000${n.toString(16).padStart(2, '0')}`;
@@ -649,6 +669,920 @@ t.case('sbRest never throws', async () => {
     srv.closeAllConnections();
     await new Promise((r) => srv.close(r));
   }
+});
+
+// ---- Part 2: the runtime (task S18) ----------------------------------------------
+
+const SEC = 1000;
+const MIN = 60 * SEC;
+const BEAT = 45;                       // the runtime steps its fights on the drive beat
+const BOOT_C = 'bootCCCCCCCCCCCC';
+const TUNING = JSON.parse(readFileSync(new URL('../server/worldboss/tuning.json', import.meta.url), 'utf8'));
+// A boss whose bar is 60 a player (as fight-attacks' H 60): one Cannon hit
+// takes a lone player's boss below 66%, so a case reaches phase 2 in a shot.
+const TUNING_60 = { ...TUNING, H: [60, 60, 60, 60, 60] };
+const JOIN = { op: 'join', rack: [...KIT_RACK], skin: 'olive' };
+// fight-event's poke (a Cannon shell lobbed a short way out behind the tank,
+// f the tank's own side), and fight-damage's crown shot from left lane 1 onto
+// the Level 1 boss's crown (1,748 ms in flight).
+const POKE = { op: 'fire', w: 'cannon', a: 600, p: 8 };
+const CROWN_L = { op: 'fire', w: 'cannon', a: 800, p: 30, f: 1 };
+const settle = () => new Promise((r) => setImmediate(r));
+const isState = (f) => f.op === 'state';
+const named = (n) => `Tank ${String(n).padStart(2, '0')}`;
+const ofOp = (ws, op) => ws.got.filter((f) => f.op === op);
+const lastOf = (ws, op) => ofOp(ws, op).pop();
+const sideOf = (ws) => lastOf(ws, 'snap').you.side;
+
+// One database and one clock, and the timers of every process on them.
+// run(ms) fires every live timer due in the next ms, in time order (in the
+// order they were set, at one moment), and lets each one's database requests
+// settle before the next fires; it leaves the clock ms on. kill(p) is a
+// crash: the process's timers stop and its sockets close, with nothing
+// written.
+function rworld({ migrated = true } = {}) {
+  const clock = makeClock();
+  const fake = createFakeRest({ migrated, now: clock.now });
+  const W = { clock, fake, reports: [], timers: [], seq: 0 };
+  W.timersOf = (owner) => {
+    const add = (ms, fn, every) => {
+      if (!(Number.isFinite(ms) && ms > 0) || typeof fn !== 'function') throw new TypeError('a timer is ms above 0 and a function');
+      const e = { at: clock.now() + ms, ms: every ? ms : 0, fn, owner, seq: W.seq++, live: true };
+      W.timers.push(e);
+      return () => { e.live = false; };
+    };
+    return { every: (ms, fn) => add(ms, fn, true), after: (ms, fn) => add(ms, fn, false) };
+  };
+  W.run = async (ms) => {
+    const end = clock.now() + ms;
+    for (;;) {
+      let next = null;
+      for (const e of W.timers) if (e.live && e.at <= end && (!next || e.at < next.at || (e.at === next.at && e.seq < next.seq))) next = e;
+      if (!next) break;
+      if (next.at > clock.now()) clock.advance(next.at - clock.now());
+      if (next.ms) next.at += next.ms; else next.live = false;
+      // A real timer does not wait for what its function starts; the
+      // requests it makes to the fake settle in the turn after it.
+      try { next.fn(); } catch (e) { W.reports.push(['a timer threw', String((e && e.stack) || e)]); }
+      await settle();
+      if (W.timers.length > 4096) W.timers = W.timers.filter((e) => e.live);
+    }
+    if (end > clock.now()) clock.advance(end - clock.now());
+    await settle();
+  };
+  W.live = (owner) => W.timers.filter((e) => e.live && (!owner || e.owner === owner));
+  W.kill = (p) => {
+    for (const e of W.timers) if (e.owner === p) e.live = false;
+    for (const ws of p.socks) if (ws.readyState === 1) ws.close(1006, '');
+    p.dead = true;
+  };
+  return W;
+}
+
+// One server process: the runtime as server.js builds it (S23), on the
+// world's database and clock. Every request it makes is kept in calls (with
+// the moment it was made); fail(method, path, body), when set, answers a
+// request 503 instead of passing it on, as a database that refuses it would.
+// sock(identity, name, {caps}) is a socket that has said hello (the runtime
+// is told of every one; it must send World Boss frames only to wb1 ones);
+// player(n) is the account u:NN's socket, the account made in auth.users.
+async function rproc(W, { boot = BOOT_A, env = {}, tuning = TUNING } = {}) {
+  const { createWorldBoss } = await import(INDEX);
+  const p = { boot, socks: [], who: new Map(), names: new Map(), caps: [], calls: [], fail: null, draw: 7, dead: false };
+  const rest = async (method, path, body, prefer) => {
+    p.calls.push({ method, path, body: body === undefined ? undefined : JSON.parse(JSON.stringify(body)), prefer: prefer || null, at: W.clock.now() });
+    if (p.fail && p.fail(method, path, body)) { await null; return { ok: false, status: 503, code: null, data: null }; }
+    return W.fake.rest(method, path, body, prefer);
+  };
+  p.wb = createWorldBoss({
+    now: W.clock.now, rest, sendToDevice: async () => 'ok',
+    report: (kind, err) => W.reports.push([kind, (err && err.message) || String(err), boot]),
+    randInt: (n) => { p.draw = (p.draw * 48271) % 2147483647; return p.draw % n; },
+    timers: W.timersOf(p),
+    identityOf: (ws) => (p.who.has(ws) ? p.who.get(ws) : null),
+    nameOf: (ws) => (p.names.has(ws) ? p.names.get(ws) : null),
+    squadOf: () => null,
+    blockedBy: async () => new Set(),
+    engine: { holdForWorldBoss: () => 'none', setRoomCapOffset: (n) => p.caps.push(n) },
+    env: { WORLD_BOSS: undefined, WB_DEV_IDS: '', WB_REVIEW_IDS: '', WB_TEST_SPAWN_AT: undefined, SB_HOST: '127.0.0.1', ...env },
+    script: STUB, volumes: STUB.HIT, tuning, boot,
+    sockets: () => p.socks,
+  });
+  p.sock = (identity, name, { caps = ['wb1'] } = {}) => {
+    const ws = {
+      readyState: 1, bufferedAmount: 0, caps, clientAddr: null, got: [], closed: null,
+      send(text) { this.got.push(JSON.parse(text)); },
+      close(code, why) { this.readyState = 3; this.closed = [code, why]; },
+    };
+    p.socks.push(ws);
+    p.who.set(ws, identity);
+    p.names.set(ws, name);
+    p.wb.onHello(ws);
+    return ws;
+  };
+  p.player = (n, opts) => {
+    if (!W.fake.tables.auth_users.some((u) => u.id === UUID(n))) user(W, n);
+    return p.sock(ID(n), named(n), opts);
+  };
+  p.send = (ws, msg) => p.wb.route(ws, { type: 'wb', ...msg });
+  p.join = (ws) => p.send(ws, JOIN);
+  await p.wb.start();
+  return p;
+}
+
+// Today's row (its spawn spawnIn from now, at level) and tomorrow's, made as
+// the scheduler would have made them, so a case knows its spawn.
+async function seedDays(W, { spawnIn = 10 * SEC, level = 1, tomorrowIn = 24 * H } = {}) {
+  const now = W.clock.now();
+  const post = async (day, at, lv) => {
+    const r = await W.fake.rest('POST', '/world_boss_events?select=*', { day, spawn_at: new Date(at).toISOString(), level: lv }, 'return=representation');
+    if (!r.ok) throw new Error(`seeding a day failed: ${r.status} ${r.code}`);
+    return r.data[0];
+  };
+  const row = await post(brisbaneDay(now), now + spawnIn, level);
+  await post(brisbaneDay(now + 24 * H), now + tomorrowIn, 2);
+  return { id: row.id, day: row.day, spawnAt: now + spawnIn, nextAt: now + tomorrowIn };
+}
+// An event row as it stands, its times in milliseconds.
+async function rowOf(W, id) {
+  const r = await W.fake.rest('GET', `/world_boss_events?id=eq.${id}&select=*`);
+  const row = { ...r.data[0] };
+  for (const k of ['spawn_at', 'started_at', 'ended_at', 'alert_sent_at', 'snapshot_at', 'pending_at']) if (row[k] != null) row[k] = Date.parse(row[k]);
+  return row;
+}
+// Which of the processes holds the event's lease.
+async function holder(W, id, procs) {
+  const row = await rowOf(W, id);
+  return procs.find((p) => p.boot === row.owner_boot) || null;
+}
+// A drive released, from every socket given: activity, so nobody is idled
+// out of a long case. runBusy runs ms in minutes, busy at each.
+const busy = (p, socks) => { for (const ws of socks) if (ws.readyState === 1) p.send(ws, { op: 'drive', d: 0 }); };
+async function runBusy(W, p, socks, ms) {
+  for (let left = ms; left > 0; left -= MIN) {
+    busy(p, socks);
+    await W.run(Math.min(MIN, left));
+  }
+}
+// A snapshot arena's clock left at the snapshot's moment, as 5.10 keeps it:
+// all 10:00 in the entrance, held through a merge's pause, else to endsAt.
+function leftAt(a, at) {
+  if (a.state === 'open') return CLOCK_MS;
+  if (a.state === 'merging') return a.endsAt - (a.boss.megaAt + MERGE_MS);
+  return a.endsAt - at;
+}
+// The moment a process took the lease: its takeLease request's snapshot_at.
+function takenAt(p) {
+  const c = p.calls.find((x) => x.method === 'PATCH' && /owner_boot=(is\.null|eq\.)/.test(x.path) && x.body && x.body.owner_boot === p.boot);
+  return c ? Date.parse(c.body.snapshot_at) : null;
+}
+
+t.case('off: every wb frame answered with state on false', async () => {
+  const W = rworld();
+  const p = await rproc(W, { env: { WORLD_BOSS: 'off' } });
+  const ws = p.player(1);
+  eq(ws.got.map((f) => [f.type, f.op, f.on, f.next, f.live]), [['wb', 'state', false, null, null]], 'a hello is answered with state on false at once');
+  const frames = [JOIN, { op: 'resume' }, { op: 'leave' }, { ...POKE, f: 1 }, { op: 'drive', d: 1 }, { op: 'aim', a: 450 },
+    { op: 'ping', c: 5 }, { op: 'record' }, { op: 'carry' }, { op: 'dev', cmd: 'status' }, { op: 'nonsense' }];
+  for (const msg of frames) {
+    ws.got.length = 0;
+    p.send(ws, msg);
+    eq(ws.got.map((f) => [f.op, f.on, f.live]), [['state', false, null]], `${msg.op} is answered with state on false, and nothing else`);
+  }
+  const old = p.sock(ID(2), named(2), { caps: [] });
+  p.send(old, JOIN);
+  eq(old.got, [], 'a socket that did not declare wb1 is sent nothing at all');
+  await W.run(10 * MIN);
+  eq(W.fake.calls.length, 0, 'no probe, no schedule and no write: not one database request');
+  eq(W.live(p).length, 0, 'and no timer runs');
+  const h = p.wb.health();
+  eq([h.state, h.nextSpawnAt, h.freeze, h.players, h.level, p.wb.verdict()], ['off', null, false, 0, undefined, 'unchecked'], '/health says off, and nothing was asked of the database');
+  ws.got.length = 0;
+  p.wb.onAuth(ws);
+  eq(ws.got, [], 'a sign-in changes nothing while it is off');
+});
+
+t.case('migration_missing, then on within 60 s with no restart', async () => {
+  const W = rworld({ migrated: false });
+  const p = await rproc(W);
+  const probes = () => W.fake.calls.filter((c) => c.path.startsWith('/world_boss_records?select=') && /[?&]limit=0/.test(c.path)).length;
+  eq(probes(), 1, 'probed once at boot');
+  eq([p.wb.health().state, p.wb.verdict()], ['migration_missing', 'migration_missing'], 'state and verdict migration_missing');
+  const ws = p.player(1);
+  eq(ws.got.map((f) => [f.op, f.on]), [['state', false]], 'a hello is told the World Boss is off');
+  p.join(ws);
+  eq(ws.got.map((f) => [f.op, f.on]), [['state', false], ['state', false]], 'a join is answered with state on false');
+  await W.run(SEC);
+  W.fake.migrate('all');
+  const migratedAt = W.clock.now();
+  await W.run(58 * SEC);
+  eq(probes(), 1, 'not probed again within the minute');
+  eq(p.wb.health().state, 'migration_missing', 'still off just before the minute');
+  ok(W.fake.calls.every((c) => c.method === 'GET'), 'nothing was written while the migration was missing (no schedule, no sweep)');
+  await W.run(SEC);
+  eq(probes(), 2, 'the next probe, a minute after the first');
+  eq([p.wb.health().state, p.wb.verdict()], ['scheduled', 'ok'], 'on, with no restart');
+  ok(W.clock.now() - migratedAt <= 60 * SEC, `on within 60 s of the migration (${W.clock.now() - migratedAt} ms)`);
+  const st = lastOf(ws, 'state');
+  ok(st && st.on === true && st.live === null && Number.isFinite(st.next), 'every wb1 socket is told it is on, with the next spawn');
+  const days = W.fake.tables.world_boss_events.map((r) => r.day).sort();
+  eq(days, [brisbaneDay(W.clock.now()), brisbaneDay(W.clock.now() + 24 * H)], 'the schedule made today\'s and tomorrow\'s rows');
+  ok(W.fake.calls.some((c) => c.method === 'PATCH' && /snapshot=not\.is\.null/.test(c.path)), 'the retention sweep ran once it was on');
+  await W.run(3 * MIN);
+  eq(probes(), 2, 'no probe once on');
+});
+
+t.case('spawn makes the event live and broadcasts state', async () => {
+  const W = rworld();
+  const D = await seedDays(W, { spawnIn: 30 * SEC, level: 1 });
+  const p = await rproc(W, { env: { WB_DEV_IDS: ` ${UUID(171).toUpperCase()} ,not-an-id` } });
+  const a = p.player(1);
+  const old = p.player(2, { caps: [] });
+  const before = ofOp(a, 'state');
+  ok(before.length >= 1 && before.every((f) => f.on === true && f.live === null && f.next === D.spawnAt), 'before the spawn: on, the spawn time, nothing live');
+  // 5.2: a hello's verified account sends the state again only when it
+  // changes the developer role (5.11: a linked account in WB_DEV_IDS).
+  const dev = p.player(171), guest = p.player(8), plain = p.player(9);
+  Object.assign(dev, { userId: UUID(171), isGuest: false });
+  Object.assign(guest, { userId: UUID(171), isGuest: true });
+  Object.assign(plain, { userId: UUID(9), isGuest: false });
+  for (const ws of [dev, guest, plain]) { ws.got.length = 0; p.wb.onAuth(ws); }
+  eq(dev.got.map((f) => [f.op, f.dev]), [['state', { role: 'dev', lv: 1, boss: 'cratermaw', arena: 'lunar' }]], 'a developer is sent the state again, with the next level, boss and arena');
+  eq([guest.got, plain.got], [[], []], 'a guest with a listed id and an unlisted account are not: their role did not change');
+  p.wb.onAuth(dev);
+  eq(dev.got.length, 1, 'nor is the developer a second time');
+  await W.run(29 * SEC);
+  ok(!/cratermaw|lunar|"lv"/i.test(JSON.stringify(a.got)), 'no frame names the boss, its arena or its level before the spawn');
+  eq([p.wb.health().state, p.wb.health().level, p.wb.health().freeze], ['scheduled', undefined, true], '/health: scheduled, no level, the freeze on 30 minutes before');
+  await W.run(2 * SEC);
+  const row = await rowOf(W, D.id);
+  eq([row.state, row.owner_boot, row.started_at], ['live', BOOT_A, D.spawnAt], 'the row is live from the spawn, and this process holds its lease');
+  ok(row.snapshot && row.snapshot.v === 1 && row.snapshot.owner === BOOT_A, 'its first snapshot is written at once');
+  const st = ofOp(a, 'state').pop();
+  eq(st.live, { lv: 1, boss: 'cratermaw', arena: 'lunar', mega: false, ends: D.spawnAt + ENTRANCE_MS + CLOCK_MS, players: 0, full: false }, 'state carries the live boss as a join would meet it');
+  ok(st.now >= D.spawnAt && st.now < D.spawnAt + SEC, `broadcast at the spawn (${st.now - D.spawnAt} ms after it)`);
+  eq(st.next, D.nextAt, 'next is tomorrow\'s spawn');
+  eq(old.got, [], 'a socket without wb1 is never sent a World Boss frame');
+  eq([p.wb.health().state, p.wb.health().level, p.wb.health().arenas], ['live', 1, 1], '/health: live, its level, one arena');
+  ok(lastOf(dev, 'state').dev && lastOf(dev, 'state').live && lastOf(dev, 'state').live.lv === 1, 'the developer\'s own state frame at the spawn carries both');
+  const sts = p.wb.status();
+  eq([sts.state, sts.players, sts.arenas, sts.next && sts.next.at, sts.next && sts.next.lv, sts.writesPending], ['live', 0, 1, D.nextAt, 2, 0], 'the server status: live, the next spawn with its level');
+  p.join(a);
+  const snap = lastOf(a, 'snap');
+  eq(snap && [snap.ev, snap.arena, snap.lv, snap.bossId], [D.id, 1, 1, 'cratermaw'], 'a join is seated in arena 1 of this event');
+  ok(p.wb.inFight(a) && !p.wb.inFight(old), 'the joined socket is in the fight');
+  // 5.9: aim at most 4 a second and drive at most 10; past that a frame is
+  // dropped. Six aims at one moment: the fourth stands.
+  await W.run(4 * SEC);
+  const h = snap.you.h;
+  const mine = () => { const tk = ofOp(a, 'tick').filter((f) => f.m.some((m) => m[0] === h)).pop(); return tk ? tk.m.find((m) => m[0] === h) : null; };
+  for (const v of [100, 200, 300, 400, 500, 600]) p.send(a, { op: 'aim', a: v });
+  await W.run(2 * SEC + BEAT);
+  eq(mine() && mine()[3], 400, 'four aims in a second are taken, the rest dropped');
+  p.send(a, { op: 'aim', a: 700 });
+  await W.run(2 * SEC + BEAT);
+  eq(mine() && mine()[3], 700, 'and one more a second later is taken');
+  // Ten drives to the left, then an eleventh to the right in the same
+  // second: dropped, so the tank keeps driving left.
+  const x0 = mine()[1];
+  for (let k = 0; k < 10; k++) p.send(a, { op: 'drive', d: -1 });
+  p.send(a, { op: 'drive', d: 1 });
+  await W.run(SEC + BEAT);
+  const x1 = mine()[1];
+  ok(x1 < x0 - 600, `ten drives in a second are taken and the eleventh dropped: it drove left (${x0} -> ${x1})`);
+  p.send(a, { op: 'drive', d: 0 });
+  await W.run(SEC);
+  const x2 = mine()[1];
+  await W.run(SEC);
+  eq(mine()[1], x2, 'a drive a second later is taken: it stopped');
+  // Review Focus 3: a socket that signs in to another identity mid-fight
+  // leaves the seat to the one it had.
+  p.who.set(a, ID(11));
+  p.wb.onAuth(a);
+  eq(lastOf(a, 'left') && [lastOf(a, 'left').h, lastOf(a, 'left').why], [h, 'identity'], 'a socket that is someone else now leaves the seat, told why');
+  ok(!p.wb.inFight(a), 'and is no longer in the fight');
+});
+
+t.case('state broadcast at merge and arena end; the count at most every 5 s', async () => {
+  const W = rworld();
+  const D = await seedDays(W, { spawnIn: 10 * SEC });
+  const p = await rproc(W);
+  const watch = p.player(99);
+  await W.run(10 * SEC);
+  const T = D.spawnAt;
+  const socks = [];
+  for (let k = 1; k <= 20; k++) {
+    const ws = p.player(k);
+    p.join(ws);
+    socks.push(ws);
+    await W.run(150);
+  }
+  await W.run(5 * SEC);
+  const counts = ofOp(watch, 'state').filter((f) => f.now > T && f.live && f.live.players > 0);
+  eq(counts.length, 1, 'twenty joins within 3 s are told in one state frame');
+  const c = counts[0];
+  ok(c && c.now >= T + 5000 && c.now <= T + 5000 + BEAT, `5 s after the spawn's state, not sooner (${c && c.now - T} ms after the spawn)`);
+  eq(c && c.live.players, 20, 'with all twenty');
+  // Fifteen or more active players call the merge.
+  for (const ws of socks) p.send(ws, { ...POKE, f: sideOf(ws) });
+  await W.run(15 * SEC);
+  const mega = lastOf(socks[0], 'mega');
+  ok(!!mega, 'the boss merged');
+  const atMerge = ofOp(watch, 'state').filter((f) => f.live && f.live.mega === true);
+  ok(atMerge.length >= 1 && mega && atMerge[0].now >= mega.at && atMerge[0].now <= mega.at + BEAT, `state is broadcast as the merge begins (${atMerge[0] && mega && atMerge[0].now - mega.at} ms after it)`);
+  // The arena ends at its clock (the merge's pause on it), and the event
+  // with it once the arena has closed and no new arena may open.
+  await W.run(mega.endsAt + ESCAPE_MS + 2 * SEC - W.clock.now());
+  const atEnd = ofOp(watch, 'state').filter((f) => f.now >= mega.endsAt && f.now <= mega.endsAt + BEAT);
+  ok(atEnd.length === 1 && atEnd[0].live === null, 'state is broadcast as the arena ends (nothing left to join)');
+  const atClose = ofOp(watch, 'state').filter((f) => f.now >= mega.endsAt + ESCAPE_MS && f.now <= mega.endsAt + ESCAPE_MS + BEAT);
+  ok(atClose.length === 1 && atClose[0].live === null && atClose[0].next === D.nextAt, 'and as the event ends, with the next spawn');
+  // Every state frame in between that only moved the count came at least 5 s
+  // after the one before it.
+  const all = ofOp(watch, 'state').filter((f) => f.now > T);
+  let gapsOk = true;
+  for (let i = 1; i < all.length; i++) {
+    const was = all[i - 1], is = all[i];
+    const onlyCount = was.live && is.live && was.live.mega === is.live.mega && was.live.players !== is.live.players;
+    if (onlyCount && is.now - was.now < 5000) gapsOk = false;
+  }
+  ok(gapsOk, 'a change of the count alone is never told within 5 s of the last state');
+});
+
+t.case('end of event: results inserted, records folded once, pending cleared, state ended', async () => {
+  const W = rworld();
+  const D = await seedDays(W, { spawnIn: 10 * SEC });
+  // Player 1 has a record already: five fights, a 3-day streak to yesterday.
+  user(W, 1);
+  const seeded = await W.fake.rest('POST', '/world_boss_records', { user_id: UUID(1), joined: 5, streak: 3, best_streak: 3, last_day: brisbaneDay(W.clock.now() - 24 * H) });
+  ok(seeded.ok, 'a record seeded');
+  const p = await rproc(W);
+  await W.run(10 * SEC);
+  const a = p.player(1), b = p.player(2);
+  p.join(a);
+  p.join(b);
+  await W.run(4 * SEC);
+  p.send(a, CROWN_L);
+  p.send(b, { ...POKE, f: sideOf(b) });
+  // The clearPending request fails once: the runtime tries it again 60 s on,
+  // from where it stopped, and never folds the event a second time.
+  let clearFails = 1;
+  p.fail = (method, path, body) => method === 'PATCH' && body && body.pending === null && 'pending_at' in body && clearFails-- > 0;
+  await runBusy(W, p, [a, b], 12 * MIN);
+  const res = W.fake.tables.world_boss_results.filter((r) => r.event_id === D.id);
+  eq(res.map((r) => [r.arena, r.user_id]).sort(), [[1, UUID(1)], [1, UUID(2)]], 'one results row each, for arena 1');
+  const recs = W.fake.tables.world_boss_records;
+  eq(recs.map((r) => [r.user_id, r.joined, r.streak, Number(r.last_event_id)]).sort(), [[UUID(1), 6, 4, D.id], [UUID(2), 1, 1, D.id]],
+    'each record folded with this event once, onto what it held (the streak runs on from yesterday)');
+  ok(recs.every((r) => r.achievements && typeof r.achievements.wb_held === 'string'), 'both joined at the start and stayed to the end: Held the Line');
+  eq(p.calls.filter((c) => c.method === 'POST' && c.path.startsWith('/world_boss_records')).length, 1, 'one upsert: the clearPending retry did not fold again');
+  const fin = p.calls.find((c) => c.method === 'PATCH' && c.body && c.body.pending && c.body.pending.v === 1);
+  ok(!!fin && fin.body.pending.results.length === 2 && fin.body.pending.cancelled === false
+    && [...fin.body.pending.joiners].sort().join() === [ID(1), ID(2)].join(), 'the arena\'s results went to pending first, with its joiners');
+  const ins = p.calls.findIndex((c) => c.method === 'POST' && c.path.startsWith('/world_boss_results'));
+  ok(ins > p.calls.indexOf(fin), 'and were inserted after it');
+  const clears = p.calls.filter((c) => c.method === 'PATCH' && c.body && c.body.pending === null && 'pending_at' in c.body);
+  eq(clears.length, 2, 'clearPending failed once and was made again');
+  ok(clears.length === 2 && clears[1].at - clears[0].at >= 60 * SEC && clears[1].at - clears[0].at <= 61 * SEC, `60 s later (${clears.length === 2 && clears[1].at - clears[0].at} ms)`);
+  const row = await rowOf(W, D.id);
+  eq([row.state, row.pending, row.snapshot], ['ended', null, null], 'the row is ended, with no pending and no snapshot');
+  ok(Number.isFinite(row.ended_at), 'ended_at is set');
+  eq([p.wb.health().writesPending, p.wb.health().state, p.wb.health().freeze], [0, 'scheduled', false], '/health: no write pending, scheduled, the freeze off');
+  const st = lastOf(a, 'state');
+  eq([st.live, st.next], [null, D.nextAt], 'the players were told nothing is live and when the next comes');
+});
+
+t.case('a failed write retries every 60 s and from pending after a restart; nulled after 24 h with a report', async () => {
+  // (a) From memory: the results insert fails twice and is made again every
+  // 60 s; the event ends only once it is in.
+  {
+    const W = rworld();
+    const D = await seedDays(W, { spawnIn: 10 * SEC });
+    const p = await rproc(W);
+    await W.run(10 * SEC);
+    const a = p.player(1);
+    p.join(a);
+    await W.run(4 * SEC);
+    p.send(a, { ...POKE, f: sideOf(a) });
+    // The row's move to finishing fails twice as well: for two minutes it
+    // stays live, under this process's own lease, unrefreshed, and must not
+    // be taken over as a stale lease by the process that ended it.
+    let fails = 2, finFails = 2;
+    p.fail = (method, path, body) => (method === 'POST' && path.startsWith('/world_boss_results') && fails-- > 0)
+      || (method === 'PATCH' && body && body.state === 'finishing' && finFails-- > 0);
+    await runBusy(W, p, [a], 14 * MIN);
+    const takes = p.calls.filter((c) => c.method === 'PATCH' && /owner_boot=(is\.null|eq\.)[^&]*&snapshot_at=/.test(c.path));
+    eq(takes.length, 1, 'the lease was taken once, at the spawn, never again for its own ended event');
+    const tries = p.calls.filter((c) => c.method === 'POST' && c.path.startsWith('/world_boss_results'));
+    eq(tries.length, 3, 'tried three times');
+    const gaps = tries.slice(1).map((c, i) => c.at - tries[i].at);
+    ok(gaps.length === 2 && gaps.every((g) => g >= 60 * SEC && g <= 61 * SEC), `60 s apart (${gaps.join(', ')} ms)`);
+    eq(W.fake.tables.world_boss_results.filter((r) => r.event_id === D.id).length, 1, 'and the row is in');
+    eq([(await rowOf(W, D.id)).state, p.wb.health().writesPending], ['ended', 0], 'the event ended once every write was in');
+  }
+  // (b) From pending after a restart: the fold fails until the process dies
+  // in finishing; another process finds the row's pending and finishes it.
+  {
+    const W = rworld();
+    const D = await seedDays(W, { spawnIn: 10 * SEC });
+    const A = await rproc(W);
+    await W.run(10 * SEC);
+    const a = A.player(1), b = A.player(2);
+    A.join(a);
+    A.join(b);
+    await W.run(4 * SEC);
+    A.send(a, CROWN_L);
+    A.fail = (method, path) => method === 'POST' && path.startsWith('/world_boss_records');
+    await runBusy(W, A, [a, b], 11 * MIN);
+    const was = await rowOf(W, D.id);
+    eq([was.state, was.pending && was.pending.results.length], ['finishing', 2], 'the process is stuck in finishing, its pending holding both rows');
+    ok(A.wb.health().writesPending >= 1, 'with a write pending');
+    W.kill(A);
+    const B = await rproc(W, { boot: BOOT_B });
+    await W.run(2 * MIN);
+    const row = await rowOf(W, D.id);
+    eq([row.state, row.pending], ['ended', null], 'the other process finished it from pending');
+    eq(W.fake.tables.world_boss_results.filter((r) => r.event_id === D.id).length, 2, 'two results rows, not four');
+    eq(W.fake.tables.world_boss_records.map((r) => [r.joined, Number(r.last_event_id)]), [[1, D.id], [1, D.id]], 'each record folded once');
+    eq(B.wb.health().writesPending, 0, 'nothing pending on the new process');
+  }
+  // (b2) From pending after a takeover: arena 1's boss falls and its results
+  // cannot be written before its process dies, while arena 2 fights on. The
+  // process that takes the event over writes arena 1's results from the
+  // row's pending, keeps arena 1 closed, and folds both arenas once.
+  {
+    const W = rworld();
+    const D = await seedDays(W, { spawnIn: 10 * SEC });
+    const tiny = { ...TUNING, H: [1, 1, 1, 1, 1] };   // a bar of 1: one hit and the boss falls
+    const A = await rproc(W, { tuning: tiny });
+    await W.run(10 * SEC);
+    const a = A.player(1);
+    A.join(a);
+    await W.run(4 * SEC);
+    A.fail = (method, path) => method === 'POST' && path.startsWith('/world_boss_results');
+    A.send(a, CROWN_L);
+    await W.run(5 * SEC);
+    ok(lastOf(a, 'end') && lastOf(a, 'end').kind === 'defeat', 'arena 1\'s boss fell');
+    const b = A.player(2);
+    A.join(b);
+    eq(lastOf(b, 'snap') && lastOf(b, 'snap').arena, 2, 'a join after that opened arena 2');
+    await W.run(8 * SEC);
+    const was = await rowOf(W, D.id);
+    eq([was.state, was.pending && was.pending.results.map((r) => [r.arena, r.user_id])], ['live', [[1, UUID(1)]]], 'arena 1\'s results are in pending');
+    eq(W.fake.tables.world_boss_results.length, 0, 'and nowhere else');
+    W.kill(A);
+    const B = await rproc(W, { boot: BOOT_B, tuning: tiny });
+    await W.run(30 * SEC);
+    const R = takenAt(B) + 60 * SEC;
+    await W.run(R - W.clock.now() + SEC);
+    eq(W.fake.tables.world_boss_results.map((r) => [r.arena, r.user_id]), [[1, UUID(1)]], 'the new holder wrote arena 1\'s results from pending');
+    const bb = B.sock(ID(2), named(2));
+    B.send(bb, { op: 'resume' });
+    eq(lastOf(bb, 'snap') && lastOf(bb, 'snap').arena, 2, 'arena 2 came back, arena 1 stayed closed');
+    B.send(bb, CROWN_L);
+    await runBusy(W, B, [bb], 13 * MIN);
+    const end2 = lastOf(bb, 'end'), sn2 = lastOf(bb, 'snap');
+    ok(!!end2 && end2.kind === 'defeat', 'arena 2\'s boss fell after the resume');
+    eq(end2 && end2.card.secs, end2 && Math.ceil((end2.at - sn2.clock.startAt - sn2.clock.pausedMs) / 1000), 'its card\'s time is the fight\'s own, without the time it was down');
+    const row = await rowOf(W, D.id);
+    eq([row.state, row.pending], ['ended', null], 'the event ended');
+    eq(W.fake.tables.world_boss_results.map((r) => [r.arena, r.user_id]).sort(), [[1, UUID(1)], [2, UUID(2)]], 'one row for each arena\'s player');
+    eq(W.fake.tables.world_boss_records.map((r) => [r.user_id, r.joined, r.kills]).sort(), [[UUID(1), 1, 1], [UUID(2), 1, 1]], 'both arenas folded, once each');
+  }
+  // (c) After 24 hours: the results insert fails every time, so after a day
+  // pending is emptied anyway, the event ends, and the failure is reported.
+  {
+    const W = rworld();
+    const D = await seedDays(W, { spawnIn: 10 * SEC, tomorrowIn: 30 * H });
+    const p = await rproc(W);
+    await W.run(10 * SEC);
+    const a = p.player(1);
+    p.join(a);
+    await W.run(4 * SEC);
+    p.send(a, { ...POKE, f: sideOf(a) });
+    p.fail = (method, path) => method === 'POST' && path.startsWith('/world_boss_results');
+    await runBusy(W, p, [a], 11 * MIN);
+    const endAt = W.clock.now();
+    ok(p.wb.health().writesPending >= 1 && (await rowOf(W, D.id)).pending !== null, 'a write is pending and pending is kept');
+    await W.run(23 * H);
+    ok((await rowOf(W, D.id)).pending !== null && p.wb.health().writesPending >= 1, 'still kept and still retried after 23 hours');
+    await W.run(H + 2 * MIN);
+    const row = await rowOf(W, D.id);
+    eq([row.pending, row.state, p.wb.health().writesPending], [null, 'ended', 0], 'after 24 hours pending is emptied and the event ends');
+    const told = W.reports.filter((r) => r[0] === 'worldBossWrites');
+    ok(told.length === 1 && /24 hours/.test(told[0][1]) && !told[0][1].includes(UUID(1)), `the failure is reported once, with no identity in it (${JSON.stringify(told)})`);
+    const tries = p.calls.filter((c) => c.method === 'POST' && c.path.startsWith('/world_boss_results'));
+    ok(tries.length >= 1400 && tries.length <= 1442, `tried about once a minute for the day (${tries.length})`);
+    ok(tries[tries.length - 1].at - endAt <= 24 * H + MIN, 'and never after it');
+    const sweeps = p.calls.filter((c) => c.method === 'PATCH' && c.path.startsWith('/world_boss_events?state=neq.live&snapshot=not.is.null'));
+    eq(sweeps.map((c) => c.at - sweeps[0].at), [0, 24 * H], 'the retention sweep ran when it came on and once a day after (7.5)');
+  }
+});
+
+t.case('snapshot round trip: names, lanes and every arena clock', async () => {
+  const W = rworld();
+  const D = await seedDays(W, { spawnIn: 10 * SEC });
+  const A = await rproc(W, { tuning: TUNING_60 });
+  await W.run(10 * SEC);
+  const T = D.spawnAt;
+  const one = [];
+  for (let k = 1; k <= 50; k++) { const ws = A.player(k); A.join(ws); one.push(ws); }
+  await W.run(4 * SEC);
+  for (const ws of one.slice(0, 20)) A.send(ws, { ...POKE, f: sideOf(ws) });   // twenty active: the merge
+  await W.run(16 * SEC);
+  ok(!!lastOf(one[0], 'mega'), 'arena 1 merged');
+  const p51 = A.player(51), p52 = A.player(52);
+  A.join(p51);
+  A.join(p52);
+  eq([lastOf(p51, 'snap').arena, lastOf(p52, 'snap').arena], [2, 2], 'the 51st and 52nd opened arena 2, on its own clock');
+  await W.run(4 * SEC);
+  // A lone player's boss: one hit (25, or 50 on the weak spot, of its 60)
+  // and it is past phase 1. The 52nd fires nothing, so the boss stays sized
+  // for one, and leaves.
+  A.send(p51, CROWN_L);
+  await W.run(SEC);
+  A.send(p52, { op: 'leave' });
+  await W.run(8 * SEC);
+  ok(lastOf(p51, 'phase') && lastOf(p51, 'phase').phase >= 2, 'arena 2\'s boss is past phase 1');
+  busy(A, [...one, p51]);
+  await W.run(2 * SEC);
+  W.kill(A);
+  const snap = (await rowOf(W, D.id)).snapshot;
+  ok(snap && snap.v === 1 && snap.owner === BOOT_A && snap.arenas.length === 2, 'the last snapshot holds both arenas');
+  const [e1, e2] = snap.arenas;
+  // A snapshot is written at the merge and at the phase change itself, not
+  // only on the 5 s (5.10).
+  const refreshes = A.calls.filter((c) => c.method === 'PATCH' && c.body && c.body.snapshot && c.body.owner_boot === undefined);
+  const mega = lastOf(one[0], 'mega'), ph = ofOp(p51, 'phase')[0];
+  const atMega = refreshes.find((c) => c.body.snapshot.arenas[0].boss && c.body.snapshot.arenas[0].boss.mega);
+  const atPhase = refreshes.find((c) => c.body.snapshot.arenas[1] && c.body.snapshot.arenas[1].boss && c.body.snapshot.arenas[1].boss.phase >= 2);
+  ok(atMega && atMega.at - mega.at <= BEAT, `written as the merge begins (${atMega && atMega.at - mega.at} ms after it)`);
+  ok(atPhase && atPhase.at - ph.at <= BEAT, `and at the phase change (${atPhase && atPhase.at - ph.at} ms after it)`);
+  const s01 = e1.seats.find((x) => x.id === ID(1));
+  near(s01 && s01.totals.secondsIn, (snap.at - T) / 1000, 0.05, 'a seated player\'s time in the fight runs to the snapshot');
+  eq([e1.boss.mega, e2.boss.phase >= 2, e2.boss.hp < e2.boss.max, e1.seats.length, e2.seats.length, e2.left.map((l) => l.name)],
+    [true, true, true, 50, 1, [named(52)]], 'arena 1 merged, arena 2 hit and past phase 1, the seats, and who left');
+  ok(e1.startAt !== e2.startAt && leftAt(e1, snap.at) !== leftAt(e2, snap.at), 'the two arenas\' clocks differ');
+
+  const B = await rproc(W, { boot: BOOT_B, tuning: TUNING_60 });
+  await W.run(30 * SEC);
+  eq(B.wb.health().state, 'recovering', 'the other process took the event over');
+  const R = takenAt(B) + 60 * SEC;
+  // To the resume itself: the players come back at that moment, before
+  // anything of the fight going on again (a phase 2 boss's next minion
+  // wave) can reach them.
+  await W.run(R - W.clock.now());
+  const b1 = B.sock(ID(1), named(1)), b51 = B.sock(ID(51), named(51));
+  B.send(b1, { op: 'resume' });
+  B.send(b51, { op: 'resume' });
+  const s1 = lastOf(b1, 'snap'), s51 = lastOf(b51, 'snap');
+  ok(!!s1 && !!s51, 'both resume into their own arenas');
+  if (!s1 || !s51) return;
+  eq([s1.arena, s1.boss.hp, s1.boss.max, s1.boss.phase, s1.boss.mega, s1.boss.megaAt, s1.boss.xm, s1.boss.size],
+    [1, e1.boss.hp, e1.boss.max, e1.boss.phase, true, e1.boss.megaAt, e1.boss.xm, e1.boss.size], 'arena 1: health, phase and the mega as they were');
+  eq([s51.arena, s51.boss.hp, s51.boss.max, s51.boss.phase, s51.boss.phaseAt, s51.boss.mega],
+    [2, e2.boss.hp, e2.boss.max, e2.boss.phase, e2.boss.phaseAt, false], 'arena 2: health and phase as they were');
+  eq([s1.clock.endsAt, s51.clock.endsAt], [R + leftAt(e1, snap.at), R + leftAt(e2, snap.at)], 'each arena\'s own clock: the time it had left, from the resume');
+  eq([s1.clock.startAt, s51.clock.startAt], [e1.startAt, e2.startAt], 'and its own start');
+  const lanes = (s) => s.players.map((r) => [r[1], r[3], r[4]]).sort((x, y) => (x[0] < y[0] ? -1 : 1));
+  const want = (e) => e.seats.map((x) => [x.name, x.side, x.lane]).sort((x, y) => (x[0] < y[0] ? -1 : 1));
+  eq(lanes(s1), want(e1), 'arena 1: every name in its lane and on its side');
+  eq(lanes(s51), want(e2), 'arena 2: the same');
+  ok([...s1.players, ...s51.players].every((r) => r[9] === true && r[8] === TANK_HP && r[5] === laneX('lunar', r[3], r[4])),
+    'every fighter is back whole, standing at their own lane (a safe spot: nothing is under way to land there)');
+  eq([s1.me.ammo, s51.me.ammo], [e1.seats.find((x) => x.id === ID(1)).ammo, e2.seats[0].ammo], 'with their specials as they were');
+  await W.run(6 * SEC);
+  const again = (await rowOf(W, D.id)).snapshot;
+  eq(again && again.owner, BOOT_B, 'the new holder writes the snapshot now');
+  const tot = (e) => e.seats.map((x) => [x.id, x.totals.damage, x.totals.parts, x.totals.shots, x.totals.hits]).sort();
+  eq(again && tot(again.arenas[0]), tot(e1), 'arena 1\'s running totals came through');
+  eq(again && again.arenas[1].left.map((l) => [l.id, l.name, l.totals]), e2.left.map((l) => [l.id, l.name, l.totals]), 'arena 2\'s left list, its name and totals, came through');
+  // The seats came back held, as a lost connection's are: 60 s from the
+  // resume for their players to come back, then they go (their numbers
+  // kept for the card).
+  eq(B.wb.health().players, 51, 'all 51 seats held after the resume');
+  await W.run(R + 60 * SEC + SEC - W.clock.now());
+  eq(B.wb.health().players, 2, 'and a minute on, only the two who came back are seated');
+
+  // A merge under way when the snapshot is taken comes back merged: written
+  // with the bar full at HP_mega (M times the maximum, M 2 here), since the
+  // fight is down for longer than the merge's 6 s.
+  const { createFight, snapshotClockLeft } = await import(FIGHT);
+  const tune = { ...TUNING, M: [2, 2, 2, 2, 2] };
+  const clock = makeClock();
+  const t0 = clock.now();
+  const mk = (from = null) => createFight({ level: 1, idx: 1, seed: 3, openAt: t0, tuning: tune, script: STUB, volumes: STUB.HIT, out: () => {}, from });
+  const f = mk();
+  f.hooks.holdAttacks();
+  for (let k = 1; k <= 16; k++) f.join({ id: `r:${k}`, name: named(k), squad: null, rack: [...KIT_RACK], skin: 'olive' }, clock.now());
+  clock.advance(4 * SEC);
+  for (let k = 1; k <= 16; k++) f.fire(`r:${k}`, { w: 'cannon', a: 600, p: 8, f: f.seatOf(`r:${k}`).side }, clock.now());
+  clock.advance(SEC);
+  const mid = clock.now();
+  const e = f.snapshot(mid, 16);
+  ok(f.state === 'merging' && f.merge && !f.merge.filled, 'the merge is under way, its bar not yet filled');
+  eq([e.state, e.boss.mega, e.boss.max, e.boss.hp], ['merging', true, f.merge.max, f.merge.max], 'it is written as it will stand: the bar full at HP_mega');
+  const g = mk({ arena: e, at: mid, now: mid + 60 * SEC });
+  eq([g.state, g.mega, g.boss.max, g.boss.hp, g.merge.filled, g.endsAt], ['fighting', true, e.boss.max, e.boss.max, true, mid + 60 * SEC + snapshotClockLeft(e, mid)],
+    'and comes back merged, the clock held where the merge held it');
+});
+
+t.case('snapshot capped at 64 KB, terrain coarsened to 32', async () => {
+  const EV = await import(EVENT);
+  // The size is the database's own measure. jsonbSize agrees with
+  // PostgreSQL 17's pg_column_size on these shapes, measured on a
+  // throwaway local cluster when this was written; the JSON text is
+  // smaller, which is why the text cannot be the measure.
+  const seatOf = (n, i) => ({ id: `u:${UUID(n)}`, name: `Player ${n}`.slice(0, 16), side: i % 2 ? 1 : -1, lane: 1 + (i % 25), squad: null,
+    totals: { damage: 1234.5 + n, parts: 0.012345678901234567 + n / 1e7, shots: 120, hits: 100, weak: 20, volleys: 10, minions: 3, deaths: 2,
+      joinedAt: 1793577603000 + n, firstShotAt: 1793577608000 + n, secondsIn: 601.234 + n / 1000 }, lastFireAt: 1793577700000 + n });
+  const shape = (per, k) => {
+    let n = 1;
+    const arenas = [];
+    for (let a = 1; a <= k; a++) {
+      const seats = [];
+      for (let i = 0; i < per; i++) seats.push(seatOf(n++, i));
+      arenas.push({ idx: a, seed: 123456789, lv: 3, startAt: 1793577603000, pausedMs: 0, endsAt: 1793578203000, state: 'fighting',
+        boss: { max: 45000.5, hp: 22000.25, phase: 2, phaseAt: 1793577800000, mega: false, megaAt: null, xm: null, nScale: 50, top: 45000, nSize: 50, size: 'L' },
+        seats, left: [], tally: { volleys: 10, minions: 3, weak: 20 }, terrain: [] });
+    }
+    return { v: 1, owner: BOOT_A, at: 1793577900000, windowEndsAt: 1793578200000, arenas };
+  };
+  eq([EV.jsonbSize(shape(1, 1)), EV.jsonbSize(shape(50, 1)), EV.jsonbSize(shape(50, 3))], [1128, 24088, 72092], 'jsonbSize is PostgreSQL\'s measure (1,128, 24,088 and 72,092 bytes, as measured)');
+  eq(JSON.stringify(shape(50, 3)).length, 50260, 'while that last one is 50,260 characters of JSON, which the check still refuses');
+
+  // An event of 'r:' players, its ground dug from end to end, seated until
+  // a snapshot with the ground every 16 units would pass 64 KB.
+  const now0 = makeClock().now();
+  const who = new Map();
+  const deps = {
+    script: STUB, volumes: STUB.HIT, tuning: TUNING, out: createOut(),
+    identityOf: (ws) => (who.has(ws) ? who.get(ws) : null), nameOf: (ws) => `Tank ${who.get(ws).slice(2)}`,
+    squadOf: () => null, blockedBy: async () => new Set(), loadRecord: async () => null, log: () => {},
+  };
+  const ev = EV.createEvent({ id: 41, day: '2026-11-02', level: 1, spawnAt: now0, seed: 5, now: now0, deps });
+  const at = now0 + 30 * SEC;
+  const dug = new Set();
+  const dig = () => {
+    for (const f of ev.arenas) {
+      if (dug.has(f.idx)) continue;
+      dug.add(f.idx);
+      // Smooth, as craters of a few hundred units are, so the heights
+      // between two samples are a line's to within a few units.
+      for (let x = 0; x < f.terrain.length; x++) f.terrain[x] -= Math.round(60 + 40 * Math.sin(x / 400));
+    }
+  };
+  const size = (step) => EV.jsonbSize({ v: 1, owner: BOOT_A, at, windowEndsAt: ev.windowEndsAt, arenas: ev.arenas.map((f) => f.snapshot(at, step)) });
+  let n = 0;
+  const seat = () => {
+    n++;
+    const ws = { readyState: 1, bufferedAmount: 0, clientAddr: null, send() {}, close() {} };
+    who.set(ws, `r:${n}`);
+    ev.join(ws, { rack: [...KIT_RACK], skin: 'olive' }, now0 + 5 * SEC);
+    dig();
+  };
+  while (size(16) <= 65536 && n < 300) seat();
+  ok(size(16) > 65536 && size(32) <= 65536, `with ${n} players and the ground dug, 16 units is over 64 KB and 32 is not (${size(16)}, ${size(32)})`);
+  const trims = [];
+  const s = ev.snapshot(at, { owner: BOOT_A, onTrim: (info) => trims.push(info) });
+  ok(EV.jsonbSize(s) <= 65536, `the snapshot is 64 KB at most (${EV.jsonbSize(s)})`);
+  eq([s.v, s.owner, s.at, s.windowEndsAt], [1, BOOT_A, at, ev.windowEndsAt], 'the snapshot\'s head');
+  eq(s.arenas.map((a) => a.terrainStep), ev.arenas.map(() => 32), 'its ground every 32 units');
+  eq(s.arenas.reduce((k, a) => k + a.seats.length, 0), n, 'every player still in it');
+  eq(trims, [], 'and nothing else given up');
+  // The ground comes back from it: every 32nd unit exactly, the rest
+  // between them (craters a little softer, 5.10).
+  const back = EV.restoreEvent({ id: 41, day: '2026-11-02', level: 1, snapshot: s, now: at + 60 * SEC, deps });
+  // Between the samples the heights are a line's: the ground's own
+  // curvature over 32 units is lost, a few units at most (16 is under 4% of
+  // a tank's 439-unit height).
+  let exact = true, worst = 0;
+  ev.arenas.forEach((f, i) => {
+    const g = back.arenas[i].terrain;
+    for (let x = 0; x < f.terrain.length; x++) {
+      if (x % 32 === 0 && g[x] !== f.terrain[x]) exact = false;
+      worst = Math.max(worst, Math.abs(g[x] - f.terrain[x]));
+    }
+  });
+  ok(exact, 'the restored ground matches at every 32nd unit');
+  ok(worst <= 16, `and is within 16 units between (${worst})`);
+  // Past what coarsening saves (5.10 names only the coarsening): the ground
+  // is left out, then the players who did least, and that is reported, so a
+  // refresh is never refused by the database and the lease always holds.
+  while (size(32) <= 65536 && n < 300) seat();
+  ok(size(32) > 65536, `with ${n} players even 32 units is over 64 KB (${size(32)})`);
+  const s2 = ev.snapshot(at, { owner: BOOT_A, onTrim: (info) => trims.push(info) });
+  ok(EV.jsonbSize(s2) <= 65536, `still 64 KB at most (${EV.jsonbSize(s2)})`);
+  eq(trims.length, 1, 'the trimming is told once');
+  ok(s2.arenas.every((a) => a.terrain.length === 0), 'the ground is the first thing left out');
+});
+
+t.case('resume 60 s after the takeover, clock frozen meanwhile, window pushed back', async () => {
+  const W = rworld();
+  const D = await seedDays(W, { spawnIn: 10 * SEC });
+  const A = await rproc(W), B = await rproc(W, { boot: BOOT_B });
+  await W.run(10 * SEC);
+  const X = await holder(W, D.id, [A, B]);
+  const Y = X === A ? B : A;
+  ok(!!X, 'one of the two holds the event');
+  if (!X) return;
+  const a = X.player(1);
+  X.join(a);
+  await W.run(4 * SEC);
+  X.send(a, { ...POKE, f: sideOf(a) });
+  await W.run(26 * SEC);
+  W.kill(X);
+  const snap = (await rowOf(W, D.id)).snapshot;
+  const snapAt = (await rowOf(W, D.id)).snapshot_at;
+  await W.run(26 * SEC);
+  const T2 = takenAt(Y);
+  eq((await rowOf(W, D.id)).owner_boot, Y.boot, 'the other process took the lease');
+  ok(T2 !== null && T2 - snapAt > 20 * SEC && T2 - snapAt <= 25 * SEC + SEC, `once the lease was 20 s stale (${T2 - snapAt} ms after the last refresh)`);
+  eq(Y.wb.health().state, 'recovering', 'and is recovering');
+  const ya = Y.sock(ID(1), named(1));
+  ok(lastOf(ya, 'state').live && lastOf(ya, 'state').live.lv === 1, 'a reconnecting player is told the boss is live');
+  Y.send(ya, { op: 'resume' });
+  const r = lastOf(ya, 'resumeIn');
+  eq(r && r.ms, T2 + 60 * SEC - W.clock.now(), 'a resume is answered resumeIn, the time to the resume');
+  Y.join(ya);
+  eq(lastOf(ya, 'resumeIn').ms, T2 + 60 * SEC - W.clock.now(), 'and so is a join');
+  await W.run(T2 + 60 * SEC - BEAT - W.clock.now());
+  ok(!ya.got.some((f) => ['snap', 'tick', 'shot', 'atk'].includes(f.op)), 'nothing of the fight runs while it is down');
+  await W.run(2 * BEAT);
+  const s = lastOf(ya, 'snap');
+  ok(!!s, 'the fight resumes 60 s after the takeover, and the player is put back');
+  if (!s) return;
+  const R = T2 + 60 * SEC;
+  eq(s.clock.endsAt, R + leftAt(snap.arenas[0], snap.at), 'the clock did not run while the fight was down');
+  eq(s.clock.pausedMs, snap.arenas[0].pausedMs + (R - snap.at), 'pausedMs grew by the time it was down');
+  eq(Y.wb.health().state, 'live', 'live again');
+  await W.run(6 * SEC);
+  const next = (await rowOf(W, D.id)).snapshot;
+  eq(next && next.windowEndsAt, snap.windowEndsAt + (R - snap.at), 'the window for new arenas is pushed back by the pause too');
+});
+
+t.case('SIGTERM path: shutdown releases the lease and the other process takes over at once', async () => {
+  const W = rworld();
+  const D = await seedDays(W, { spawnIn: 10 * SEC });
+  const A = await rproc(W), B = await rproc(W, { boot: BOOT_B });
+  await W.run(10 * SEC);
+  const X = await holder(W, D.id, [A, B]);
+  const Y = X === A ? B : A;
+  if (!ok(!!X, 'one of the two holds the event')) return;
+  const a = X.player(1);
+  X.join(a);
+  await W.run(7 * SEC);
+  const n = X.calls.length;
+  const down = W.clock.now();
+  await X.wb.shutdown();
+  const mine = X.calls.slice(n);
+  eq(mine.map((c) => c.method), ['PATCH'], 'shutdown makes one request');
+  const body = mine[0] && mine[0].body;
+  ok(!!body && body.owner_boot === null && body.snapshot && body.snapshot.owner === X.boot && body.snapshot.at === down && 'snapshot_at' in body,
+    'releasing the lease and writing the final snapshot in it');
+  eq(W.live(X).length, 0, 'every timer of the process is stopped');
+  eq((await rowOf(W, D.id)).owner_boot, null, 'the lease is free');
+  W.kill(X);
+  await W.run(5 * SEC + SEC);
+  eq((await rowOf(W, D.id)).owner_boot, Y.boot, 'the other process took it over at its next poll');
+  const T2 = takenAt(Y);
+  ok(T2 !== null && T2 - down <= 5 * SEC, `within 5 s, not after the 20 s a stale lease waits (${T2 - down} ms)`);
+  eq(X.calls.length, n + 1, 'the process that shut down made no request after it');
+  const ya = Y.sock(ID(1), named(1));
+  Y.send(ya, { op: 'resume' });
+  eq(lastOf(ya, 'resumeIn') && lastOf(ya, 'resumeIn').ms, T2 + 60 * SEC - W.clock.now(), 'the player waits out the minute');
+  await W.run(T2 + 60 * SEC - W.clock.now() + BEAT);
+  const s = lastOf(ya, 'snap');
+  ok(!!s && s.clock.endsAt === T2 + 60 * SEC + leftAt(body.snapshot.arenas[0], down), 'and is put back, with the time it had left at the release');
+});
+
+t.case('overlapping processes: the non-owner answers join with resumeIn and polls', async () => {
+  const W = rworld();
+  const D = await seedDays(W, { spawnIn: 10 * SEC });
+  const A = await rproc(W), B = await rproc(W, { boot: BOOT_B });
+  await W.run(10 * SEC);
+  const X = await holder(W, D.id, [A, B]);
+  const Y = X === A ? B : A;
+  if (!ok(!!X, 'one of the two holds the event')) return;
+  const xa = X.player(1);
+  X.join(xa);
+  await W.run(12 * SEC);                        // past the holder's next snapshot and this one's next read
+  const y = Y.player(2);
+  const st = lastOf(y, 'state');
+  ok(st && st.live && st.live.lv === 1 && st.live.boss === 'cratermaw' && st.live.players === 1, 'the non-owner tells its sockets the boss is live, from the holder\'s snapshot');
+  Y.join(y);
+  eq(lastOf(y, 'resumeIn'), { type: 'wb', op: 'resumeIn', ms: 30000 }, 'a join is answered resumeIn 30 s while the other process holds the lease');
+  Y.send(y, { op: 'resume' });
+  eq(ofOp(y, 'resumeIn').length, 2, 'and so is a resume');
+  eq(lastOf(y, 'resumeIn').ms, 30000, 'with the same 30 s');
+  Y.send(y, { ...POKE, f: 1 });
+  eq(lastOf(y, 'busy'), { type: 'wb', op: 'busy', why: 'recovering' }, 'a fire is answered busy recovering');
+  eq(ofOp(y, 'snap').length, 0, 'it seats nobody');
+  const reads = () => Y.calls.filter((c) => c.method === 'GET' && c.path.startsWith('/world_boss_events?day=')).length;
+  const r0 = reads();
+  await W.run(20 * SEC);
+  ok(reads() - r0 >= 4 && reads() - r0 <= 5, `it reads the lease every 5 s (${reads() - r0} reads in 20 s)`);
+  eq((await rowOf(W, D.id)).owner_boot, X.boot, 'and leaves it with its holder');
+  eq(Y.wb.health().state, 'live', 'its /health says live');
+  Y.send(y, { op: 'ping', c: 9 });
+  eq(lastOf(y, 'pong'), { type: 'wb', op: 'pong', c: 9, now: W.clock.now() }, 'a ping is answered pong {c, now}');
+});
+
+t.case('a lost lease stops the fight and closes its fighters with 1012', async () => {
+  const W = rworld();
+  const D = await seedDays(W, { spawnIn: 10 * SEC });
+  const p = await rproc(W);
+  await W.run(10 * SEC);
+  const a = p.player(1), b = p.player(2), watch = p.player(3), roomer = p.player(5), gone = p.player(6);
+  for (const ws of [a, b, roomer, gone]) p.join(ws);
+  await W.run(3 * SEC);
+  // A socket that goes to a room leaves its arena (5.2); one that closes
+  // keeps its seat for a resume, from another socket.
+  p.wb.leaveFor(roomer, 'room');
+  eq(lastOf(roomer, 'left') && lastOf(roomer, 'left').why, 'leave', 'a socket that goes to a room leaves its seat');
+  p.wb.onClose(gone);
+  ok(!p.wb.inFight(roomer) && !p.wb.inFight(gone), 'neither is in the fight any more');
+  // Another process takes the lease (a stale view of it, a clock skew):
+  // owner_boot is no longer this process's.
+  const r = await W.fake.rest('PATCH', `/world_boss_events?id=eq.${D.id}`, { owner_boot: BOOT_C, snapshot_at: new Date(W.clock.now()).toISOString() });
+  ok(r.ok, 'the lease moved to another process');
+  const ticks = a.got.length;
+  await W.run(5 * SEC + SEC);
+  eq([a.closed, b.closed], [[1012, 'server restarting'], [1012, 'server restarting']], 'every fighter\'s socket is closed with the restart code, so they reconnect to the holder');
+  eq([watch.closed, roomer.closed], [null, null], 'a socket with no seat is not');
+  const n = watch.got.length;
+  await W.run(2 * SEC);
+  ok(!watch.got.slice(n).some((f) => f.op === 'tick'), 'no fight frame is sent any more');
+  ok(a.got.length > ticks, 'the fighters had been in the fight until then');
+  const c = p.player(4);
+  p.join(c);
+  eq(lastOf(c, 'resumeIn'), { type: 'wb', op: 'resumeIn', ms: 30000 }, 'a join is now answered resumeIn: another process holds the event');
+  const g2 = p.sock(ID(6), named(6));
+  p.send(g2, { op: 'resume' });
+  eq(lastOf(g2, 'resumeIn') && lastOf(g2, 'resumeIn').ms, 30000, 'and so is a resume');
+  eq(p.wb.inFight(c), false, 'nobody is in a fight here');
+  ok(W.reports.some((x) => x[0] === 'worldBossLease'), 'the lost lease is reported');
+
+  // Its refreshes failing (the database refusing them) does not hide a lost
+  // lease: the row is read, and the fight stops all the same.
+  const W2 = rworld();
+  const D2 = await seedDays(W2, { spawnIn: 10 * SEC });
+  const q = await rproc(W2);
+  await W2.run(10 * SEC);
+  const z = q.player(1);
+  q.join(z);
+  await W2.run(3 * SEC);
+  q.fail = (method, path, body) => method === 'PATCH' && body && 'snapshot' in body;
+  await W2.fake.rest('PATCH', `/world_boss_events?id=eq.${D2.id}`, { owner_boot: BOOT_C, snapshot_at: new Date(W2.clock.now()).toISOString() });
+  await W2.run(5 * SEC + SEC);
+  eq(z.closed, [1012, 'server restarting'], 'a failed refresh reads the row, finds the lease gone and stops the fight');
+});
+
+t.case('score card names a player who left before the restart', async () => {
+  const W = rworld();
+  const D = await seedDays(W, { spawnIn: 10 * SEC });
+  const A = await rproc(W);
+  await W.run(10 * SEC);
+  const x = A.player(1), y = A.player(2);
+  A.join(x);
+  A.join(y);
+  await W.run(4 * SEC);
+  A.send(x, { ...POKE, f: sideOf(x) });
+  await W.run(SEC);
+  A.send(x, { op: 'leave' });
+  await W.run(6 * SEC);
+  W.kill(A);
+  const snap = (await rowOf(W, D.id)).snapshot;
+  eq(snap && snap.arenas[0].left.map((l) => [l.id, l.name, l.totals.shots]), [[ID(1), named(1), 1]], 'the snapshot keeps who left, the name they were shown under and their numbers');
+  const B = await rproc(W, { boot: BOOT_B });
+  await W.run(30 * SEC);
+  const R = takenAt(B) + 60 * SEC;
+  await W.run(R - W.clock.now() + SEC);
+  const yb = B.sock(ID(2), named(2));
+  B.send(yb, { op: 'resume' });
+  ok(!!lastOf(yb, 'snap'), 'the player who stayed is back in the fight');
+  ok(B.wb.inFight(yb), 'and in it');
+  // The one who left joins again: their numbers carry on (2.18), and since
+  // the snapshot keeps no specials for them, they bring their rack's.
+  const xb = B.sock(ID(1), named(1));
+  B.join(xb);
+  const sx = lastOf(xb, 'snap');
+  ok(!!sx && sx.arena === 1, 'the player who left before the restart joins the arena again');
+  eq(sx && sx.me.ammo, { mortar: 2, cluster: 2, napalm: 2 }, 'with their rack\'s specials');
+  await runBusy(W, B, [yb, xb], 11 * MIN);
+  const end = lastOf(yb, 'end');
+  ok(!!end, 'the arena ended');
+  if (!end) return;
+  eq(end.card.rows.map((row) => row[1]).sort(), [named(1), named(2)], 'the card names both, the one who left before the restart too');
+  // Report and Block from the card (5.9): each handle names its player for
+  // 30 minutes after the end, the one who left before the restart too.
+  const asked = end.card.rows.map((row) => B.wb.resolveWbHandle(yb, { ev: D.id, arena: 1, h: row[0] })).sort((p, q) => (p && q && p.id < q.id ? -1 : 1));
+  eq(asked, [UUID(1), UUID(2)].map((u, i) => ({ id: u, shown: named(i + 1), fight: `wb ${D.id}/1` })), 'every handle on the card resolves to its account and the name shown');
+  eq(B.wb.resolveWbHandle(yb, { ev: D.id + 1, arena: 1, h: end.card.rows[0][0] }), null, 'not for another event');
+  await W.run(31 * MIN);
+  eq(B.wb.resolveWbHandle(yb, { ev: D.id, arena: 1, h: end.card.rows[0][0] }), null, 'and not 30 minutes after the end');
+  const res = W.fake.tables.world_boss_results.filter((row) => row.event_id === D.id);
+  eq(res.map((row) => [row.user_id, row.shots]).sort(), [[UUID(1), 1], [UUID(2), 0]], 'and both have their results row, with their numbers');
 });
 
 t.run();

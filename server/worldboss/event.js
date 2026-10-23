@@ -75,9 +75,14 @@
 //                 above makes it first;
 //   liveInfo(now), players(now), over(now), arenas (the fights, arena 1
 //   first), windowEndsAt, pausedMs, resolveHandle({arena, h}, now),
-//   results(), crowd(n, now) (a test event's computer tanks)
+//   results(), crowd(n, now) (a test event's computer tanks);
+//   and for the runtime (S18): who(ws), seated(ws), fighters(), ticks(now,
+//   full), resnap(ws, now), and snapshot(now, {owner, onTrim}), the restart
+//   snapshot (5.10), at most 64 KB as the database measures it
 // }
-// The restart snapshot (snapshot, restore) is S18's, in this same file.
+// restoreEvent({ id, day, level, snapshot, done, now, deps }) makes the event
+// again from its snapshot after a restart (5.10, S18), and jsonbSize(value) is
+// the size the database's 64 KB checks measure (both below).
 //
 // Like the fight, the event never reads a clock or draws an unseeded number:
 // every call is given its `now`, so a suite runs an event, its overflow and
@@ -92,7 +97,7 @@ import {
   SPECIALS, SPECIAL_EXCLUDED, WB_SKINS, COOLDOWN_MS,
 } from '../../public/wb/wb-const.js';
 import { createFight } from './fight.js';
-import { snapFrame } from './protocol.js';
+import { snapFrame, tickFrame } from './protocol.js';
 import { createBot } from './bots.js';
 import { makeRng } from './rng.js';
 
@@ -125,6 +130,12 @@ const LIVE = new Set(['open', 'fighting', 'merging']);
 // keep exactly one of the two (7.2, score.js), and an identity of any other
 // shape would throw there, at the end, and cost every player their card.
 const isIdentity = (v) => typeof v === 'string' && (/^u:./.test(v) || /^r:[1-9][0-9]*$/.test(v));
+// 5.10: the snapshot column holds 64 KB at most, measured as the database
+// measures it (jsonbSize, below).
+const SNAPSHOT_CAP = 65536;
+// Only restoreEvent may ask createEvent to make an event again from a
+// snapshot; nobody can pass it by accident.
+const RESTORE = Symbol('restore');
 
 function bossOf(level) {
   const id = Object.keys(BOSSES).find((b) => BOSSES[b].level === level);
@@ -139,7 +150,9 @@ function rackOk(rack) {
     && rack.every((w) => typeof w === 'string' && RACK_IDS.has(w));
 }
 
-export function createEvent({ id, day, level, spawnAt, seed, now, mega = false, deps } = {}) {
+export function createEvent(opts = {}) {
+  const { id, day, level, spawnAt, seed, now, mega = false, deps } = opts;
+  const from = opts[RESTORE] || null;
   const evId = id;
   if (!(Number.isSafeInteger(evId) && evId > 0)) throw new RangeError(`createEvent: id is the event's id, a whole number above 0, not ${String(evId)}`);
   if (typeof day !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day)) throw new RangeError(`createEvent: day is the event's Brisbane day, YYYY-MM-DD, not ${String(day)}`);
@@ -188,7 +201,7 @@ export function createEvent({ id, day, level, spawnAt, seed, now, mega = false, 
   const sockets = new Map();
   const holds = new Map();
   // The restart pauses so far (5.10), which push back the event's window for
-  // new arenas as they push back every arena's clock. The restart is S18's.
+  // new arenas as they push back every arena's clock (restoreArenas).
   let pausedMs = 0;
 
   // What a fight is told of its event (fight.js ev): a test arena's fight is
@@ -397,6 +410,74 @@ export function createEvent({ id, day, level, spawnAt, seed, now, mega = false, 
     A.closed = true;
     A.bots.clear();
     for (const P of people.values()) if (P.A === A) unbind(P, A);
+  }
+
+  // ---- After a restart (5.10; S18) ----------------------------------------------------
+  // The event comes back from its snapshot (restoreEvent): each arena still
+  // fighting is its fight made again (fight.js restore), and each that was
+  // over, or whose results are already in the row's pending (`done`), keeps
+  // only its number (its card went out before the restart), so a new arena
+  // still opens as the next and the six still count it. The
+  // window for new arenas is pushed back by the time the event was down, as
+  // every arena's clock is. Every player the snapshot names is one of the
+  // event's people again: seated (held for 60 s, as a lost connection is,
+  // for their resume), or gone with their numbers kept; their record is read
+  // again for their card (R15).
+  function keepPerson(x, A, seated) {
+    let P = people.get(x.id);
+    if (!P) {
+      P = { id: x.id, ws: null, A: null, last: null, addr: null, lastFireAt: null, squad: null, h: null, record: undefined };
+      people.set(x.id, P);
+      readRecord(P);
+    }
+    if (seated) {
+      P.A = A;
+      P.last = A;
+      P.squad = x.squad;
+      P.h = x.h;
+      if (x.lastFireAt !== null && (P.lastFireAt === null || x.lastFireAt > P.lastFireAt)) P.lastFireAt = x.lastFireAt;
+    } else if (!P.last) {
+      P.last = A;
+      P.h = x.h;
+    }
+  }
+  // An arena that ended before the restart: its number, and what the
+  // event's other code reads of a closed arena (nothing to join, nobody in
+  // it, no results to give again: those are in the row's pending).
+  function closedArena(e) {
+    const entry = {
+      idx: e.idx, seed: e.seed, lv: level, startAt: e.startAt,
+      pausedMs: Number.isFinite(e.pausedMs) ? e.pausedMs : 0, endsAt: Number.isFinite(e.endsAt) ? e.endsAt : e.startAt + CLOCK_MS, state: 'closed',
+    };
+    const fight = Object.freeze({
+      state: 'closed', idx: e.idx, level, bossId, arena: arenaId, test: false,
+      mega: !!(e.boss && e.boss.mega === true), phase: e.boss && [1, 2, 3].includes(e.boss.phase) ? e.boss.phase : 1,
+      startAt: entry.startAt, endsAt: entry.endsAt, pausedMs: entry.pausedMs, rec: Object.freeze({ end: null }), left: [],
+      seats: () => [], seatOf: () => null, results: () => null, counts: () => ({ seated: 0, active: 0 }), step() {},
+      snapshot: () => ({ ...entry, boss: null, seats: [], left: [], tally: { volleys: 0, minions: 0, weak: 0 }, terrainStep: 0, terrain: [] }),
+    });
+    return { idx: e.idx, fight, openAt: e.startAt - ENTRANCE_MS, socks: new Set(), bots: new Map(), rng: null, forced: true, closed: true, hadHuman: false, card: null };
+  }
+  function restoreArenas({ snapshot: snap, done, now: at }) {
+    pausedMs = Math.max(0, snap.windowEndsAt + (at - snap.at) - spawnAt - NEW_ARENA_WINDOW_MS);
+    for (const e of snap.arenas) {
+      if (done.has(e.idx) || !LIVE.has(e.state)) { arenas.push(closedArena(e)); continue; }
+      // Only identities the results rows can hold come back (isIdentity):
+      // a value this code did not write must not cost the arena its card.
+      const entry = {
+        ...e,
+        seats: Array.isArray(e.seats) ? e.seats.filter((x) => x && isIdentity(x.id)) : [],
+        left: Array.isArray(e.left) ? e.left.filter((x) => x && isIdentity(x.id)) : [],
+      };
+      const A = { idx: e.idx, fight: null, openAt: e.startAt - ENTRANCE_MS, socks: new Set(), bots: new Map(), rng: makeRng(e.seed).fork('crowd'), forced: false, closed: false, hadHuman: false, card: null };
+      A.fight = createFight({
+        level, idx: e.idx, seed: e.seed, openAt: A.openAt, tuning, script, volumes, out: (frame, to) => route(A, frame, to), test, ev,
+        from: { arena: entry, at: snap.at, now: at },
+      });
+      arenas.push(A);
+      for (const x of A.fight.seats()) keepPerson(x, A, true);
+      for (const x of A.fight.left) keepPerson(x, A, false);
+    }
   }
 
   // ---- Joining (2.3, 2.18, 5.5, 5.6, 5.9) ------------------------------------------
@@ -695,6 +776,92 @@ export function createEvent({ id, day, level, spawnAt, seed, now, mega = false, 
       return { rows, joiners: [...people.keys()], cancelled: false };
     },
 
+    // ---- For the runtime (S18) ----------------------------------------------------
+    // The identity this socket holds, or last held, a seat as in the event,
+    // or null: a socket that signs in or out mid-fight leaves that seat to
+    // that identity (Review Focus 3), which the runtime checks with this.
+    who(ws) { return sockets.has(ws) ? sockets.get(ws) : null; },
+    // Whether this socket holds a seat in an arena now (a player in a fight
+    // is not ready for a squad match, 9.6).
+    seated(ws) {
+      const P = people.get(sockets.get(ws));
+      return !!(P && P.ws === ws && P.A);
+    },
+    // Every socket that holds a seat now: a lease lost closes these (5.3).
+    fighters() {
+      const list = [];
+      for (const P of people.values()) if (P.ws && P.A) list.push(P.ws);
+      return list;
+    },
+    // Each arena's 5 Hz tick (protocol.js tickFrame) to the sockets in it;
+    // full sends every tank (every 2 s). The runtime steps the event first.
+    ticks(now2, full) {
+      for (const A of arenas) if (!A.closed && LIVE.has(A.fight.state) && A.socks.size) out.arena(A.socks, tickFrame(A.fight, now2, !!full));
+    },
+    // A fresh snap for a socket that holds a seat, once a slow socket's
+    // buffer has drained (5.12: the sender says when). Answers whether one
+    // was sent.
+    resnap(ws, now2) {
+      const P = people.get(sockets.get(ws));
+      if (!P || P.ws !== ws || !P.A || !P.A.fight.seatOf(P.id)) return false;
+      out.one(ws, snapFrame(P.A.fight, P.id, now2));
+      return true;
+    },
+    // The restart snapshot (5.10): {v: 1, owner, at, windowEndsAt, arenas},
+    // each arena's entry its fight's (fight.js snapshot), written into the
+    // row every 5 s and at every phase change and merge, and with the
+    // lease's release. It must stay within the column's 64 KB, as the
+    // database measures it (jsonbSize): a refresh the database refuses
+    // would leave the lease unrefreshed, and after 20 s the other process
+    // would take over a fight that is still running here. So:
+    //   - the ground is written every 16 units, and every 32 when that is
+    //     too much (5.10);
+    //   - PROPOSAL (plan S): when even that is too much (a snapshot of
+    //     players' numbers alone passes 64 KB at about 130 players), the
+    //     ground is left out (the fight comes back on untouched ground), and
+    //     then, if it must be, the players who did the least damage, those
+    //     who left first: a restart is then a loss for them alone, never a
+    //     refusal that splits the fight between two processes. onTrim(info)
+    //     is told whenever it comes to that, so it can be reported.
+    snapshot(now2, { owner, onTrim = null } = {}) {
+      if (test) throw new Error(`event ${evId} snapshot: a test event is never written (5.11)`);
+      if (typeof owner !== 'string' || !owner) throw new TypeError(`event ${evId} snapshot: owner is the boot id of the process that holds the lease`);
+      if (onTrim !== null && typeof onTrim !== 'function') throw new TypeError(`event ${evId} snapshot: onTrim is a function, or absent`);
+      event.step(now2);
+      const build = (step) => ({ v: 1, owner, at: now2, windowEndsAt: windowEndsAt(), arenas: arenas.map((A) => A.fight.snapshot(now2, step)) });
+      let snap = build(16);
+      if (jsonbSize(snap) <= SNAPSHOT_CAP) return snap;
+      snap = build(32);
+      if (jsonbSize(snap) <= SNAPSHOT_CAP) return snap;
+      snap = build(0);
+      let size = jsonbSize(snap);
+      let dropped = 0;
+      if (size > SNAPSHOT_CAP) {
+        const pool = [];
+        snap.arenas.forEach((a) => {
+          for (const x of a.left) pool.push({ list: a.left, x, order: 0 });
+          for (const x of a.seats) pool.push({ list: a.seats, x, order: 1 });
+        });
+        pool.sort((p, q) => p.order - q.order || p.x.totals.damage - q.x.totals.damage);
+        // Each entry taken out saves at least its own size less the 4 bytes
+        // a value of its own has and an entry in a list does not, so the
+        // estimate never stops short; the exact size is then measured
+        // again, and more go one at a time while it is still over.
+        for (const c of pool) {
+          if (size <= SNAPSHOT_CAP) {
+            size = jsonbSize(snap);
+            if (size <= SNAPSHOT_CAP) break;
+          }
+          c.list.splice(c.list.indexOf(c.x), 1);
+          dropped++;
+          size -= jsonbSize(c.x) - 4;
+        }
+        size = jsonbSize(snap);
+      }
+      if (onTrim) onTrim({ ground: true, players: dropped, bytes: size });
+      return snap;
+    },
+
     // A test event's computer tanks (5.11): CPU 1 ... CPU n with the harness's
     // typical profile, joined (or let go, the highest numbers first) now.
     // Answers how many are in. They fire, so they count toward the boss's
@@ -720,6 +887,97 @@ export function createEvent({ id, day, level, spawnAt, seed, now, mega = false, 
     },
   };
 
-  openArena(spawnAt);
+  if (from) restoreArenas(from);
+  else openArena(spawnAt);
   return event;
+}
+
+// restoreEvent({ id, day, level, snapshot, done, now, deps }): the event made
+// again from its snapshot after a restart (5.10, S18), going on from `now`,
+// the moment its fight resumes. id, day and level are the event row's; done
+// is the Set of arena numbers whose results the row's pending already holds
+// (their arenas ended before the restart and stay closed); deps are
+// createEvent's. Arena 1's spawn and seed are the snapshot's own. A value
+// that is not a version 1 snapshot of this level throws: the caller then
+// has no fight to resume.
+export function restoreEvent({ id, day, level, snapshot, done = new Set(), now, deps } = {}) {
+  const s = snapshot;
+  if (!s || typeof s !== 'object' || s.v !== 1 || !Array.isArray(s.arenas) || !s.arenas.length || s.arenas.length > ARENAS_MAX
+    || !Number.isFinite(s.at) || !Number.isFinite(s.windowEndsAt)) {
+    throw new TypeError('restoreEvent: snapshot is a version 1 restart snapshot (5.10) with its arenas');
+  }
+  s.arenas.forEach((a, i) => {
+    if (!a || a.idx !== i + 1 || !Number.isSafeInteger(a.seed) || a.lv !== level || !Number.isFinite(a.startAt)) {
+      throw new TypeError(`restoreEvent: the snapshot's arena ${i + 1} is not one of this event's (idx, seed, lv, startAt)`);
+    }
+  });
+  if (!(done instanceof Set)) throw new TypeError('restoreEvent: done is a Set of arena numbers');
+  if (!Number.isFinite(now) || now < s.at) throw new RangeError('restoreEvent: now is a time in milliseconds, not before the snapshot');
+  if (deps && deps.test) throw new TypeError('restoreEvent: a test event is never written, so never restored (5.11)');
+  return createEvent({ id, day, level, spawnAt: s.arenas[0].startAt - ENTRANCE_MS, seed: s.arenas[0].seed, now, deps, [RESTORE]: { snapshot: s, done, now } });
+}
+
+// ---- jsonb sizes ----------------------------------------------------------------------
+// jsonbSize(value): how many bytes PostgreSQL stores a JSON value in as
+// jsonb, which is what the event row's 64 KB checks measure (pg_column_size
+// of the new value; 7.2). It is not the JSON text's length: every key and
+// value of an object costs a 4-byte entry, numbers are stored as numeric
+// (6 bytes and 2 for each 4 decimal digits), and numbers and nested values
+// start on 4-byte boundaries, so a snapshot's jsonb is about 1.44 times its
+// text, and a snapshot of 50,260 characters is refused. This follows
+// PostgreSQL's own layout (jsonb_util.c, convertToJsonb): a 4-byte header;
+// each container a 4-byte header, then a 4-byte entry per element (two per
+// pair, keys first, sorted shortest first and then bytewise), then the keys,
+// then the values; strings as their UTF-8 bytes; null and booleans in their
+// entry alone. Checked against PostgreSQL 17's pg_column_size when it was
+// written, byte for byte, on snapshots of 1 to 300 players and on values
+// with nesting, every kind of number and non-ASCII text (wb_recovery pins
+// three of those measurements).
+const UTF8 = new TextEncoder();
+const intAlign = (p) => (p + 3) & ~3;
+// A JSON number as PostgreSQL's numeric keeps it: its base-10000 digits,
+// from the first one not zero to the last one not zero, the groups aligned
+// on the decimal point; 6 bytes of header in the short form, 8 in the long.
+function numericSize(n) {
+  const m = /^-?([0-9]+)(?:\.([0-9]+))?(?:e([+-]?[0-9]+))?$/.exec(JSON.stringify(n));
+  if (!m) return 8;                            // not a JSON number; never written
+  const frac = m[2] || '';
+  const exp = m[3] ? Number(m[3]) : 0;
+  const digits = (m[1] + frac).replace(/^0+/, '');
+  if (!digits) return 6;                       // zero: a header alone
+  const hi = exp - frac.length + digits.length - 1;
+  const lo = exp - frac.length + (digits.length - digits.replace(/0+$/, '').length);
+  const weight = Math.floor(hi / 4);
+  const n4 = weight - Math.floor(lo / 4) + 1;
+  const dscale = Math.max(0, frac.length - exp);
+  const short = dscale <= 63 && weight <= 63 && weight >= -64;
+  return (short ? 6 : 8) + 2 * n4;
+}
+function keyOrder(a, b) {
+  if (a.length !== b.length) return a.length - b.length;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+function jsonbValue(v, p) {
+  if (v === null || v === undefined || typeof v === 'boolean') return p;
+  if (typeof v === 'string') return p + UTF8.encode(v).length;
+  if (typeof v === 'number') return intAlign(p) + numericSize(v);
+  return jsonbContainer(v, intAlign(p));
+}
+function jsonbContainer(v, p) {
+  if (Array.isArray(v)) {
+    let q = p + 4 + 4 * v.length;
+    for (const x of v) q = jsonbValue(x, q);
+    return q;
+  }
+  const keys = Object.keys(v).filter((k) => v[k] !== undefined && typeof v[k] !== 'function')
+    .map((k) => [UTF8.encode(k), k]).sort((a, b) => keyOrder(a[0], b[0]));
+  let q = p + 4 + 8 * keys.length;
+  for (const [b] of keys) q += b.length;
+  for (const [, k] of keys) q = jsonbValue(v[k], q);
+  return q;
+}
+export function jsonbSize(value) {
+  // A lone scalar is stored as a one-element array.
+  return value !== null && typeof value === 'object' ? jsonbContainer(value, 4) : jsonbContainer([value], 4);
 }

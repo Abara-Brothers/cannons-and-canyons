@@ -15,8 +15,9 @@
 // with everything else (S9); and its minions (attacks.js createMinions),
 // stepped the same way, with the supply crates they leave (S10); and the
 // end: the final blow or the escape, the score card, each player's own
-// numbers, achievements and record, and the results rows (S11). A later
-// task adds the restart snapshot (S18), in this same fight. The protocol
+// numbers, achievements and record, and the results rows (S11); and the
+// restart snapshot, written every 5 s, and the same fight made again from it
+// after a restart (S18: snapshot, and createFight's from). The protocol
 // (protocol.js, S13) gives this fight its handles, and builds a joining
 // player's snap and the ticks from what the fight shows of itself (the reads
 // at the end of this file), so it keeps the newest craters and the last 8 s
@@ -31,7 +32,7 @@
 // player, an expired disconnect hold, the clock) runs first, in time order,
 // before the input given with it; step(now) runs only that.
 //
-// createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test, ev })
+// createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test, ev, from })
 //   level    1-5; it names the boss and so the arena (wb-const's BOSSES);
 //   idx      this arena's number in its event (1-6);
 //   seed     every random draw of this arena comes from it (rng.js);
@@ -57,6 +58,12 @@
 //                          not come back (R15);
 //              nextAt()    optional: the next boss's spawn (server ms) for
 //                          the card, or null.
+//   from     null for a new arena; after a restart (S18), {arena, at, now}:
+//            this arena's entry of the event's snapshot (5.10), the moment
+//            that snapshot was taken, and the moment the fight resumes.
+//            The fight is then made again as it stood at `at` and goes on
+//            from `now` (Restarts, below); seed, idx, the level and openAt
+//            are the entry's own.
 //
 // The event (event.js, S14) seats its players here and also tells the fight
 // two things only it knows: the reload a player brings from another arena of
@@ -71,7 +78,7 @@
 // and a squad is a small number.
 
 import { surfaceAt, simulateShot, LOADOUT_POOL, AIM_MIN, AIM_MAX, WEAPON_BY_ID, FIRE_TICK } from '../../public/game-core.js';
-import { band, baseTerrain, digCrater, laneX } from '../../public/wb/arena-ground.js';
+import { band, baseTerrain, digCrater, laneX, encodeDug, decodeDug } from '../../public/wb/arena-ground.js';
 import {
   BOSSES, ENTRANCE_MS, CLOCK_MS, ESCAPE_MS, REPLAY_MS, FINALE_MS, COOLDOWN_MS, COOLDOWN_TOL_MS, ARENA_CAP, ARENAS_MAX,
   FUEL_MAX, FUEL_REFILL, FUEL_IDLE_MS, DRIVE_TICK_MS, DRIVE_STEP, TANK_HP,
@@ -229,7 +236,51 @@ function sameContact(a, b) {
   return a.kind === 'boss' ? a.part === b.part && a.weak === b.weak : a.id === b.id;
 }
 
-export function createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test = false, ev = null }) {
+// ---- What a restart snapshot holds of a player (5.10; S18) ----------------------
+// A player's running totals as a snapshot entry keeps them, checked field by
+// field, or null for anything that is not what this file writes: a seat the
+// restore cannot trust is left out, rather than the whole arena.
+const COUNTS = ['shots', 'hits', 'weak', 'volleys', 'minions', 'deaths'];
+function totalsFrom(x) {
+  if (!x || typeof x !== 'object') return null;
+  const amount = (v) => Number.isFinite(v) && v >= 0;
+  if (!amount(x.damage) || !amount(x.parts) || !amount(x.secondsIn) || !Number.isFinite(x.joinedAt)) return null;
+  if (!COUNTS.every((k) => Number.isInteger(x[k]) && x[k] >= 0)) return null;
+  if (x.firstShotAt !== null && !Number.isFinite(x.firstShotAt)) return null;
+  const out = { damage: x.damage, parts: x.parts };
+  for (const k of COUNTS) out[k] = x[k];
+  out.joinedAt = x.joinedAt;
+  out.firstShotAt = x.firstShotAt;
+  out.secondsIn = x.secondsIn;
+  return out;
+}
+// A player's specials as a snapshot keeps them: weapons of the pool with 0-2
+// shots, at most three; anything else comes back as none, never as a weapon
+// with shots it never had.
+function ammoFrom(x) {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return {};
+  const keys = Object.keys(x);
+  if (keys.length > SPECIALS) return {};
+  const out = {};
+  for (const w of keys) {
+    if (!SPECIAL_IDS.has(w) || !Number.isInteger(x[w]) || x[w] < 0 || x[w] > SPECIAL_SHOTS) return {};
+    out[w] = x[w];
+  }
+  return out;
+}
+
+// The time an arena of a snapshot had left on its clock at the snapshot's
+// moment (5.10): all 10:00 in its entrance, held still through a merge's
+// pause, else to its end. The fight comes back with exactly this much (the
+// restore, in createFight), and the runtime tells players the end it will
+// have while it waits to resume (S18).
+export function snapshotClockLeft(e, at) {
+  if (e.state === 'open') return CLOCK_MS;
+  const until = e.state === 'merging' && e.boss ? e.boss.megaAt + MERGE_MS : at;
+  return Math.max(0, Math.min(CLOCK_MS, e.endsAt - until));
+}
+
+export function createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test = false, ev = null, from = null }) {
   const bossId = bossOf(level);
   const arena = BOSSES[bossId].arena;
   if (!Number.isInteger(idx) || idx < 1) throw new RangeError(`createFight: idx is 1 or more, not ${String(idx)}`);
@@ -258,11 +309,14 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
 
   // ---- The clock (2.6, 5.5) ------------------------------------------------------
   // The arena opens with its 3 s entrance, then its own 10:00 clock runs.
-  // pausedMs is every pause so far; only the merge pauses it, for its 6 s,
-  // the moment it begins, so endsAt moves out by 6 s then (and the clock
-  // shows the same time all through the pause: clockLeftAt).
+  // pausedMs is every pause so far: the merge pauses it, for its 6 s, the
+  // moment it begins, so endsAt moves out by 6 s then (and the clock shows
+  // the same time all through the pause: clockLeftAt); and a restart pauses
+  // it for as long as the fight was down (5.10), which downMs keeps apart,
+  // since the merge's own pause is read from the merge.
   const startAt = openAt + ENTRANCE_MS;
   let pausedMs = 0;
+  let downMs = 0;
   const endsAt = () => startAt + CLOCK_MS + pausedMs;
   let state = 'open';
   let closeAt = null;        // when 'ending' turns 'closed'
@@ -530,7 +584,9 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // fewer free lanes than that gives a smaller block. Answers {side, lane},
   // or null.
   function placeFor(squad, back, hold) {
-    if (back && !lanesTaken(back.side, squad).has(back.lane)) return { side: back.side, lane: back.lane };
+    // A player kept from before a restart (restore, below) has no lane of
+    // their own to come back to: the snapshot keeps none for them.
+    if (back && back.side != null && !lanesTaken(back.side, squad).has(back.lane)) return { side: back.side, lane: back.lane };
     let squadSide = null;
     const mates = [];
     if (squad != null) {
@@ -603,7 +659,9 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       // whole event (5.6), so a player who comes from another of its arenas
       // brings the reload they had there (join's lastFireAt), and moving
       // arena is not a way to skip one either: the later of the two holds.
-      ammo: back ? { ...back.ammo } : rackAmmo(p.rack),
+      // One who left before a restart, which keeps no specials for them, is
+      // given their rack's (restore, below).
+      ammo: back && !back.restored ? { ...back.ammo } : rackAmmo(p.rack),
       lastFireAt: laterOf(back ? back.lastFireAt : null, p.lastFireAt == null ? null : p.lastFireAt),
       firedAt: back ? back.firedAt : null,
       lastInputAt: t, connected: true, discAt: null, seatedAt: t,
@@ -631,7 +689,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     seats.delete(s.id);
     const held = s.d !== 0;
     left.set(s.id, {
-      id: s.id, h: s.h, name: s.name, skin: s.skin, squad: s.squad, side: s.side, lane: s.lane,
+      id: s.id, h: s.h, name: s.name, skin: s.skin, squad: s.squad, side: s.side, lane: s.lane, bot: s.bot,
       totals: s.totals, lastFireAt: s.lastFireAt, firedAt: s.firedAt, ammo: s.ammo,
       hp: s.hp, alive: s.alive, diedAt: s.diedAt, respawnAt: s.respawnAt, stunUntil: s.stunUntil,
       fuelBase: held ? s.fuel : s.fuelBase, releasedAt: held ? t : s.releasedAt,
@@ -1416,10 +1474,12 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   }
 
   // Time left on the clock at `now`: all 10:00 through the entrance, then
-  // counting down, held still through the merge's 6 s pause.
+  // counting down, held still through the merge's 6 s pause, and through the
+  // time a restart had the fight down (downMs, all of it before the fight
+  // resumed).
   function clockLeftAt(now) {
     const paused = merge && merge.at !== null ? Math.min(MERGE_MS, Math.max(0, now - merge.at)) : 0;
-    return Math.max(0, CLOCK_MS - (Math.max(0, now - startAt) - paused));
+    return Math.max(0, CLOCK_MS - (Math.max(0, now - startAt) - paused - downMs));
   }
 
   // ---- The arena's states (5.5) ------------------------------------------------------
@@ -2171,6 +2231,181 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     // The supply crates waiting, the oldest first: {id, x, until} (a snap's
     // crates, S13).
     crates() { return crates.map((c) => ({ ...c })); },
+
+    // The restart snapshot (5.10; S18): this arena as the event writes it
+    // into its row, every 5 s and at every phase change and merge, so that
+    // after a restart the fight comes back with its health, phase, mega and
+    // time left, the names its players were shown under, their lanes and
+    // their numbers, and its ground: the dug stretches, every `step` units
+    // (16; 32 when the whole snapshot would pass 64 KB; 0 for none, which
+    // event.js chooses). Its keys are the plan's (Shared shapes: Snapshot),
+    // with three more a restart needs: each seat's skin and specials, and
+    // terrainStep, the step its ground was written at.
+    // An arena that is over (ending or closed) is written as its head alone:
+    // its results are in the event's pending (7.3), and none of it comes
+    // back. A merge under way is written as it will stand once done, the bar
+    // full at HP_mega: a restart keeps the fight down for a minute, longer
+    // than the merge's 6 s, so it comes back merged. A seated player's time
+    // in the fight runs to `now`. Computer tanks are left out (a test arena
+    // is never written, 5.11).
+    snapshot(now, step = 16) {
+      if (!(Number.isInteger(step) && step >= 0)) throw new RangeError(`fight ${idx} snapshot: step is 16, 32 or 0 (no ground), not ${String(step)}`);
+      advance(now);
+      const head = { idx, seed, lv: level, startAt, pausedMs, endsAt: endsAt(), state };
+      if (state === 'ending' || state === 'closed') return { ...head, boss: null, seats: [], left: [], tally: { ...tally }, terrainStep: 0, terrain: [] };
+      const fill = state === 'merging' && !merge.filled;
+      return {
+        ...head,
+        boss: {
+          max: fill ? merge.max : boss.max, hp: fill ? merge.max : boss.hp, phase, phaseAt: fight.phaseAt,
+          mega: rec.megaAt !== null, megaAt: rec.megaAt, xm: merge && merge.at !== null ? merge.xm : null,
+          nScale: crowd.nScale, top: crowd.top, nSize: crowd.nSize, size: crowd.size,
+        },
+        seats: [...seats.values()].filter((x) => !x.bot).map((x) => ({
+          id: x.id, name: x.name, side: x.side, lane: x.lane, squad: x.squad, skin: x.skin, ammo: { ...x.ammo },
+          totals: { ...x.totals, secondsIn: x.totals.secondsIn + (t - x.seatedAt) / 1000 }, lastFireAt: x.lastFireAt,
+        })),
+        left: [...left.values()].filter((x) => !x.bot).map((x) => ({ id: x.id, name: x.name, totals: { ...x.totals } })),
+        tally: { ...tally },
+        terrainStep: step,
+        terrain: step ? encodeDug(terrain, baseTerrain(arena).terrain, step) : [],
+      };
+    },
   };
+
+  // ---- Restarts (5.10; S18) -------------------------------------------------------
+  // After a restart, the process that takes the event over makes each arena
+  // again from its snapshot entry at the moment the fight resumes (a minute
+  // after the takeover, so that everyone has the same minute to come back):
+  //   - the clock: the time it had left at the snapshot, from now. It did
+  //     not run while the fight was down, so that time is a pause, as the
+  //     merge's is (downMs, in pausedMs), and endsAt moves out by it. An
+  //     arena caught in its entrance comes back fighting, with its 10:00;
+  //   - the boss: its bar, phase, size and mega form as they were, and the
+  //     crowd it was sized for, so the next fire rescales it from where it
+  //     was. Its records for the boss script are the phases, size and merge
+  //     it had, at their own moments (the size's moment is the snapshot's,
+  //     which is all a pose from now on needs). Attacks under way at the
+  //     restart went with it, so it stands at rest;
+  //   - the seats: each player in their own lane on their own side, whole
+  //     and fuelled (a safe spot: nothing is under way to land on them), with
+  //     their skin, specials, reload and numbers, held as a lost connection
+  //     is, for 60 s from now, for their resume. Their handles are new: the
+  //     snapshot keeps none, and every card from now on uses these;
+  //   - who left: their names and numbers, for the card and the results. One
+  //     who comes back is given their rack's specials, which the snapshot
+  //     does not keep for them (seatUp);
+  //   - the ground: the dug stretches, every 16 or 32 units, with the heights
+  //     between them filled in (craters a little softer). The newest craters'
+  //     scorch, the recent events, minions, crates and fires are not kept and
+  //     start again empty.
+  // An entry that is not one this file wrote, in what the fight needs to go
+  // on (its clock or its boss), throws: the runtime then reports it rather
+  // than run a boss it cannot trust. A seat or a gone player it cannot trust
+  // is left out on its own.
+  function restore(r) {
+    const e = r && r.arena;
+    const at = r && r.at;
+    const now = r && r.now;
+    const bad = (what) => new TypeError(`createFight ${idx} from: ${what}`);
+    if (!e || typeof e !== 'object') throw bad('arena is a snapshot entry');
+    if (!Number.isFinite(at) || !Number.isFinite(now) || now < at) throw bad('at and now are times, now not before at');
+    if (e.idx !== idx || e.seed !== seed || e.lv !== level || e.startAt !== startAt) throw bad('the entry is another arena\'s (idx, seed, lv, startAt)');
+    if (!['open', 'fighting', 'merging'].includes(e.state)) throw bad('only an arena still fighting comes back');
+    if (!Number.isFinite(e.endsAt) || !Number.isFinite(e.pausedMs)) throw bad('the clock');
+    const b = e.boss;
+    const pos = (v) => Number.isFinite(v) && v > 0;
+    const past = (v) => Number.isFinite(v) && v <= at;
+    if (!b || typeof b !== 'object' || !pos(b.max) || !(pos(b.hp) && b.hp <= b.max) || ![1, 2, 3].includes(b.phase)
+      || !['S', 'M', 'L'].includes(b.size) || typeof b.mega !== 'boolean' || !(Number.isFinite(b.nScale) && b.nScale >= 1) || !pos(b.top)
+      || !(Number.isInteger(b.nSize) && b.nSize >= 0) || (b.phase > 1 && !past(b.phaseAt))
+      || (b.mega && !(past(b.megaAt) && Number.isFinite(b.xm)))) throw bad('the boss');
+    const left0 = snapshotClockLeft(e, at);
+    t = now;
+
+    // The ground, the boss and the crowd it was sized for.
+    if (Array.isArray(e.terrain) && e.terrain.length) {
+      if (!(Number.isInteger(e.terrainStep) && e.terrainStep > 0)) throw bad('the ground\'s step');
+      terrain.set(decodeDug(e.terrain, baseTerrain(arena).terrain, e.terrainStep));
+    }
+    boss.max = b.max;
+    boss.hp = b.hp;
+    crowd.nScale = b.nScale;
+    crowd.top = b.top;
+    crowd.nSize = b.nSize;
+    crowd.size = b.size;
+    crowd.below = null;
+    phase = b.phase;
+    // The boss script's records, in time order.
+    const recs = [];
+    for (let k = 2; k <= b.phase; k++) recs.push({ at: b.phaseAt, order: k, r: { kind: 'phase', phase: k, at: b.phaseAt } });
+    if (b.size !== 'S') recs.push({ at, order: 4, r: { kind: 'size', size: b.size, at } });
+    if (b.mega) recs.push({ at: b.megaAt, order: 5, r: { kind: 'mega', at: b.megaAt } });
+    recs.sort((p, q) => p.at - q.at || p.order - q.order);
+    for (const { r: x } of recs) {
+      if (x.kind === 'phase') rec.phases.push({ phase: x.phase, at: x.at });
+      else if (x.kind === 'size') rec.size.push({ size: x.size, at: x.at });
+      else rec.megaAt = x.at;
+      scriptRecord(x, true);
+    }
+
+    // The clock. An entry caught in its entrance whose fight resumes before
+    // the entrance would have ended keeps it.
+    if (e.state === 'open' && now < startAt) {
+      state = 'open';
+    } else {
+      downMs = now - startAt - (b.mega ? MERGE_MS : 0) - (CLOCK_MS - left0);
+      if (downMs < 0) throw bad('the clock left is more than the arena\'s time allows');
+      pausedMs = downMs + (b.mega ? MERGE_MS : 0);
+      state = 'fighting';
+    }
+    if (b.mega) merge = { due: b.megaAt, at: b.megaAt, endsAt: endsAt(), xm: b.xm, max: b.max, filled: true };
+    for (const k of ['volleys', 'minions', 'weak']) if (e.tally && Number.isInteger(e.tally[k]) && e.tally[k] >= 0) tally[k] = e.tally[k];
+
+    // The seats, in the order they sat down, each in its own lane.
+    const lanesUsed = { [-1]: new Set(), [1]: new Set() };
+    for (const x of Array.isArray(e.seats) ? e.seats : []) {
+      if (!x || typeof x.id !== 'string' || !x.id || seats.has(x.id) || (x.side !== -1 && x.side !== 1)) continue;
+      if (!(Number.isInteger(x.lane) && x.lane >= 1 && x.lane <= LANES)) continue;
+      const totals = totalsFrom(x.totals);
+      if (!totals) continue;
+      let lane = x.lane;
+      if (lanesUsed[x.side].has(lane)) {
+        const pick = pickLanes({ arena, side: x.side, taken: lanesUsed[x.side], count: 1, safe: () => true });
+        if (!pick) continue;
+        lane = pick[0];
+      }
+      const h = newHandle(handles, handleRng);
+      if (h === null) continue;
+      lanesUsed[x.side].add(lane);
+      const s = seatUp({
+        id: x.id, name: typeof x.name === 'string' ? x.name : null, squad: x.squad == null ? null : x.squad, skin: x.skin,
+        rack: null, lastFireAt: Number.isFinite(x.lastFireAt) ? x.lastFireAt : null,
+      }, null, x.side, lane, h);
+      s.ammo = ammoFrom(x.ammo);
+      s.totals = totals;
+      s.connected = false;
+      s.discAt = t;
+    }
+    // Who left before the restart.
+    for (const x of Array.isArray(e.left) ? e.left : []) {
+      if (!x || typeof x.id !== 'string' || !x.id || seats.has(x.id) || left.has(x.id)) continue;
+      const totals = totalsFrom(x.totals);
+      if (!totals) continue;
+      const h = newHandle(handles, handleRng);
+      if (h === null) continue;
+      left.set(x.id, {
+        id: x.id, h, name: typeof x.name === 'string' ? x.name : null, skin: 'olive', squad: null, side: null, lane: null, bot: false,
+        totals, lastFireAt: null, firedAt: null, ammo: {}, hp: TANK_HP, alive: true, diedAt: null, respawnAt: null, stunUntil: 0,
+        fuelBase: FUEL_MAX, releasedAt: t, restored: true,
+      });
+      owners.set(h, x.id);
+    }
+    // A hit that crossed a tick while a transition was playing is owed its
+    // phase.
+    if (state === 'fighting') checkPhase();
+  }
+  if (from !== null) restore(from);
+
   return fight;
 }
