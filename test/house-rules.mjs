@@ -2060,6 +2060,89 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
   else ok(`only the live game gets the live database: ${LIVE.length} live pages reach it, ${ELSEWHERE.length} others keep every call on their own origin, and all ${launchers} Chrome launchers under test/ and tools/ resolve no host but this machine`);
 }
 
+// ---- 26. THE WORLD BOSS TABLES ARE SERVICE-KEY ONLY (World Boss, spec 7.1, 9.9) ----
+// world_boss_events, world_boss_results and world_boss_records hold the daily
+// fight: the next spawn's secret level, a live fight's snapshot with the names
+// its players were shown under, every player's damage, and the record their
+// Service record is built from. The game server is their only reader and
+// writer, with the secret key. A client that could read the events table would
+// learn the level before the spawn (rule 28's secret, by the back door), and
+// one that could write a result would hand itself a kill. So, as sections 12
+// and 20 do for the social tables, the rule has two halves:
+//   (a) nothing under public/ builds a PostgREST call to a world_boss_ table,
+//       by the literal path or through cloud.js's rest() helper (which adds
+//       '/rest/v1' itself, so its calls never contain the join). The RAW text
+//       is read, comments included, for section 20's reason: a commented-out
+//       call ships to every browser one keystroke from working.
+//   (b) the one supabase/migrations/*_build10_world_boss.sql is one
+//       transaction (`begin;` its first executable line, `commit;` its last,
+//       and no other transaction control between them), `set local
+//       lock_timeout = '5s';` is the line straight after `begin;`, each of the
+//       three tables is created and has row level security enabled (and never
+//       disabled), and there is no `create policy` and no `if not exists`.
+//       Comments are STRIPPED first, for section 17's reason: a commented-out
+//       `begin;` must not satisfy a positive check, and the file's own prose
+//       about policies and `if not exists` must not trip a negative one.
+// The lock_timeout goes first because the file alters push_subscriptions,
+// which every turn nudge and squad invite reads. The ALTER's ACCESS EXCLUSIVE
+// lock is held to COMMIT, and a WAITING exclusive request queues every read
+// that arrives behind it. Five seconds turns that possible outage into a clean
+// rollback, but only when it is set before the first statement that takes a
+// lock. No `if not exists` is what makes the wrapper load-bearing: a second
+// run fails on its first CREATE TABLE and rolls back whole, where an `if not
+// exists` version would half-apply against a schema that had drifted and
+// report success.
+{
+  const bad = [];
+  const TABLES = ['world_boss_events', 'world_boss_results', 'world_boss_records'];
+  const literal = /\/rest\/v1\/world_boss_/;
+  const helper = /\brest\s*\(\s*['"`]\/world_boss_/;
+  const pub = walkUi('public', ['.js', '.mjs', '.html', '.css', '.webmanifest', '.svg', '.json', '.txt']);
+  if (!pub.includes('public/cloud.js')) bad.push('the walk of public/ did not find public/cloud.js; the search is broken');
+  for (const rel of pub) {
+    read(rel).split('\n').forEach((line, i) => {
+      if (literal.test(line)) bad.push(`${rel}:${i + 1} builds a PostgREST path to a world_boss_ table`);
+      else if (helper.test(line)) bad.push(`${rel}:${i + 1} calls cloud.js's rest() on a world_boss_ table`);
+    });
+  }
+  const dir = path.join(ROOT, 'supabase', 'migrations');
+  const hits = readdirSync(dir).filter((f) => /_build10_world_boss\.sql$/.test(f));
+  if (hits.length !== 1) {
+    bad.push(hits.length ? `${hits.length} *_build10_world_boss.sql migrations (${hits.join(', ')}); there must be exactly one`
+      : 'no *_build10_world_boss.sql migration in supabase/migrations/');
+  } else {
+    // Executable lines only: `--` comments and blank lines stripped.
+    const lines = readFileSync(path.join(dir, hits[0]), 'utf8')
+      .split('\n').map((l) => l.replace(/--.*$/, '').trim()).filter(Boolean);
+    const sql = lines.join('\n');
+    const TXN = /^(?:begin|start\s+transaction|commit|end|rollback|abort)(?:\s+(?:work|transaction))?(?:\s+and\s+(?:no\s+)?chain)?\s*;$/i;
+    if (!/^begin\s*;$/i.test(lines[0] || '')) bad.push(`"begin;" is not the first executable line (that is "${(lines[0] || '').slice(0, 60)}")`);
+    if (!/^commit\s*;$/i.test(lines[lines.length - 1] || '')) bad.push(`"commit;" is not the last executable line (that is "${(lines[lines.length - 1] || '').slice(0, 60)}")`);
+    const inner = lines.slice(1, -1).filter((l) => TXN.test(l));
+    if (inner.length) bad.push(`transaction control between "begin;" and "commit;", so the file is not one transaction: ${inner.join(' | ')}`);
+    const LOCK = /^set\s+local\s+lock_timeout\s*=\s*'5s'\s*;$/i;
+    if (!LOCK.test(lines[1] || '')) {
+      const at = lines.findIndex((l) => LOCK.test(l));
+      bad.push(at < 0 ? 'no executable "set local lock_timeout = \'5s\';" line'
+        : `"set local lock_timeout = '5s';" is executable line ${at + 1}, not the line straight after "begin;" (that is "${(lines[1] || '').slice(0, 60)}")`);
+    }
+    for (const t of TABLES) {
+      if (!new RegExp(`^create table public\\.${t} \\(`, 'mi').test(sql)) bad.push(`no "create table public.${t} ("`);
+      if (!new RegExp(`^alter table public\\.${t} enable row level security\\s*;$`, 'mi').test(sql)) {
+        bad.push(`public.${t} has no "enable row level security": every signed-in player could read it`);
+      }
+    }
+    if (/\bdisable\s+row\s+level\s+security\b/i.test(sql)) bad.push('a "disable row level security": RLS must stay on for every World Boss table');
+    if (/\bcreate\s+policy\b/i.test(sql)) bad.push('a "create policy": the World Boss tables are service-key only, so no client may reach a row of them');
+    if (/\bif\s+not\s+exists\b/i.test(sql)) bad.push('an "if not exists": a second run must fail and roll back whole, never half-apply');
+  }
+  if (bad.length) fail(`section 26. the World Boss tables are not service-key only, or their migration could half-apply:\n      ${bad.join('\n      ')}`);
+  else {
+    ok(`section 26. nothing in ${pub.length} files under public/ builds a PostgREST call to a world_boss_ table, and ${hits[0]}`
+      + ' is one transaction with lock_timeout first, RLS on each of its 3 tables, no policies and no "if not exists"');
+  }
+}
+
 // ---- 27. NO ACCOUNT ID IN THE PUBLIC REPOSITORY (World Boss, 2026-10-21) ----
 // The World Boss (spec 9.9) gives a few accounts powers no player has: the
 // developers' (WB_DEV_IDS) start test fights and move the next spawn, and App
