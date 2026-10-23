@@ -2157,6 +2157,13 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
 //       level only as `level: live ? ... : undefined`. index.js is a later
 //       task's (S18 writes it, S23 puts /health on it); until it exists this
 //       part has nothing to read, and the ok line says so.
+// The condition before the `?` may be `live` or a property path ending in it
+// (`s.live`), and in (c) also a test that a value equals the string 'live'
+// (`state === 'live'`). Nothing may stand in front of it that turns it round
+// or widens it: `!live`, `state !== 'live'`, `null == live`, `a || live` and
+// `typeof live` are refused, since each would send the level before spawn and
+// still read as "only while live". In (c) the `undefined` must end the value,
+// so `: undefined || lv` is refused too.
 // The files are read with their comments for (a) and (b), as these rules read
 // sources: a comment that writes liveFields( with its bracket counts, so a
 // third call cannot hide behind a comment that was deleted. For (c) the
@@ -2249,7 +2256,12 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
   }
 
   // (b) liveFields( exactly twice: its definition, and live ? liveFields( in
-  // stateFrame.
+  // stateFrame. The call's line is read with the brief's /live\s*\?\s*liveFields\(/,
+  // where `live` (or the path ending in it) must start the condition: what
+  // stands before it is the start of the line, a bracket, `,`, `:`, a single
+  // `?`, `=` that is not a comparison, `=>`, `&&` or `return`, so `!live`,
+  // `null == live`, `a || live`, `a ?? live` and `typeof live` do not pass.
+  const LIVE_CALL = /(?<=(?:^|[(\[{,:]|(?<!\?)\?|[^=!<>]=|=>|&&|\breturn)\s*)(?:[\w$]+\s*\.\s*)*live\s*\?\s*liveFields\(/;
   const uses = files.flatMap(([rel, src]) => [...src.matchAll(/liveFields\(/g)].map((m) => ({ rel, src, at: m.index })));
   const isDef = (u) => u.rel === `${DIR}/protocol.js` && /function\s+$/.test(u.src.slice(Math.max(0, u.at - 40), u.at));
   const defs = uses.filter(isDef);
@@ -2258,7 +2270,7 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
   if (defs.length !== 1) bad.push(`liveFields is defined ${defs.length} times in ${DIR}/protocol.js, expected once`);
   for (const u of calls) {
     const line = u.src.split('\n')[lineOf(u.src, u.at) - 1];
-    if (!/live\s*\?\s*liveFields\(/.test(line)) bad.push(`${u.rel}:${lineOf(u.src, u.at)} calls liveFields( other than as live ? liveFields(...)`);
+    if (!LIVE_CALL.test(line)) bad.push(`${u.rel}:${lineOf(u.src, u.at)} calls liveFields( other than as live ? liveFields(...)`);
     if (u.rel !== `${DIR}/protocol.js` || !inside(stateBody, u.at)) bad.push(`${u.rel}:${lineOf(u.src, u.at)} calls liveFields( outside protocol.js's stateFrame`);
   }
 
@@ -2281,7 +2293,9 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
       const span = bodies[k];
       if (!span) { bad.push(`${DIR}/index.js:${lineOf(src, m.index)} health(): its braces do not close where this rule can read them`); return; }
       const text = src.slice(span[0], span[1] + 1).replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/\/\/[^\n]*/g, (c) => ' '.repeat(c.length));
-      const GUARDED = /\blevel\s*:\s*[\w$.!=\s'"`]*\blive\b[\w$.\s'"`]*\?[^:;{}]*:\s*undefined\b/g;
+      // level: then the condition at once (live, a path ending in .live, or
+      // <value> == 'live'), its ?, a branch, and `: undefined` ending the value.
+      const GUARDED = /\blevel\s*:\s*(?:(?:[\w$]+\s*\.\s*)*live|[\w$.]+\s*===?\s*(['"`])live\1)\s*\?[^:;{}]*:\s*undefined\b(?=\s*[,})])/g;
       sets += (text.match(GUARDED) || []).length;
       const rest = text.replace(GUARDED, (g) => ' '.repeat(g.length));
       for (const w of rest.matchAll(/\blevel\b/g)) bad.push(`${DIR}/index.js:${lineOf(src, span[0] + w.index)} health() sets level other than as level: live ? ... : undefined`);
