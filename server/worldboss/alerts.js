@@ -133,9 +133,9 @@ export function quietNow(row, ms) {
 }
 
 // An expiry in whole seconds: what is left of `ms`, at least 1 and at most
-// `max` (8.4). At least 1 so a send made at the very last moment is still a
-// send that expires, not one a push service keeps for weeks (a ttl of 0 or
-// none is web push's 4-week default).
+// `max` (8.4; the plan's max(1, ...)). At least 1 because a ttl of 0 asks a
+// push service to deliver at once or never, and a send made in the alert's
+// last second still has that second.
 const ttlOf = (ms, max) => Math.max(1, Math.min(max, Math.floor(ms / 1000)));
 const seenAt = (row) => {
   const t = typeof row.last_seen_at === 'string' ? Date.parse(row.last_seen_at) : NaN;
