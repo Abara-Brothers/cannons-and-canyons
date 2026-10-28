@@ -6,7 +6,8 @@
 // are started the way a player starts them (home's Launch, then Start Game)
 // against the computer, FIRE is a real press, and the other shots are real
 // shots replayed by the page's own playback (REPLAY below). Headless Chrome
-// over CDP at 874x402 and deviceScaleFactor 3; skips without Chrome.
+// over CDP at 874x402 and deviceScaleFactor 3 (section 11 also at 667x375 and
+// 2, in all five modes, with the dock open and shut); skips without Chrome.
 //
 // WHY THIS EXISTS: nothing else watches the camera during a shot. The owner's
 // rule spans five modes, every weapon, the killcam and reduced motion, and
@@ -703,6 +704,252 @@ await section(10, async () => {
   } finally {
     await REDUCE(false).catch(() => {});
     await until(`MOTION_OK === true`, 3000, 50);
+  }
+});
+
+// ---- 11. every mode, both phone sizes, the dock open and shut -----------------
+// The owner's rule is for all five normal modes, and each has facts of its own:
+// Free-for-all fires four shells in a row, Boss Fight and Alien Invasion answer
+// with an enemy shot, golf frames its out-of-bounds strips and never surveys.
+// The dock open or shut changes the canvas the camera frames, and a phone is
+// 874 x 402 at 3x or 667 x 375 at 2x. Each run is a real match started the way
+// a player starts one, the zoom put at 2.5 on your turn, and a real FIRE press.
+const BACK_TURN = `S.playing && S.turn === S.you && !S.anim && !S.killcam && !S.shotSent`;
+const FIRE_NOW = (weapon) => `(() => { S.selected = ${JSON.stringify(weapon)}; Object.assign(myAim(), { angle: 80, power: 100 }); const b = $('fireBtn');
+  if (b.disabled) throw new Error('FIRE is disabled on your turn'); b.click(); return true; })()`;
+const phone = (width, height, deviceScaleFactor) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
+const RUNS = [
+  { mode: 'duel', w: 874, h: 402, dpr: 3, shut: false },
+  { mode: 'duel', w: 874, h: 402, dpr: 3, shut: true },
+  { mode: 'duel', w: 667, h: 375, dpr: 2, shut: false },
+  { mode: 'duel', w: 667, h: 375, dpr: 2, shut: true },
+  { mode: 'ffa', w: 667, h: 375, dpr: 2, shut: false },
+  { mode: 'boss', w: 874, h: 402, dpr: 3, shut: true },
+  { mode: 'aliens', w: 667, h: 375, dpr: 2, shut: true },
+  { mode: 'golf', w: 874, h: 402, dpr: 3, shut: false },
+];
+async function modeRun(R) {
+  const tag = `${R.mode} ${R.w} x ${R.h} dock ${R.shut ? 'shut' : 'open'}`;
+  const errs0 = pageErrors.length;
+  await phone(R.w, R.h, R.dpr);
+  await freshPage();
+  await launch(R.mode, { shut: R.shut });
+  if (!(await until(`$('dock').classList.contains('collapsed') === ${R.shut}`, 3000, 50))) throw new Error(`${tag}: the dock never came up ${R.shut ? 'shut' : 'open'}`);
+  if (!(await until(MY_TURN, 60000))) throw new Error(`${tag}: never your turn: ` + JSON.stringify(await ev(`({ playing: S.playing, turn: S.turn, you: S.you, anim: !!S.anim, kc: !!S.killcam, sent: S.shotSent })`)));
+  const size = await ev(`({ w: view.cssW, h: view.cssH })`);
+  await zoomedIn();
+  const golf = R.mode === 'golf', strokes = `(S.golf && S.golf.strokes ? S.golf.strokes[S.you] : 0)`;
+  const strokes0 = golf ? await ev(strokes) : 0;
+  await ev(LOG_ON);
+  await ev(FIRE_NOW(golf ? 'golfball' : 'cannon'));
+  // The turn passes and comes back to you; golf is a solo round, so the stroke count rises instead.
+  const passed = golf ? await until(`${strokes} > ${strokes0}`, 40000, 50) : await until(THEIR_TURN, 30000, 50);
+  const back = passed && await until(BACK_TURN, 60000, 50);
+  // Review Focus 4: no follow is still engaged 2 s after your turn comes back.
+  const calm = back && await until(`!followEngaged()`, 2000, 50);
+  await sleep(300);
+  const log = await ev(LOG_OFF);
+  const st = await ev(`({ playing: S.playing, ff: frameFailAt })`);
+  const zo = zoomOutOnLeave(log), kv = keptInView(log), ap = apex(log), hb = holdBack(log);
+  const mine = engagedRows(log, (r) => r.by === r.me).length, theirs = engagedRows(log, (r) => r.by !== null && r.by !== r.me).length;
+  if (zo.length === 0 && log.length > 0) ok(`11: ${tag}: on all ${log.length} frames, a shot outside the camera it started from (6% margin) had the follow engaged`);
+  else fail(`11: ${tag}: zoomOutOnLeave: ` + (log.length ? 'the shot left the screen and the camera stayed ' + show(zo) : 'the log is empty'));
+  if (kv.length === 0) ok(`11: ${tag}: keptInView: once following, the shell stayed inside the view on every frame`);
+  else fail(`11: ${tag}: keptInView: the followed shell left the view ` + show(kv));
+  const skyRows = log.filter((r) => r.sky !== null).length;
+  if (ap.length === 0) ok(`11: ${tag}: apex: no ceiling, the top of each followed shot was in view, and the ${skyRows} frames above the world's top edge were fully painted`);
+  else fail(`11: ${tag}: apex: ` + show(ap));
+  if (hb.length === 0) ok(`11: ${tag}: holdBack: each followed shot held 0.5 s on its end, then flew back over 0.9 s`);
+  else fail(`11: ${tag}: holdBack: ` + show(hb));
+  if (mine > 0) ok(`11: ${tag}: your shot was followed on ${mine} frames` + (R.mode === 'golf' ? '' : `, the others' on ${theirs}`));
+  else fail(`11: ${tag}: your shot was never followed ` + JSON.stringify({ rows: log.length, theirs }));
+  if (passed && back && calm && st.playing) ok(`11: ${tag}: the turn passed and came back to you, no follow engaged 2 s later, the match plays on`);
+  else fail(`11: ${tag}: turn cycle ` + JSON.stringify({ passed, back, calm, playing: st.playing }));
+  if (st.ff === 0 && pageErrors.length === errs0) ok(`11: ${tag}: no page error and no frame recovered from a throw (view ${size.w} x ${size.h})`);
+  else fail(`11: ${tag}: page errors / frame recovery ` + JSON.stringify({ frameFailAt: st.ff, errors: pageErrors.slice(errs0, errs0 + 3) }));
+  if (golf) {
+    const out = log.filter((r) => { const e = edges(r), pad = 40 / r.z; return e.l < -pad - 1e-6 || e.r > r.W + pad + 1e-6; });
+    if (log.length > 0 && out.length === 0) ok(`11: ${tag}: on all ${log.length} frames the view stayed inside the course and its out-of-bounds strips`);
+    else fail(`11: ${tag}: the view left [-40 / z, W + 40 / z] ` + show(out.map((r) => ({ t: r.t, ph: r.ph, z: r.z, ...edges(r), W: r.W }))));
+  }
+  if (R.mode === 'ffa') {
+    // Each shot of the four seats is watched on its own: all four fired, each was followed.
+    const by = new Set(log.filter((r) => r.by !== null).map((r) => r.by));
+    const watched = new Set(engagedRows(log, (r) => r.by !== null).map((r) => r.by));
+    const dead = await ev(`S.alive.filter((a) => a === false).length`);
+    if (by.size >= 4 - dead && watched.size === by.size) ok(`11: ${tag}: the shells of ${by.size} seats flew one after another and every seat's was followed on its own`);
+    else fail(`11: ${tag}: ffa shots ` + JSON.stringify({ fired: [...by], watched: [...watched], dead }));
+  }
+}
+await section(11, async () => {
+  try {
+    for (const R of RUNS) {
+      try { await modeRun(R); }
+      catch (e) { fail(`11: ${R.mode} ${R.w} x ${R.h} dock ${R.shut ? 'shut' : 'open'}: stopped: ${e && e.message}`); }
+    }
+  } finally {
+    // Back to the size every other section is read at, on a fresh page.
+    await phone(874, 402, 3);
+    fresh = true;
+  }
+});
+
+// ---- 12. the dock toggled mid-follow (Review Focus 3) -------------------------
+// The dock opening or shutting changes the canvas the camera frames while a
+// shell is being followed. The page toggles the dock itself on the first frame
+// the follow is in its follow phase, so the toggle lands with the shell in
+// flight; the rows carry their own view size (w, h), so every check reads the
+// view of the frame it checks. Once with the dock open (it shuts), once shut
+// (it opens).
+async function dockRun(startShut) {
+  const tag = `dock ${startShut ? 'shut, then opened' : 'open, then shut'}`;
+  const errs0 = pageErrors.length;
+  await freshPage();
+  await launch('duel', { shut: startShut });
+  fresh = false;
+  if (!(await until(`$('dock').classList.contains('collapsed') === ${startShut}`, 3000, 50))) throw new Error(`${tag}: the dock never came up ${startShut ? 'shut' : 'open'}`);
+  await duelTurn();
+  await zoomedIn();
+  await ev(LOG_ON);
+  await ev(`(() => { window.__dockAt = null; const t0 = performance.now();
+    const w = () => { const r = __cam[__cam.length - 1];
+      if (r && r.ph === 'follow') { window.__dockAt = performance.now() / 1000; setDockCollapsed(!dockShutReq, true); return; }
+      if (performance.now() - t0 < 20000) requestAnimationFrame(w); };
+    requestAnimationFrame(w); return true; })()`);
+  await ev(REPLAY({ weapon: 'cannon', angle: 80, power: 100 }));
+  const toggled = await until(`window.__dockAt !== null`, 20000, 50);
+  const over = await until(SHOT_OVER, 30000, 50);
+  await sleep(1000);
+  const log = await ev(LOG_OFF);
+  const end = await ev(`({ shut: dockShutReq, landed: $('dock').classList.contains('collapsed'), ff: frameFailAt })`);
+  const at = await ev(`window.__dockAt`);
+  // The page re-measures its canvas inside draw(), after that frame's camera step, so on the one
+  // frame the canvas changes size the camera was computed for the old size: a view that just
+  // shrank can show the shell outside by at most the half of the height (or width) change that cut
+  // off its edge, and the next frame is right again. That frame is held to that bound, every
+  // other frame to keptInView exactly.
+  const resized = (i) => i > 0 && (log[i].w !== log[i - 1].w || log[i].h !== log[i - 1].h);
+  const kv = keptInView(log.filter((r, i) => !resized(i)));
+  const slips = [];
+  log.forEach((r, i) => {
+    if (!resized(i) || r.ph !== 'follow' || !r.box) return;
+    const e = edges(r), c = centre(r.box), a = log[i - 1];
+    const dx = Math.max(e.l - c.x, c.x - e.r, 0) * r.z, dy = Math.max(e.t - c.y, c.y - e.b, 0) * r.z;
+    const allow = { x: Math.abs(r.w - a.w) / 2 + 1, y: Math.abs(r.h - a.h) / 2 + 1 };
+    slips.push({ t: r.t, dx: +dx.toFixed(2), dy: +dy.toFixed(2), allow, ok: dx <= allow.x && dy <= allow.y });
+  });
+  const sizes = new Set(log.filter((r) => r.sid !== null).map((r) => r.w + ' x ' + r.h));
+  const after = log.filter((r) => r.t > at && r.ph === 'follow' && r.box).length;
+  if (toggled && over && after > 0) ok(`12: ${tag}: the toggle landed with the shell in flight, ${after} frames of the follow came after it`);
+  else fail(`12: ${tag}: the toggle did not land mid-follow ` + JSON.stringify({ toggled, over, after }));
+  if (kv.length === 0 && slips.every((x) => x.ok)) ok(`12: ${tag}: keptInView: the shell stayed inside the view on every frame of the rest of the shot` + (slips.length ? `; on the frame the canvas changed size it was ${Math.max(...slips.map((x) => Math.max(x.dx, x.dy)))} px outside, at most ${slips[0].allow.y.toFixed(1)} px allowed` : ''));
+  else fail(`12: ${tag}: keptInView: ` + show(kv) + ' ' + JSON.stringify(slips.filter((x) => !x.ok)));
+  if (sizes.size > 1) ok(`12: ${tag}: the view size changed during the shot: ${[...sizes].join(', ')}`);
+  else fail(`12: ${tag}: the view size never changed during the shot ` + JSON.stringify([...sizes]));
+  if (end.shut === !startShut && end.landed === !startShut && end.ff === 0 && pageErrors.length === errs0) ok(`12: ${tag}: the dock landed ${startShut ? 'open' : 'shut'}, no page error, no frame recovered from a throw`);
+  else fail(`12: ${tag}: ` + JSON.stringify({ end, errors: pageErrors.slice(errs0, errs0 + 3) }));
+}
+await section(12, async () => {
+  try {
+    await dockRun(false);
+    await dockRun(true);
+  } finally { fresh = true; }
+});
+
+// ---- 13. every multi-shell and special weapon ------------------------------------
+// The Air Strike's beacon lands before its first bomb appears, the minigun
+// staggers its rounds, volley and cluster split, the nuke is slow and
+// teleport moves your tank: in none of them may a gap with no live shell end
+// the follow, and in all of them the camera ends on your tank at your zoom.
+const WEAPON_RUNS = [{ weapon: 'airstrike' }, { weapon: 'teleport', moveTanks: true }, { weapon: 'nuke' }, { weapon: 'volley' }, { weapon: 'cluster' }, { weapon: 'minigun' }];
+await section(13, async () => {
+  for (const W of WEAPON_RUNS) {
+    const tag = W.weapon;
+    await duelTurn();
+    await zoomedIn();
+    const was = await ev(`({ x: S.tanks[S.you].x, y: S.tanks[S.you].y })`);
+    await ev(LOG_ON);
+    const rep = await ev(REPLAY({ weapon: W.weapon, angle: 80, power: 100, moveTanks: !!W.moveTanks }));
+    const over = await until(SHOT_OVER, 60000, 50);
+    const rest = over && await settle();
+    await sleep(300);
+    const log = await ev(LOG_OFF);
+    const st = await ev(`({ z: cam.zoom, tz: cameraTarget().tz, ts: tankScreen(S.you), x: S.tanks[S.you].x, w: view.cssW, h: view.cssH })`);
+    // Teleport moved your tank on this page only (the replay is not a server turn): put it back.
+    if (W.moveTanks) await ev(`(S.tanks[S.you].x = ${was.x}, S.tanks[S.you].y = ${was.y}, true)`);
+    const zo = zoomOutOnLeave(log), kv = keptInView(log), hb = holdBack(log);
+    const early = log.filter((r) => r.ph === 'hold' && r.sid !== null && !r.done);
+    const on = log.filter(engaged).length;
+    if (over && on > 0 && zo.length === 0) ok(`13: ${tag}: followed on ${on} frames (${rep.n} shells), and on all ${log.length} frames a shot outside the camera it started from had the follow engaged`);
+    else fail(`13: ${tag}: zoomOutOnLeave: ` + JSON.stringify({ over, engaged: on, shells: rep && rep.n, bad: zo.slice(0, 3) }));
+    if (kv.length === 0) ok(`13: ${tag}: keptInView: the followed shells stayed inside the view`);
+    else fail(`13: ${tag}: keptInView: ` + show(kv));
+    if (hb.length === 0) ok(`13: ${tag}: holdBack: held 0.5 s on the end from the frame it ended, then flew back over 0.9 s`);
+    else fail(`13: ${tag}: holdBack: ` + show(hb));
+    if (early.length === 0) ok(`13: ${tag}: no hold on a frame where a shell was still to come`);
+    else fail(`13: ${tag}: the follow held before the shot was done ` + show(early.map((r) => ({ t: r.t, ph: r.ph, done: r.done }))));
+    const tankOk = W.moveTanks ? Math.abs(st.x - rep.tank.x) < 1 : true;
+    if (rest && Math.abs(st.z - st.tz) <= 0.004 * st.tz) ok(`13: ${tag}: the camera is back at your zoom: ${st.z.toFixed(5)} against ${st.tz.toFixed(5)}`);
+    else fail(`13: ${tag}: zoom not back ` + JSON.stringify({ rest, z: st.z, tz: st.tz }));
+    if (tankOk && st.ts.sx >= 0 && st.ts.sx <= st.w && st.ts.sy >= 0 && st.ts.sy <= st.h)
+      ok(`13: ${tag}: your tank is on screen (${st.ts.sx.toFixed(0)}, ${st.ts.sy.toFixed(0)})` + (W.moveTanks ? `, at the replay's landing x ${rep.tank.x.toFixed(0)}` : ''));
+    else fail(`13: ${tag}: your tank ` + JSON.stringify({ ts: st.ts, w: st.w, h: st.h, x: st.x, want: rep && rep.tank && rep.tank.x }));
+  }
+});
+
+// ---- 14. the shell playback is identical with and without the follow -------------
+// The follow only reads the playback. Proved on the playback itself: the same
+// shot, from the same field and the same camera, played step by step twice
+// inside ONE synchronous call (so the page's own frame loop cannot run
+// in between), once with the camera updated after every step and following,
+// once with the camera never touched. Every step's clock and every shell's
+// position, done and exploded flags must be equal. Every field a run touches is
+// put back before the call returns.
+const PLAYBACK_SAME = (weapon) => `import('./game-core.js').then((gc) => {
+  const by = S.you, st = { terrain: S.terrain.slice(), tanks: S.tanks.map((t, i) => ({ x: t.x, y: t.y, alive: S.alive[i] !== false })), lavaY: S.lavaY, biome: S.biome };
+  const r = gc.simulateShot(st, { by, weapon: ${JSON.stringify(weapon)}, angle: 80, power: 100, dir: facingOf(by) });
+  const msg = { type: 'shot', by, weapon: ${JSON.stringify(weapon)}, projectiles: r.projectiles, terrainDiff: null,
+    tanks: S.tanks.map((t) => ({ x: t.x, y: t.y })), hp: S.hp.slice(), damage: [], hazards: S.hazards, scorch: S.scorch, alive: S.alive.slice(), killcam: null };
+  if (S.anim || S.queue.length) throw new Error('a shot is already playing');
+  const KEYS = ['tanks', 'hp', 'alive', 'hazards', 'scorch', 'particles', 'floaters', 'rings', 'quakes', 'muzzle', 'chainQueue', 'deferred', 'queue', 'recoil', 'shake', 'flash', 'plane', 'warp', 'mush', 'follow', 'followTo', 'anim', 'terrainAnim', 'pendingOver'].filter((k) => k in S);
+  const copy = (v) => (Array.isArray(v) ? v.slice() : v);
+  const saved = {}; for (const k of KEYS) saved[k] = copy(S[k]);
+  const terrain = S.terrain.slice(), cam0 = { cx: cam.cx, cy: cam.cy, zoom: cam.zoom };
+  const putBack = () => {
+    for (const k of KEYS) S[k] = copy(saved[k]);
+    for (let i = 0; i < terrain.length; i++) S.terrain[i] = terrain[i];
+    cam.cx = cam0.cx; cam.cy = cam0.cy; cam.zoom = cam0.zoom;
+  };
+  const play = (withCamera) => {
+    putBack();
+    S.particles = []; S.follow = S.followTo = null; S.queue = [structuredClone(msg)];
+    startNextShot();
+    const rec = []; let engaged = 0;
+    for (let k = 0; k < 600 && S.anim; k++) {
+      const A = S.anim;
+      advanceAnim(1 / 60);
+      if (withCamera) { updateCamera(1 / 60); if (S.followTo) engaged++; }
+      rec.push([A.elapsed, ...A.projectiles.map((p) => [p.pos, p.done, p.exploded])]);
+    }
+    return { rec, engaged, ended: !S.anim };
+  };
+  try {
+    const a = play(true), b = play(false);
+    const A = JSON.stringify(a.rec), B = JSON.stringify(b.rec);
+    let first = -1; for (let i = 0; i < Math.max(a.rec.length, b.rec.length) && first < 0; i++) if (JSON.stringify(a.rec[i]) !== JSON.stringify(b.rec[i])) first = i;
+    return { same: A === B, first, stepsA: a.rec.length, stepsB: b.rec.length, engaged: a.engaged, endedA: a.ended, endedB: b.ended, shells: msg.projectiles.length,
+      at: first >= 0 ? [a.rec[first], b.rec[first]] : null };
+  } finally { putBack(); }
+})`;
+await section(14, async () => {
+  for (const weapon of ['cluster', 'airstrike']) {
+    await duelTurn();
+    await zoomedIn();
+    const p = await ev(PLAYBACK_SAME(weapon));
+    if (p.same && p.engaged > 0 && p.stepsA > 100) ok(`14: ${weapon}: the playback is identical with and without the camera: ${p.stepsA} steps of ${p.shells} shells, the follow engaged on ${p.engaged} of them${p.endedA && p.endedB ? '' : ' (the shot was still playing at step 600)'}`);
+    else fail(`14: ${weapon}: playback ` + JSON.stringify(p));
+    // The call put the field back: nothing is left playing, and your turn goes on.
+    if (!(await until(MY_TURN, 5000, 50))) fail(`14: ${weapon}: the field was not put back ` + JSON.stringify(await ev(`({ anim: !!S.anim, follow: !!S.followTo, queue: S.queue.length })`)));
   }
 });
 
