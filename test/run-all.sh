@@ -460,6 +460,12 @@ else
   # tank never crosses it. Real vs-CPU matches against its own server, a real
   # FIRE press and a real pinch. Skips without Chrome.
   run aim_focus node test/aim_focus.mjs
+  # The shot-follow camera in every mode (Plan K; owner, answer 50): a shot
+  # that leaves the screen is followed, held on its impact and flown back to
+  # your tank, with no ceiling and the sides of the world kept. Real vs-CPU
+  # duels against its own server, a real FIRE press and replayed real shots.
+  # About 6 minutes once Plan K is complete. Skips without Chrome.
+  run camera node test/camera.mjs
   # Battle tanks 15% bigger (owner, 2026-10-07: TANK_R 240 -> 276). The page
   # draws, aims and putts from the tank the server hits and fires from: its
   # TANK_R is game-core's, the drawn tank is the hitbox by pixels, the drawn

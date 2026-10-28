@@ -13,7 +13,9 @@
 // multiplier behind seven guards, and every guard fails silently somewhere
 // else: on the CPU's turn, in the shot's flight, in golf, under reduced motion,
 // mid-warp, for a dead or missing tank. And the camera must EASE: a snap on
-// every turn change is the jolt this rule must never become.
+// every turn change is the jolt this rule must never become. Frames where the
+// shot follow holds the camera (a shot that left the screen) are the
+// follow's, which wins over the focus, and are checked in test/camera.mjs.
 //
 // Self-hosted: spawns its own server on a free port. Exit 3 = SKIP when Chrome
 // is absent.
@@ -127,8 +129,8 @@ async function launch(mode) {
   if (!(await until(`S.playing === true && S.mode === ${JSON.stringify(mode)} && $('game').classList.contains('active')`, 15000)))
     throw new Error('launch ' + mode + ': no match: ' + JSON.stringify(await ev(`({ playing: S.playing, mode: S.mode })`)));
 }
-const MY_TURN = `S.playing && S.turn === S.you && !S.anim && !S.killcam && !S.shotSent`;
-const THEIR_TURN = `S.playing && S.turn !== S.you && !S.anim && !S.killcam`;
+const MY_TURN = `S.playing && S.turn === S.you && !S.anim && !S.killcam && !S.shotSent && !followEngaged()`;
+const THEIR_TURN = `S.playing && S.turn !== S.you && !S.anim && !S.killcam && !followEngaged()`;
 // The camera's two possible targets, from the formula the handover gives, so
 // no check leans on the guards it is checking: unfocused is aimZoom() x the
 // player's own zoom, clamped; focused multiplies by AIM_FOCUS_ZOOM BEFORE the
@@ -145,7 +147,7 @@ const settle = (ms = 4000) => until(`(() => { const t = cameraTarget(); return M
 const LOG_ON = `(() => { window.__camLog = []; window.__logOn = true;
   const tick = () => { if (!window.__logOn) return;
     const tz = ${TZ};
-    __camLog.push({ t: performance.now(), z: cam.zoom, tz: cameraTarget().tz, f: aimFocusActive(), me: S.you, turn: S.turn, anim: !!S.anim, kc: !!S.killcam, on: tz(true), off: tz(false) });
+    __camLog.push({ t: performance.now(), z: cam.zoom, tz: cameraTarget().tz, f: aimFocusActive(), me: S.you, turn: S.turn, anim: !!S.anim, kc: !!S.killcam, fo: followEngaged(), on: tz(true), off: tz(false) });
     if (__camLog.length > 4000) __camLog.shift();
     requestAnimationFrame(tick); };
   requestAnimationFrame(tick); return true; })()`;
@@ -155,6 +157,11 @@ const LOG_OFF = `(() => { window.__logOn = false; return window.__camLog; })()`;
 // its new target over many frames, never land in one. updateCamera() moves a
 // fraction 1 - e^(-4 dt) of the gap per frame, with dt capped at 50 ms, so no
 // single frame can cover more than about 18% of it; a snap covers 100%.
+// `first` is compared unrounded: when your turn comes back while the shot
+// follow flies the camera back to your tank, the follow still holds most of
+// the target on that frame, so the zoom moves toward the focus by only a few
+// hundredths of a percent of the way, and a share rounded to three places
+// would read as no move at all.
 function easing(log, from, to) {
   const i = log.findIndex((r, k) => k > 0 && log[k - 1].f === from && r.f === to);
   if (i < 0) return { found: false };
@@ -167,7 +174,7 @@ function easing(log, from, to) {
     if (k75 < 0 && done >= 0.75) k75 = k - i + 1;
     if (kRest < 0 && Math.abs(log[k].z - (to ? log[k].on : log[k].off)) <= 0.03 * Math.abs(gap)) kRest = k - i + 1;
   }
-  return { found: true, z0, target, gapRel: gap / z0, first: +first.toFixed(3), k75, kRest, sameDir: Math.sign(log[i].z - z0) === Math.sign(gap) };
+  return { found: true, z0, target, gapRel: gap / z0, first, k75, kRest, sameDir: Math.sign(log[i].z - z0) === Math.sign(gap) };
 }
 
 try {
@@ -248,7 +255,7 @@ try {
   if (out.found && out.sameDir && out.gapRel < -0.2 && out.first > 0 && out.first <= 0.3 && out.k75 >= 5 && out.kRest > 0)
     ok(`2: after FIRE the camera eases back out: the first frame covers ${(out.first * 100).toFixed(1)}% of the way, 75% takes ${out.k75} frames, and it comes to rest on the unfocused target`);
   else fail('2: easing out after FIRE ' + JSON.stringify({ out, theirs, back, n: log.length }));
-  const cpuRows = log.filter((r) => r.turn !== r.me && !r.anim);
+  const cpuRows = log.filter((r) => r.turn !== r.me && !r.anim && !r.fo);
   const cpuFocus = cpuRows.filter((r) => r.f);
   const cpuOff = cpuRows.filter((r) => near(r.tz, r.off));
   const lastCpu = cpuRows[cpuRows.length - 1];
@@ -258,7 +265,7 @@ try {
   if (back && inn.found && inn.sameDir && inn.gapRel > 0.2 && inn.first > 0 && inn.first <= 0.3 && inn.k75 >= 5 && inn.kRest > 0)
     ok(`2: when your turn comes back the camera eases in, never snaps: the first frame covers ${(inn.first * 100).toFixed(1)}% of the way, 75% takes ${inn.k75} frames, and it rests on the 1.35x target`);
   else fail('2: easing in on your turn ' + JSON.stringify({ inn, back, n: log.length }));
-  const rows = log.filter((r) => !r.kc);
+  const rows = log.filter((r) => !r.kc && !r.fo);
   const wrong = rows.filter((r) => r.f !== (r.turn === r.me && !r.anim) || !near(r.tz, r.f ? r.on : r.off));
   if (rows.length > 50 && wrong.length === 0) ok(`2: across the whole cycle (${rows.length} frames) the focus is on exactly when it is your turn and no shot is in flight, and the camera's target is the matching one`);
   else fail('2: focus on the wrong frames ' + JSON.stringify(wrong.slice(0, 4)));
@@ -473,7 +480,7 @@ try {
   // Every seat's turn is in the log. A CPU that fires the moment its turn
   // opens may never be seen with no shot in flight, so any row counts.
   const seen = [...new Set(flog.map((r) => r.turn))];
-  const ffaWrong = flog.filter((r) => !r.kc && (r.f !== (r.turn === r.me && !r.anim) || !near(r.tz, r.f ? r.on : r.off)));
+  const ffaWrong = flog.filter((r) => !r.fo && !r.kc && (r.f !== (r.turn === r.me && !r.anim) || !near(r.tz, r.f ? r.on : r.off)));
   const cpuFocused = flog.filter((r) => r.turn !== r.me && r.f);
   const restMine = flog[flog.length - 1];
   if (cycled && seen.length === 4 && ffaWrong.length === 0 && cpuFocused.length === 0 && restMine.f && Math.abs(restMine.z - restMine.on) <= 0.03 * restMine.on)

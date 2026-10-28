@@ -28,6 +28,7 @@ const SHELL = [
   'cloud.js?v=15',
   'config.js?v=15',
   'errors.js?v=15',
+  'camera-follow.js?v=15',  // the shot-follow camera, which app.js calls every frame
   'game-core.js',        // the authoritative simulation — offline play needs it
   'room-engine.js',      // rooms/turns/bots — the other half of an offline match
   'styles.css?v=15',

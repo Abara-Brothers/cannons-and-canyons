@@ -41,6 +41,7 @@ const S = {
   playing: false,
   anim: null, queue: [], pendingOver: null, terrainAnim: null,
   killcam: null,                       // final-blow slow-motion (see stepKillcam)
+  follow: null, followTo: null,        // the shot-follow camera's state and its last target (see stepFollow)
   deferred: [],                        // HP/elimination work held until the shell in flight lands
   warp: null,                          // active Teleport warp (see startWarp)
   mush: null,                          // active Tactical Nuke mushroom cloud (see startMushroom)
@@ -365,7 +366,7 @@ $('muteBtn').onclick = () => {
 };
 
 // ---------------------------------------------------------------------------
-// Canvas + camera (full-resolution crisp rendering; STATIC during shots)
+// Canvas + camera (full-resolution crisp rendering)
 // ---------------------------------------------------------------------------
 const canvas = $('canvas');
 const ctx = canvas.getContext('2d');
@@ -461,12 +462,14 @@ const TALL_CAP = 2.0;
 // the end nearer the ball with its strip whole and keeps the far end off the
 // screen. Pinching out below START_ZOOM lowers the floor smoothly to the
 // two-strip fit, where the whole course sits between both strips.
+// The user zoom is a parameter so the shot follow can ask for the floor of
+// the view at user zoom 1 (followBase) without touching the player's own.
 const GOLF_OB_PX = 40;
-function minMapZoom() {
+function minMapZoom(uz = S.userZoom) {
   const fit = Math.max(view.cssW / WW(), view.cssH / (WH() * TALL_CAP));
   if (S.mode !== 'golf') return fit;
   const strips = Math.max(Math.max(2, view.cssW - 2 * GOLF_OB_PX) / WW(), view.cssH / (WH() * TALL_CAP));
-  return Math.max(strips, fit * Math.min(1, S.userZoom / START_ZOOM));
+  return Math.max(strips, fit * Math.min(1, uz / START_ZOOM));
 }
 const clampUserZoom = (z) => Math.max(0.25, Math.min(6, Number.isFinite(z) ? z : 1));
 // A fresh match opens WIDER than the fit-all baseline (userZoom 1) — you read
@@ -511,16 +514,25 @@ function aimFocusActive() {
     && !(S.warp && S.warp.seat === S.you && S.warp.t < S.warp.dur);
 }
 
-// The camera NEVER follows shots. It frames YOUR tank; you control the zoom.
+// The camera frames YOUR tank, and you control the zoom. The owner's rule for
+// shots (answer 50) is the one exception besides the killcam: a shot that
+// flies off the screen is followed. The camera zooms out; if the shot leaves
+// that view too, the camera follows it (the shot has priority); it holds on
+// the impact, then flies back to your tank at your zoom. The killcam still
+// wins over the follow, and a pinch, pan or zoom hands the camera straight
+// back to you. public/camera-follow.js holds that rule, stepFollow() below
+// runs it every frame, and cameraTarget() blends its answer over your framing
+// the way the killcam blends.
 // Every output is finite-guarded — a zero-sized stage (hidden screen) or any
 // transient NaN can never poison the camera.
-function cameraTarget() {
-  if (!view.cssW || !view.cssH) {
-    return { tz: finite(cam.zoom, 0.05), tx: finite(cam.cx, WW() / 2), ty: finite(cam.cy, WH() * 0.72) };
-  }
-  let tz = aimZoom() * S.userZoom;
-  if (aimFocusActive()) tz *= AIM_FOCUS_ZOOM;
-  tz = Math.min(0.32, Math.max(minMapZoom(), tz));
+//
+// framingTarget() is your framing for a given user zoom, pans, aim focus and
+// killcam: cameraTarget() asks it for the player's own, and followBase() for
+// the whole-battle survey at user zoom 1 that the follow zooms out to.
+function framingTarget(uz, panX, panY, aimFocus, K) {
+  let tz = aimZoom() * uz;
+  if (aimFocus) tz *= AIM_FOCUS_ZOOM;
+  tz = Math.min(0.32, Math.max(minMapZoom(uz), tz));
   const focus = S.tanks[S.you] || S.tanks[0];
   const vw = view.cssW / tz, vh = view.cssH / tz;
   // Survey framing: at the default (fit-all) zoom the camera centres on the
@@ -538,7 +550,7 @@ function cameraTarget() {
     ysum += S.tanks[i].y; ycnt++;
   }
   const surveyX = Number.isFinite(xmin) ? (xmin + xmax) / 2 : focus.x;
-  let tx = focus.x + (surveyX - focus.x) * surveyMix + (S.panX || 0);
+  let tx = focus.x + (surveyX - focus.x) * surveyMix + panX;
   // BOSS FIGHT sits everything much lower in the frame: the WARLORD trades in
   // huge lobbed arcs, and Jordan's read was 'too much ground/lava, can't see
   // the sky to judge the trajectory'. The world clamp below caps the bias at
@@ -549,40 +561,68 @@ function cameraTarget() {
   // (and less of the terrain wall). Then apply the user's vertical pan (S.panY).
   const skyBias = S.mode === 'boss' ? vh * 0.26 : (view.cssW > view.cssH ? vh * 0.13 : 0);
   const surveyY = (ycnt ? ysum / ycnt : focus.y) - skyBias;
-  let ty = framedY + (surveyY - framedY) * surveyMix + (S.panY || 0);
-  // KILLCAM is the ONE time the camera leaves your tank during a shot: blend the
-  // whole target toward a tight frame on the impact point, then unwind on the way
+  let ty = framedY + (surveyY - framedY) * surveyMix + panY;
+  // KILLCAM takes the camera off your tank for a final blow: blend the whole
+  // target toward a tight frame on the impact point, then unwind on the way
   // out. Ignores S.userZoom on purpose — it must tighten even from a full survey.
-  const K = S.killcam;
   if (K && K.mix > 0) {
-    const kz = Math.min(0.30, Math.max(minMapZoom(), aimZoom() * KC.zoom));
+    const kz = Math.min(0.30, Math.max(minMapZoom(uz), aimZoom() * KC.zoom));
     tz = tz + (kz - tz) * K.mix;
     tx = tx + (K.x - tx) * K.mix;
     ty = ty + ((K.y - (view.cssH / tz) * 0.08) - ty) * K.mix;
   }
-  const cw = view.cssW / tz, ch = view.cssH / tz;
-  // Golf may frame its out-of-bounds strip past each end (see GOLF_OB_PX);
-  // every other mode stops at the map's edges, exactly as before (ob = 0).
-  // When the whole course is on screen but both strips are not (a short
-  // hole's opening zoom), the camera takes the end nearer the ball, or nearer
-  // where the player has panned, with its strip whole. Following the ball
-  // there instead put both ends at the screen's own edges for a ball near the
-  // middle, with a sliver of strip or none: the picture the owner asked to be
-  // rid of.
-  const ob = S.mode === 'golf' ? GOLF_OB_PX / tz : 0;
-  if (cw >= WW() + 2 * ob) tx = WW() / 2;
-  else if (ob && WW() * tz <= view.cssW + 0.5) tx = tx <= WW() / 2 ? cw / 2 - ob : WW() + ob - cw / 2;
-  else tx = Math.min(WW() + ob - cw / 2, Math.max(cw / 2 - ob, tx));
+  const ch = view.cssH / tz;
+  tx = frameX(tx, tz);
   ty = ch >= WH() ? WH() - ch / 2 : Math.min(WH() - ch / 2, Math.max(ch / 2, ty));
+  return { tz: finite(tz, 0.05), tx: finite(tx, WW() / 2), ty: finite(ty, WH() * 0.72) };
+}
+// The horizontal world clamp for a camera centred at tx at zoom tz. It is
+// never lifted, not even while a shot is followed, so both your framing and
+// the follow's blend pass through this one rule.
+// Golf may frame its out-of-bounds strip past each end (see GOLF_OB_PX);
+// every other mode stops at the map's edges, exactly as before (ob = 0).
+// When the whole course is on screen but both strips are not (a short
+// hole's opening zoom), the camera takes the end nearer the ball, or nearer
+// where the player has panned, with its strip whole. Following the ball
+// there instead put both ends at the screen's own edges for a ball near the
+// middle, with a sliver of strip or none: the picture the owner asked to be
+// rid of.
+function frameX(tx, tz) {
+  const cw = view.cssW / tz;
+  const ob = S.mode === 'golf' ? GOLF_OB_PX / tz : 0;
+  if (cw >= WW() + 2 * ob) return WW() / 2;
+  if (ob && WW() * tz <= view.cssW + 0.5) return tx <= WW() / 2 ? cw / 2 - ob : WW() + ob - cw / 2;
+  return Math.min(WW() + ob - cw / 2, Math.max(cw / 2 - ob, tx));
+}
+function cameraTarget() {
+  if (!view.cssW || !view.cssH) {
+    return { tz: finite(cam.zoom, 0.05), tx: finite(cam.cx, WW() / 2), ty: finite(cam.cy, WH() * 0.72) };
+  }
+  const n = framingTarget(S.userZoom, S.panX || 0, S.panY || 0, aimFocusActive(), S.killcam);
+  const F = S.followTo;
+  if (!F) return n;
+  // The shot follow blends over your framing the way the killcam does: at
+  // mix 1 the camera is the follow's own, and as the mix falls on the flight
+  // back your framing takes over. The sides of the world and the ground still
+  // hold, but the top is left open while the follow holds the camera: the
+  // owner wants the shell followed to its apex however high it goes.
+  const tz = n.tz + (F.z - n.tz) * F.mix;
+  const tx = frameX(n.tx + (F.x - n.tx) * F.mix, tz);
+  const ty = Math.min(WH() - view.cssH / tz / 2, n.ty + (F.y - n.ty) * F.mix);
   return { tz: finite(tz, 0.05), tx: finite(tx, WW() / 2), ty: finite(ty, WH() * 0.72) };
 }
 
 function updateCamera(dt) {
+  stepFollow(dt);
   const { tz, tx, ty } = cameraTarget();
   if (!Number.isFinite(cam.zoom) || !Number.isFinite(cam.cx) || !Number.isFinite(cam.cy)) {
     cam.zoom = tz; cam.cx = tx; cam.cy = ty;      // self-heal from any bad state
     return;
   }
+  // At full mix the follow's camera is drawn exactly: the helper already
+  // eased it, continuous with the camera it was handed, and easing it again
+  // here would leave the camera trailing the shell it is following.
+  if (S.followTo && S.followTo.mix === 1) { cam.zoom = tz; cam.cx = tx; cam.cy = ty; return; }
   const k = 1 - Math.exp(-dt * 4);
   cam.zoom += (tz - cam.zoom) * k;
   cam.cx += (tx - cam.cx) * k;
@@ -592,6 +632,83 @@ function snapCamera() {
   const { tz, tx, ty } = cameraTarget();
   cam.zoom = tz; cam.cx = tx; cam.cy = ty;
 }
+
+// ---- The shot follow (public/camera-follow.js; spec 6.6, 6.12) ----
+// The view the follow zooms out to: the whole-battle survey, your framing at
+// user zoom 1 with no pan, focus or killcam. A player already zoomed out
+// further is never zoomed in, so the user zoom is capped at 1, not set to it.
+function followBase() {
+  const t = framingTarget(Math.min(1, S.userZoom), 0, 0, false, null);
+  return { x: t.tx, y: t.ty, z: t.tz };
+}
+// The world the followed camera keeps inside: its sides (golf's
+// out-of-bounds strips included) and the ground. Its top limits only the
+// zoomed-out view; the follow itself has no ceiling.
+function followBounds() {
+  return { x0: 0, x1: WW(), y0: 0, y1: WH(), padPx: S.mode === 'golf' ? GOLF_OB_PX : 0 };
+}
+// What the follow watches this frame: the shot playing (in the normal modes
+// every shot, anyone's), the box round its live projectiles (every fragment
+// of a split that is past its visible start and not done) with their mean
+// velocity in world units per real second, whether every projectile is done,
+// and where the shot ended. It only reads the playback: shell physics and
+// playback never see the follow.
+function followWatch() {
+  const A = S.anim;
+  if (!A || !Array.isArray(A.projectiles)) return { shot: null, box: null, done: false, end: null };
+  const rate = playbackRate(A);
+  let box = null, live = 0, vx = 0, vy = 0;
+  for (const p of A.projectiles) {
+    if (p.done || A.elapsed - p.delay < p.from) continue;
+    const q = projPos(p);
+    if (!q) continue;
+    if (box) { box.x0 = Math.min(box.x0, q.x); box.y0 = Math.min(box.y0, q.y); box.x1 = Math.max(box.x1, q.x); box.y1 = Math.max(box.y1, q.y); }
+    else box = { x0: q.x, y0: q.y, x1: q.x, y1: q.y, vx: 0, vy: 0 };
+    // A one-point path has no segment, so it adds no speed to the mean.
+    if (p.path.length > 1) {
+      const j = Math.min(Math.floor(p.pos), p.path.length - 2);
+      vx += (p.path[j + 1][0] - p.path[j][0]) * rate;
+      vy += (p.path[j + 1][1] - p.path[j][1]) * rate;
+    }
+    live++;
+  }
+  if (box) { box.vx = vx / live; box.vy = vy / live; }
+  const done = A.projectiles.every((p) => p.done);
+  // The end is where the projectile that finishes last in playback time
+  // stopped (the later one on a tie): it detonated there, vanished, or left
+  // the world past a side.
+  let end = null;
+  if (done) {
+    let last = -Infinity;
+    for (const p of A.projectiles) {
+      if (!p.path.length) continue;
+      const k = p.delay + p.path.length - 1;
+      if (k >= last) { last = k; const e = p.path[p.path.length - 1]; end = { x: e[0], y: e[1] }; }
+    }
+  }
+  return { shot: A, box, done, end };
+}
+// One step of the follow, in real time, before the camera moves each frame.
+// S.follow is the state the next step starts from; S.followTo is the target
+// cameraTarget() blends in, null whenever the follow does not hold the camera.
+// A hidden stage has nothing to frame, and a page that could not load the
+// helper keeps the camera it always had instead of throwing every frame.
+function stepFollow(dt) {
+  if (!view.cssW || !view.cssH || typeof CameraFollow === 'undefined') { S.follow = null; S.followTo = null; return; }
+  const r = CameraFollow.followStep(S.follow, {
+    ...followWatch(),
+    cam: { x: cam.cx, y: cam.cy, z: cam.zoom }, base: followBase(),
+    view: { w: view.cssW, h: view.cssH }, bounds: followBounds(), dt, reduced: !MOTION_OK,
+  });
+  S.follow = r.next; S.followTo = r.target;
+}
+// The player takes the camera back: the follow lets go at once and stays off
+// for the rest of that shot.
+function cancelFollow() {
+  S.follow = typeof CameraFollow === 'undefined' ? null : CameraFollow.followCancel(followWatch().shot);
+  S.followTo = null;
+}
+function followEngaged() { return !!S.followTo; }
 
 function surfaceAt(x) {
   const t = S.terrain; if (!t) return WH() * 0.72;
@@ -3928,6 +4045,10 @@ function applySnapshot(m) {
   // applyResolve will never release its pending columns.
   S.terrainAnim = null;
   clearKillcam();
+  // A shot follow belongs to the field it started on, and a snapshot replaces
+  // that field (a resync, the next golf hole): the follow ends in this same
+  // call, so no old camera bleeds into the new field.
+  S.follow = null; S.followTo = null;
   S.deferred = [];                     // start/restore hp+alive win outright — discard held work
   S.particles = []; S.floaters = []; S.rings = []; S.quakes = []; S.muzzle = []; S.flash = 0; S.shake = 0;
   S.bossCharge = null;
@@ -6492,6 +6613,9 @@ function frame(now) {
     // a leaked save-stack/transform/alpha from the aborted draw), re-seat the
     // camera, and carry on.
     if (now - frameFailAt > 2000) { frameFailAt = now; console.error('frame recovered from:', err); }
+    // A follow caught in the throw is dropped with it, so the camera snaps
+    // back to your framing below and the next shot starts its follow clean.
+    S.follow = null; S.followTo = null;
     try {
       resize();
       ctx.globalAlpha = 1; ctx.setLineDash([]); ctx.textAlign = 'left'; ctx.lineCap = 'butt';

@@ -110,7 +110,7 @@ srv.kill('SIGSTOP');
 await ev(`(() => { soloAutoStart = true; startLocal({ type: 'create', mode: 'golf', max: 2, tees: 'mens', name: 'T', skin: 'olive' }); return true; })()`);
 const started = await until(`S.local === true && S.playing === true && S.mode === 'golf' && !!S.golf && !!S.golf.cup && !!S.tanks[S.you] && view.cssW > 0 && __snaps.length > 0`, 8000);
 if (started) ok('a local solo golf round is up'); else { fail('no golf round: ' + (await ev('JSON.stringify({ local: S.local, playing: S.playing, mode: S.mode })'))); cleanup(); process.exit(1); }
-const MY_TURN = `S.playing && S.turn === S.you && !S.anim && !S.shotSent && !S.queue.length`;
+const MY_TURN = `S.playing && S.turn === S.you && !S.anim && !S.shotSent && !S.queue.length && !followEngaged()`;
 await until(MY_TURN, 8000);
 
 // In-page helpers. __rec(fn) runs fn with every canvas call it makes recorded,
