@@ -275,7 +275,13 @@ const UI_FILES = ['public/index.html', 'public/app.js', 'public/bay.js', 'public
 // public/wb/shot-state.js, and so does the client, so a Node builtin in any
 // of them would keep the server's fight running while every phone's fight
 // failed to load.
-for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/wb-const.js', 'public/wb/arena-ground.js', 'public/wb/shot-state.js']) {
+//
+// public/camera-follow.js joined it for the camera follow (Plan K, K1): it is
+// the one helper the normal modes' camera and the World Boss fight camera both
+// call. test/camera_follow.mjs runs it in an empty vm context, but that only
+// catches a Node global on a line its checks happen to execute; this scan
+// catches one on any line.
+for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/wb-const.js', 'public/wb/arena-ground.js', 'public/wb/shot-state.js', 'public/camera-follow.js']) {
   const src = read(file);
   const bad = [];
   src.split('\n').forEach((line, i) => {

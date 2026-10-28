@@ -146,6 +146,9 @@ start_server() {             # start_server [extra env assignments...]
 
 echo "== headless (no server needed) =="
 run house_rules node test/house-rules.mjs
+# The shot-follow camera helper (Plan K, K1): a pure state machine, run in an
+# empty node:vm context so it can never lean on a browser or Node global. No server.
+run camera_follow node test/camera_follow.mjs
 # The account data export's shape, which privacy.html describes field by field,
 # and where it goes: a download on the web, the in-game panel on a phone, with
 # no claim of a download there. Headless: it lifts exportMyData() out of app.js
