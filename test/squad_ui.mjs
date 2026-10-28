@@ -67,7 +67,8 @@ const watchdog =setTimeout(() => { console.error(`FAIL squad_ui overran ${RUN_MS
 
 // ONE BLOCK AT A TIME, ON REQUEST: SQUAD_UI_ONLY=t9,u4 runs only those blocks
 // (t8 task 8, t9 task 9, t11 task 11, w the fix waves, u3, u4, u8, v3 the
-// Your squad page, sp the home box's rows). Each block
+// Your squad page, sp the home box's rows, hs the paint a squad row keeps
+// current). Each block
 // loads its own page and shares no state with the others, so a mutation run
 // can take the one block that pins the line it changed. Unset, everything runs.
 const ONLY = (process.env.SQUAD_UI_ONLY || '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -6088,6 +6089,214 @@ if (want('sp')) try {
   else fail(`home box rows ${JSON.stringify({ seen: spSeen, bad: spBad.slice(0, 12), more: Math.max(0, spBad.length - 12) })}`);
 } catch (e) {
   fail('squad_ui SP stopped: ' + (e && e.message));
+}
+
+// ============================================================================
+// BUILD 10, TASK Q3 (HS): THE CLIENT KEEPS ITS ROW'S PAINT CURRENT. The server's
+// squad roster carries each member's paint and `{type:'squad', op:'skin'}`
+// changes the sender's own (Q2); app.js's sqSkinSync() sends that op when the
+// roster's row for this tab's own member disagrees with mySkin(). Every roster
+// below goes in through the real handle() and every paint is chosen through the
+// real swatch handlers; only the socket is a stub. Each check uses its own squad
+// code, so the sent-key memory of one cannot decide another.
+if (want('hs')) try {
+  const HS_MULE = '00000000-0000-4000-8000-000000000008';
+  const HSR = (tag) => (tag + '0'.repeat(32)).slice(0, 32);
+  const hs = (id, callsign, rid, o) => Object.assign({ id, rid: HSR(rid), callsign, guest: false, online: true, ready: false, dropped: false }, o);
+  const hsYou = (o) => hs(ME, 'Dusty Crag', 'a1', o);
+  const hsMule = (o) => hs(HS_MULE, 'Steel Mule', 'c1', o);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // A roster PUSH, as the server fans one out: no request id.
+  const hsState = async (members, over) => {
+    await ev(`(handle(Object.assign({ type: 'squad', op: 'state', code: 'QK7T', leader: ${JSON.stringify(ME)}, mode: 'duel', tees: null, max: null, you: 0,
+      held: true, members: ${JSON.stringify(members)}, fits: { duel: ${members.length === 2}, ffa: true, boss: true, aliens: true, golf: true } }, ${JSON.stringify(over || {})})), true)`);
+    await sleep(80);
+  };
+  const hsSkin = (skin) => ev(`(localStorage.setItem('cc_skin', ${JSON.stringify(skin)}), true)`);
+  // Every frame this page has sent that asks for a paint, and every squad frame.
+  const sent = async () => (await squads()).map((f) => f.op === 'skin' ? 'skin:' + f.skin : f.op);
+  const hsGone = async () => { await ev(`(handle({ type: 'squad', op: 'gone' }), true)`); await sleep(60); await clearTx(); };
+  const hsOpen = async () => {
+    await send('Emulation.setDeviceMetricsOverride', { width: 874, height: 402, deviceScaleFactor: 2, mobile: true });
+    await send('Page.navigate', { url: `http://127.0.0.1:${appPort}/` });
+    let up = false;
+    for (let i = 0; i < 80; i++) {
+      if (await ev('!!window.Bay && typeof handle === "function" && !!document.querySelector("#bay .sqx")').catch(() => false)) { up = true; break; }
+      await sleep(200);
+    }
+    if (!up) return false;
+    for (let k = 0; k < 40 && (await ev(`document.getElementById('bay').classList.contains('enter')`)); k++) await sleep(100);
+    await ev(`(localStorage.removeItem('cc_squad'), localStorage.removeItem('cc_skin'), true)`);
+    await stubSocket(); await setWho('in');
+    await clearTx(); await ev('sendHello(S.ws).then(() => true)'); await sleep(60);
+    await reply({ op: 'gone' });
+    await clearTx();
+    return true;
+  };
+  const tap = async (id) => { await ev(`(Bay.show('paint'), true)`); await sleep(40); const hit = await click(`#bay [data-skin="${id}"]`); await sleep(60); return hit; };
+  if (!(await hsOpen())) throw new Error('page never became ready for the HS checks');
+
+  // ---- (hs1) A roster whose own row holds another paint than the one chosen
+  //      here is answered with ONE paint frame, of the exact shape, and the
+  //      same roster arriving again is not answered a second time. A paint the
+  //      roster already shows, and a paint this player has not unlocked (which
+  //      mySkin() reads as Olive), send nothing.
+  await hsSkin('desert'); await clearTx();
+  await hsState([hsYou({ skin: 'olive' }), hsMule({ skin: 'jungle' })], { code: 'HS1A' });
+  const h1 = await squads();
+  if (same(h1.map((f) => [f.op, f.skin]), [['skin', 'desert']]) && same(Object.keys(h1[0] || {}).sort(), ['id', 'op', 'skin', 'type']) && h1[0].type === 'squad')
+    ok('(hs1) a roster showing Olive for a player who chose Desert is answered with exactly one { type: squad, op: skin, skin: desert } frame');
+  else fail('(hs1) first roster ' + JSON.stringify(h1));
+  await clearTx();
+  await hsState([hsYou({ skin: 'olive' }), hsMule({ skin: 'jungle' })], { code: 'HS1A' });
+  const h1b = await sent();
+  if (!h1b.length) ok('(hs1) the same roster again sends nothing');
+  else fail('(hs1) the same roster again sent ' + JSON.stringify(h1b));
+  await hsGone();
+  await hsState([hsYou({ skin: 'desert' }), hsMule({ skin: 'jungle' })], { code: 'HS1B' });
+  const h1c = await sent();
+  await hsSkin('gold'); await hsGone();
+  await hsState([hsYou({ skin: 'olive' })], { code: 'HS1C' });
+  const h1d = await sent();
+  if (!h1c.length && !h1d.length) ok('(hs1) a roster that already shows the chosen paint, and a locked paint (read as Olive) against an Olive row, send nothing');
+  else fail('(hs1) already-current rosters sent ' + JSON.stringify([h1c, h1d]));
+  await hsGone();
+
+  // The row compared is the one `you` names, whatever seat it stands in.
+  await hsSkin('desert'); await clearTx();
+  await hsState([hsMule({ skin: 'desert' }), hsYou({ skin: 'olive' })], { code: 'HS1D', you: 1 });
+  const h1e = await sent();
+  await hsGone();
+  await hsState([hsMule({ skin: 'jungle' }), hsYou({ skin: 'desert' })], { code: 'HS1E', you: 1 });
+  const h1f = await sent();
+  if (same(h1e, ['skin:desert']) && !h1f.length) ok('(hs1) with the player in the second seat, the player\'s own row decides, not the first one');
+  else fail('(hs1) own row in seat 2 ' + JSON.stringify({ h1e, h1f }));
+  await hsGone();
+
+  // ---- (hs2) ROWS WITH NO SKIN FIELD AT ALL (a server from before Q2: a
+  //      rollback, or the old process during a deploy) are never answered with a
+  //      paint frame, so no refusals pile up; and it is the player's OWN row
+  //      that must hold the field, not a mate's.
+  await hsSkin('desert'); await clearTx();
+  await hsState([hsYou(), hsMule()], { code: 'HS2A' });
+  const h2 = await sent();
+  await hsGone();
+  await hsState([hsYou(), hsMule({ skin: 'jungle' })], { code: 'HS2B' });
+  const h2b = await sent();
+  if (!h2.length && !h2b.length) ok('(hs2) rows without a skin field, and a mate who has one beside an own row that has none, send no paint frame');
+  else fail('(hs2) sent ' + JSON.stringify([h2, h2b]));
+  await hsGone();
+
+  // ---- (hs3) Choosing a paint on the Paint shop while in a squad sends one
+  //      frame; a second tap on it before any roster has answered sends none; a
+  //      roster that then shows it sends none; a different paint sends one more.
+  await hsSkin('olive'); await clearTx();
+  await hsState([hsYou({ skin: 'olive' }), hsMule({ skin: 'jungle' })], { code: 'HS3A' });
+  await clearTx();
+  const t1 = await tap('jungle'); const h3a = await sent();
+  const t2 = await tap('jungle'); const h3b = await sent();
+  const stored = await ev(`localStorage.getItem('cc_skin')`);
+  await hsState([hsYou({ skin: 'jungle' }), hsMule({ skin: 'jungle' })], { code: 'HS3A' });
+  const h3c = await sent();
+  const t3 = await tap('desert'); const h3d = await sent();
+  if (t1 && t2 && t3 && stored === 'jungle' && same(h3a, ['skin:jungle']) && same(h3b, ['skin:jungle']) && same(h3c, ['skin:jungle']) && same(h3d, ['skin:jungle', 'skin:desert']))
+    ok('(hs3) tapping Jungle in a squad sends one paint frame, tapping it again before a roster sends none, the roster that shows it sends none, and tapping Desert sends one more');
+  else fail('(hs3) ' + JSON.stringify({ taps: [t1, t2, t3], stored, h3a, h3b, h3c, h3d }));
+  // The older paint row (app.js buildSkinRow) is the other swatch handler.
+  await hsGone(); await hsSkin('olive');
+  await hsState([hsYou({ skin: 'olive' })], { code: 'HS3B' });
+  await clearTx();
+  const sw = await ev(`(buildSkinRow(), (() => { const b = document.querySelectorAll('#skinRow .swatch'); if (b.length !== 6) return b.length; b[2].click(); return 'clicked'; })())`);
+  await sleep(60);
+  const h3e = await sent();
+  if (sw === 'clicked' && same(h3e, ['skin:jungle'])) ok('(hs3) the older paint row\'s Jungle swatch sends the same one frame');
+  else fail('(hs3) legacy swatch ' + JSON.stringify({ sw, h3e }));
+  await hsGone();
+
+  // ---- (hs4) With no squad, choosing a paint sends no squad frame at all, from
+  //      either swatch handler; and a roster this socket only looked at
+  //      (held: false) is no squad either.
+  await hsSkin('olive'); await clearTx();
+  const t4 = await tap('desert');
+  await ev(`(buildSkinRow(), document.querySelectorAll('#skinRow .swatch')[2].click(), true)`); await sleep(60);
+  const h4 = await squads();
+  await hsSkin('desert');
+  await hsState([hsYou({ skin: 'olive' })], { code: 'HS4A', held: false });
+  const h4b = await squads();
+  if (t4 && !h4.length && !h4b.length) ok('(hs4) no squad: choosing a paint, either way, sends no squad frame, and a roster with held: false sends none');
+  else fail('(hs4) ' + JSON.stringify({ t4, h4, h4b }));
+  await ev(`(handle({ type: 'squad', op: 'gone' }), true)`); await clearTx();
+
+  // ---- (hs5) A REFUSED SYNC IS RETRIED by the next roster, and a sync that was
+  //      answered ok is not. The refusal is the only thing that clears the key:
+  //      a socket that was down when the frame was asked for (the callback runs
+  //      before send() returns) clears it too.
+  await hsSkin('desert'); await clearTx();
+  const STALE = [hsYou({ skin: 'olive' })];
+  await hsState(STALE, { code: 'HS5A' });
+  const f5 = await sent();
+  await reply({ op: 'skin', error: 'slow_down' });
+  await clearTx();
+  await hsState(STALE, { code: 'HS5A' });
+  const f5b = await sent();
+  await reply({ op: 'skin', ok: true });
+  await clearTx();
+  await hsState(STALE, { code: 'HS5A' });
+  const f5c = await sent();
+  if (same(f5, ['skin:desert']) && same(f5b, ['skin:desert']) && !f5c.length)
+    ok('(hs5) a refused paint frame is sent again on the next roster; once the server answered ok the same stale roster sends nothing');
+  else fail('(hs5) ' + JSON.stringify({ f5, f5b, f5c }));
+  await hsGone();
+  await up(false);
+  await hsState(STALE, { code: 'HS5B' });
+  const f5d = await sent();
+  await up(true);
+  await hsState(STALE, { code: 'HS5B' });
+  const f5e = await sent();
+  if (!f5d.length && same(f5e, ['skin:desert'])) ok('(hs5) a socket that is down sends nothing and does not use the roster up: the next roster over a live socket sends the frame');
+  else fail('(hs5) offline then online ' + JSON.stringify({ f5d, f5e }));
+  await hsGone();
+
+  // A LATE REFUSAL OF AN OLDER FRAME must not clear the key of a newer one
+  // still in flight: Desert is asked for, Jungle is chosen before the answer,
+  // and Desert's refusal then arrives; the stale roster must not ask for
+  // Jungle a second time while its first frame is unanswered.
+  await hsSkin('desert'); await clearTx();
+  await hsState(STALE, { code: 'HS5C' });
+  const first5 = (await squads())[0];
+  await hsSkin('jungle');
+  await ev(`(sqSkinSync(), true)`);
+  await answer(first5 && first5.id, { type: 'squad', op: 'skin', error: 'slow_down' });
+  await hsState(STALE, { code: 'HS5C' });
+  const f5g = await sent();
+  if (first5 && same(f5g, ['skin:desert', 'skin:jungle'])) ok('(hs5) a late refusal of an older paint frame does not make a newer, unanswered one go out twice');
+  else fail('(hs5) late refusal ' + JSON.stringify({ f5g }));
+  await hsGone();
+
+  // ---- (hs6) The memory is a squad's: a different squad code asks again, and
+  //      so does the same code once this socket's row has gone and come back.
+  await hsSkin('desert'); await clearTx();
+  await hsState(STALE, { code: 'HS6A' });
+  await clearTx();
+  await hsState(STALE, { code: 'HS6B' });
+  const f6 = await sent();
+  await clearTx();
+  await ev(`(handle({ type: 'squad', op: 'ended', reason: 'kicked' }), true)`); await sleep(60);
+  await hsState(STALE, { code: 'HS6B' });
+  const f6b = await sent();
+  // And a player who leaves the account takes the memory with the squad.
+  await clearTx();
+  await setWho('out'); await setWho('in'); await clearTx();
+  await hsState(STALE, { code: 'HS6C' });
+  await clearTx();
+  await setWho('out'); await setWho('in'); await clearTx();
+  await hsState(STALE, { code: 'HS6C' });
+  const f6c = await sent();
+  if (same(f6, ['skin:desert']) && same(f6b, ['skin:desert']) && same(f6c, ['skin:desert'])) ok('(hs6) a different squad code, the same code after the row ended, and the same code after the account was left, ask for the paint again');
+  else fail('(hs6) ' + JSON.stringify({ f6, f6b, f6c }));
+  await hsGone();
+} catch (e) {
+  fail('squad_ui HS stopped: ' + (e && e.message));
 }
 clearTimeout(watchdog);
 cleanup();

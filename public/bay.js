@@ -4297,6 +4297,7 @@ document.addEventListener('click', (e) => {
     const id = t.dataset.skin, ok = fn('skinUnlocked') ? skinUnlocked(id) : false;
     if (!ok) { const sk = G.SKINS && SKINS[id]; if (fn('showToast')) showToast('LOCKED — ' + ((sk && sk.how) || 'earn it in the field') + ' to unlock this paint.'); return; }
     try { localStorage.setItem('cc_skin', id); } catch {}
+    if (fn('sqSkinSync')) sqSkinSync();   // a squad's roster shows this paint: app.js asks once
     if (fn('buildSkinRow')) buildSkinRow();
     render(current); return;
   }

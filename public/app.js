@@ -144,6 +144,7 @@ function buildSkinRow() {
     b.onclick = () => {
       if (!open) { showToast(`LOCKED — ${sk.how} to unlock this paint.`); return; }
       localStorage.setItem('cc_skin', id);
+      sqSkinSync();
       buildSkinRow();
     };
     row.appendChild(b);
@@ -2047,6 +2048,7 @@ function socialSquad(m) {
     // never minutes, so anything else is not one.
     const left = m.held !== false && typeof m.startsIn === 'number' && m.startsIn >= 0 && m.startsIn <= 60000 ? m.startsIn : -1;
     window.CC_SQUAD_STARTS = left >= 0 ? performance.now() + left : 0;
+    sqSkinSync();
   } else if (m.op === 'ended' || m.op === 'left') {
     window.CC_SQUAD = null;
     window.CC_SQUAD_END = m.op === 'left' ? 'left' : SQUAD_ENDS.includes(m.reason) ? m.reason : 'ended';
@@ -2056,7 +2058,50 @@ function socialSquad(m) {
     window.CC_SQUAD_END = '';
     window.CC_SQUAD_STARTS = 0;
   } else return;
+  // NO SQUAD IN THE SLOT, NOTHING TO REMEMBER: whichever branch emptied it, the
+  // paint asked for in that squad is not this tab's business any more, and the
+  // same code can come round again.
+  if (!window.CC_SQUAD) sqSkinSent = '';
   document.dispatchEvent(new Event('cc:squad'));
+}
+// KEEPING THE SQUAD'S ROW IN STEP WITH THE PAINT CHOSEN HERE (build 10, World
+// Boss spec 9.2). The roster shows every member's paint beside their name, and
+// the server holds this tab's row only as it was last told, so a paint chosen
+// in the Paint shop, or a row that joined with another one, would show the old
+// colour on every mate's home screen until the next match. This asks the
+// server for the change, and asks ONCE: `code:skin` of the last frame sent is
+// kept, so the roster pushes that arrive before the server has answered (every
+// push shows the old paint until it has) cannot send the same frame again.
+// All of these must hold before a frame goes out:
+//   * a squad is in the slot (a roster this socket only looked at is not);
+//   * this tab's row HAS ITS OWN `skin` property. A server from before the
+//     field (a rollback, or the old process during a deploy) sends rows
+//     without it, and answers an unknown op with a refusal every time, so a
+//     client that sent anyway would pile up refusals and spend the squad
+//     bucket's twenty frames a window that Ready and Start need;
+//   * the row's paint is not already this one;
+//   * this paint was not already asked for in this squad.
+// The key is set BEFORE the frame goes out, because socialSend answers a down
+// socket by running the callback before it returns, and the refusal that
+// callback clears it for must find the key already there. A refusal (any reply
+// carrying `error`, a twelve second timeout included) clears it, so the next
+// roster or paint change asks again; nothing here retries by itself, so it
+// cannot loop. The reply is never shown: a paint that did not reach the squad
+// is still the paint this player sees on their own tank.
+let sqSkinSent = '';
+function sqSkinSync() {
+  try {
+    const sq = window.CC_SQUAD;
+    if (!sq) { sqSkinSent = ''; return; }
+    const me = Array.isArray(sq.members) && Number.isInteger(sq.you) ? sq.members[sq.you] : null;
+    if (!me || !Object.prototype.hasOwnProperty.call(me, 'skin')) return;
+    const skin = mySkin();
+    if (me.skin === skin) return;
+    const key = sq.code + ':' + skin;
+    if (key === sqSkinSent) return;
+    sqSkinSent = key;
+    socialSend({ type: 'squad', op: 'skin', skin }, (r) => { if (r && r.error && sqSkinSent === key) sqSkinSent = ''; });
+  } catch { sqSkinSent = ''; }
 }
 // THE LAST INVITE WINS AND NOTHING IS MERGED: two friends inviting you is two
 // routes to one decision, and the newer squad is the one still filling. The
@@ -2380,6 +2425,7 @@ document.addEventListener('cc:account', () => {
   window.CC_SQUAD = null;
   window.CC_SQUAD_END = '';
   window.CC_SQUAD_STARTS = 0;
+  sqSkinSent = '';
   document.dispatchEvent(new Event('cc:squad'));
 });
 // SET (design 5.6). The client validates nothing about the NAME:
