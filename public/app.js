@@ -621,8 +621,11 @@ function updateCamera(dt) {
   }
   // At full mix the follow's camera is drawn exactly: the helper already
   // eased it, continuous with the camera it was handed, and easing it again
-  // here would leave the camera trailing the shell it is following.
-  if (S.followTo && S.followTo.mix === 1) { cam.zoom = tz; cam.cx = tx; cam.cy = ty; return; }
+  // here would leave the camera trailing the shell it is following. A cut is
+  // drawn exactly too: under reduced motion every step of the follow is a
+  // cut, the cut back to your tank (mix 0) included, and easing toward it
+  // would turn that cut back into the travel reduced motion asks to avoid.
+  if (S.followTo && (S.followTo.mix === 1 || S.followTo.cut)) { cam.zoom = tz; cam.cx = tx; cam.cy = ty; return; }
   const k = 1 - Math.exp(-dt * 4);
   cam.zoom += (tz - cam.zoom) * k;
   cam.cx += (tx - cam.cx) * k;
@@ -694,16 +697,32 @@ function followWatch() {
 // A hidden stage has nothing to frame, and a page that could not load the
 // helper keeps the camera it always had instead of throwing every frame.
 function stepFollow(dt) {
-  if (!view.cssW || !view.cssH || typeof CameraFollow === 'undefined') { S.follow = null; S.followTo = null; return; }
+  // The owner's precedence is killcam > follow > aim focus > normal. An armed
+  // killcam waits in 'idle' while the shell flies, so the follow runs until
+  // it wakes; from then on the killcam frames the kill, exactly as it always
+  // has, and the follow stays off for the rest of that shot.
+  if (S.killcam && S.killcam.phase !== 'idle' && S.killcam.phase !== 'done') { cancelFollow(); return; }
+  // Fingers still down on the battlefield are the player steering: a pinch
+  // held from before the shot keeps the camera theirs, so the follow never
+  // starts for that shot.
+  if (pinchStart) cancelFollow();
+  const w = followWatch();
+  // A shot the player took back stays theirs through a frame the follow
+  // cannot read (a hidden stage here, a camera that is not a number in the
+  // helper), which answers with no state: forgetting the cancel would let
+  // the next readable frame start the follow again on that same shot.
+  const kept = S.follow && S.follow.phase === 'off' && S.follow.shot === w.shot ? S.follow : null;
+  if (!view.cssW || !view.cssH || typeof CameraFollow === 'undefined') { S.follow = kept; S.followTo = null; return; }
   const r = CameraFollow.followStep(S.follow, {
-    ...followWatch(),
+    ...w,
     cam: { x: cam.cx, y: cam.cy, z: cam.zoom }, base: followBase(),
     view: { w: view.cssW, h: view.cssH }, bounds: followBounds(), dt, reduced: !MOTION_OK,
   });
-  S.follow = r.next; S.followTo = r.target;
+  S.follow = r.next || kept; S.followTo = r.target;
 }
 // The player takes the camera back: the follow lets go at once and stays off
-// for the rest of that shot.
+// for the rest of that shot. Every zoom, pan and pinch input calls it first,
+// and so does a killcam that wakes.
 function cancelFollow() {
   S.follow = typeof CameraFollow === 'undefined' ? null : CameraFollow.followCancel(followWatch().shot);
   S.followTo = null;
@@ -727,13 +746,17 @@ function computeMinY() {
 // ---------------------------------------------------------------------------
 // User zoom: buttons, mouse wheel, pinch
 // ---------------------------------------------------------------------------
-$('zoomIn').onclick = () => { S.userZoom = clampUserZoom(S.userZoom * 1.35); };
-$('zoomOut').onclick = () => { S.userZoom = clampUserZoom(S.userZoom / 1.35); };
+// Any zoom, pan or pinch is the player taking the camera back (answer 50):
+// it cancels a shot follow at once, for the rest of that shot, so the camera
+// eases to the player's own framing instead of fighting the input.
+$('zoomIn').onclick = () => { cancelFollow(); S.userZoom = clampUserZoom(S.userZoom * 1.35); };
+$('zoomOut').onclick = () => { cancelFollow(); S.userZoom = clampUserZoom(S.userZoom / 1.35); };
 // Pan the camera up/down (dir -1 = up/more sky). Hold to keep panning. Also works
 // via two-finger vertical drag on the battlefield.
 function holdPan(btn, dir) {
   let iv = null;
   const step = () => {
+    cancelFollow();   // a pan takes the camera back, every step it is held
     const amt = (view.cssH / Math.max(cam.zoom, 1e-4)) * 0.05 * dir;
     S.panY = Math.max(-WH() * 0.7, Math.min(WH() * 0.7, (S.panY || 0) + amt));
   };
@@ -750,6 +773,7 @@ holdPan($('panDown'), 1);
 function holdPanX(btn, dir) {
   let iv = null;
   const step = () => {
+    cancelFollow();   // a pan takes the camera back, every step it is held
     const amt = (view.cssW / Math.max(cam.zoom, 1e-4)) * 0.06 * dir;
     S.panX = Math.max(-WW(), Math.min(WW(), (S.panX || 0) + amt));
   };
@@ -931,6 +955,7 @@ window.addEventListener('resize', () => {
   dockSlidePx();
 });
 canvas.addEventListener('wheel', (e) => {
+  cancelFollow();   // the wheel is a zoom: it takes the camera back too
   e.preventDefault();
   S.userZoom = clampUserZoom(S.userZoom * (e.deltaY > 0 ? 0.9 : 1.111));
 }, { passive: false });
@@ -4552,6 +4577,7 @@ canvas.addEventListener('pointerdown', (e) => {
   // if it throws (synthetic pointers, exotic browsers) aiming must still work.
   try { canvas.setPointerCapture(e.pointerId); } catch {}
   if (pointers.size === 2) {
+    cancelFollow();   // a pinch takes the camera back from a shot follow
     S.charging = false; S.pullPointer = null; S.pullAnchor = null;
     const [a, b] = [...pointers.values()];
     pinchStart = { d: Math.hypot(a.x - b.x, a.y - b.y), zoom: S.userZoom, cy: (a.y + b.y) / 2, panY: S.panY || 0, cx: (a.x + b.x) / 2, panX: S.panX || 0 };
@@ -4568,6 +4594,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (!pointers.has(e.pointerId)) return;
   pointers.set(e.pointerId, { x: evX(e), y: evY(e) });
   if (pointers.size === 2 && pinchStart) {
+    cancelFollow();   // and keeps it for as long as the pinch moves
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y);
     if (pinchStart.d > 0) S.userZoom = clampUserZoom(pinchStart.zoom * (d / pinchStart.d));
@@ -7138,6 +7165,7 @@ function cupMarkerHit(x, y) {
 // offset puts the cup mid-screen; same clamp as the pan buttons. The pan
 // buttons bring the view back.
 function panToCup() {
+  cancelFollow();   // the pan to the cup is the player's own pan
   const g = S.golf; if (!g || !g.cup) return;
   const focus = S.tanks[S.you] || S.tanks[0]; if (!focus) return;
   S.panX = Math.max(-WW(), Math.min(WW(), g.cup.x - focus.x));

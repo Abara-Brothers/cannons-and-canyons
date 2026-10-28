@@ -100,6 +100,12 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__ccNoIntr
   try { localStorage.setItem('cc_coach', '1'); localStorage.setItem('cc_aim_guide', '1'); } catch {}` });
 // A phone in landscape at 3x, the size the spec's camera numbers are read at.
 await send('Emulation.setDeviceMetricsOverride', { width: 874, height: 402, deviceScaleFactor: 3, mobile: false });
+// A headless page has no focus until its first real input, and that input
+// then fires the window's focus event, which the game takes for a return
+// from the background (resyncOnReturn): the snapshot it asks for ends the
+// shot in flight under the test's fingers. A phone's page has focus all
+// along, so this one is held focused from the start.
+await send('Emulation.setFocusEmulationEnabled', { enabled: true });
 
 // ---- helpers ---------------------------------------------------------------
 const READY = `typeof intent === 'function' && typeof cameraTarget === 'function' && !!window.Bay && S.connected === true`;
@@ -140,7 +146,8 @@ const SHOT_OVER = `!S.anim && !(typeof followEngaged === 'function' && followEng
 // One row per frame, registered after the frame loop so it reads what that frame drew. The box
 // is the test's own (live = past its visible start and not done), never the code under test's.
 // `sid` numbers the playback's own shot object (S.anim), so the log splits into shots even when
-// one starts the frame another ends; `fz` is the follow's own zoom.
+// one starts the frame another ends; `fz` is the follow's own zoom; `ltz` is the zoom of the
+// player's own framing with the killcam's blend, the camera as it was before the follow existed.
 const LOG_ON = `(() => { window.__cam = []; window.__camOn = true; window.__sids = new WeakMap(); window.__sidN = 0;
   const tick = () => { if (!window.__camOn) return;
     const A = S.anim; let box = null, done = false;
@@ -153,7 +160,7 @@ const LOG_ON = `(() => { window.__cam = []; window.__camOn = true; window.__sids
     const sid = A ? (__sids.get(A) || (__sids.set(A, ++window.__sidN), window.__sidN)) : null;
     __cam.push({ t: performance.now() / 1000, x: cam.cx, y: cam.cy, z: cam.zoom, w: view.cssW, h: view.cssH, W: WW(),
       ph: S.follow ? S.follow.phase : null, mix: F ? F.mix : null, cut: !!(F && F.cut), fz: F ? F.z : null, tz: T.tz, tx: T.tx, ty: T.ty,
-      box, done, sid, by: A && A.m ? A.m.by : null, kc: S.killcam ? S.killcam.phase : null, f: aimFocusActive(),
+      ltz: framingTarget(S.userZoom, S.panX || 0, S.panY || 0, aimFocusActive(), S.killcam).tz, box, done, sid, by: A && A.m ? A.m.by : null, kc: S.killcam ? S.killcam.phase : null, f: aimFocusActive(),
       uz: S.userZoom, me: S.you, turn: S.turn, sky, golf: S.mode === 'golf' });
     if (__cam.length > 20000) __cam.shift(); requestAnimationFrame(tick); };
   requestAnimationFrame(tick); return true; })()`;
@@ -415,6 +422,111 @@ await section(3, async () => {
   else fail('3: the view crossed a side of the world ' + show(wide.map((r) => ({ t: r.t, ph: r.ph, ...edges(r), W: r.W }))));
 });
 
+// ---- 4. your input wins ------------------------------------------------------
+// The player takes the camera back from a followed shot: a real two-finger
+// pinch, the zoom-out button, the mouse wheel, a held pan button and, in golf,
+// the tap that pans to the cup. Each lets the follow go within 0.1 s of the
+// input, keeps it off for the rest of that shot, and the camera eases to the
+// player's own framing instead of snapping there.
+const CANVAS_MID = `(() => { const b = canvas.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`;
+const twoFingers = (c, d) => [{ x: c.x - d, y: c.y, id: 1 }, { x: c.x + d, y: c.y, id: 2 }];
+// The hand-back after an input at page time `at` (seconds), on the shot that
+// was being followed: the first row after it that is off, how long that took,
+// any engaged row after it, and how far the first row after it moved the zoom
+// toward its own target.
+function handBack(log, at) {
+  const f = log.find((r) => r.ph === 'follow');
+  const s = f && shots(log).find((x) => x.sid === f.sid);
+  if (!s || typeof at !== 'number') return { ok: false, why: 'no followed shot or no input time', at };
+  const rows = s.rows;
+  const k = rows.findIndex((r) => r.t > at && r.ph === 'off' && r.mix === null);
+  if (k < 1) return { ok: false, why: 'never off after the input', at };
+  const late = rows.filter((r) => r.t > at && engaged(r)).length;
+  const a = rows[k - 1], r = rows[k], gap = r.tz - a.z, share = gap === 0 ? 0 : (r.z - a.z) / gap;
+  const dt = r.t - at;
+  return { ok: dt <= 0.1 && late === 0 && share >= 0 && share <= 0.3, dt: +dt.toFixed(4), late, share: +share.toFixed(4) };
+}
+// One shot zoomed in at 2.5, the input on the first frame the follow is in
+// its follow phase, then the shot to its end.
+async function cancelOn(name, shoot, act) {
+  await zoomedIn();
+  await ev(LOG_ON);
+  await ev(shoot);
+  if (!(await until(`window.__cam.some((r) => r.ph === 'follow')`, 20000, 20))) { await ev(LOG_OFF); throw new Error(name + ': the shot was never followed'); }
+  await act();
+  await until(SHOT_OVER, 30000, 50);
+  await sleep(300);
+  const log = await ev(LOG_OFF), at = await ev(`window.__inAt`);
+  const h = handBack(log, at);
+  if (h.ok) ok(`4: ${name} took the camera back: off ${h.dt} s after the input, never engaged again for that shot, and the first frame covered ${(h.share * 100).toFixed(1)}% of the way to your framing (an ease)`);
+  else fail(`4: ${name} did not take the camera back from the follow ` + JSON.stringify(h));
+  return h;
+}
+const FIRE_REPLAY = REPLAY({ weapon: 'cannon', angle: 80, power: 100 });
+await section(4, async () => {
+  await duelTurn();
+  await cancelOn('a two-finger pinch', FIRE_REPLAY, async () => {
+    const c = await ev(CANVAS_MID);
+    await ev(`(window.__inAt = null, window.addEventListener('pointerdown', () => { if (window.__inAt === null) window.__inAt = performance.now() / 1000; }, { capture: true, once: true }), true)`);
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: twoFingers(c, 60) });
+    await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: twoFingers(c, 90) });
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    // A frame the follow cannot read (a hidden stage, a camera that is not a
+    // number) must not forget that the player took this shot back: the next
+    // readable frame would otherwise start the follow again. Probed in one
+    // synchronous evaluate, every probe put back before it returns.
+    const p = await ev(`(() => { const A = S.anim, w = view.cssW, z = cam.zoom, r = { anim: !!A };
+      const off = () => !!(S.follow && S.follow.phase === 'off' && S.follow.shot === A);
+      r.before = off();
+      try { view.cssW = 0; stepFollow(1 / 60); r.zero = off(); } finally { view.cssW = w; }
+      try { cam.zoom = NaN; stepFollow(1 / 60); r.nan = off(); } finally { cam.zoom = z; }
+      return r; })()`);
+    if (p.anim && p.before && p.zero && p.nan) ok('4: a cancelled shot stays the player\'s through a frame the follow cannot read (zero-size stage, camera not a number)');
+    else fail('4: a frame the follow cannot read forgot the cancel ' + JSON.stringify(p));
+  });
+  await duelTurn();
+  await cancelOn('the zoom-out button', FIRE_REPLAY, () => ev(`(window.__inAt = performance.now() / 1000, $('zoomOut').click(), true)`));
+  await duelTurn();
+  await cancelOn('the mouse wheel', FIRE_REPLAY, () => ev(`(window.__inAt = performance.now() / 1000, canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, cancelable: true })), true)`));
+  await duelTurn();
+  await cancelOn('a held pan-up button', FIRE_REPLAY, () => ev(`(() => { const b = $('panUp'); window.__inAt = performance.now() / 1000;
+    b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 7 }));
+    return new Promise((res) => setTimeout(() => { b.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7 })); res(true); }, 120)); })()`));
+  // Golf: a real stroke, and the tap on the off-screen flag marker (panToCup).
+  fresh = true;
+  await freshPage();
+  await launch('golf');
+  if (!(await until(MY_TURN, 30000))) throw new Error('golf: never the player\'s turn');
+  await cancelOn('the pan to the cup in golf', `(() => { S.selected = 'golfball'; Object.assign(myAim(), { angle: 80, power: 100 }); const b = $('fireBtn');
+    if (b.disabled) throw new Error('FIRE is disabled on your turn'); b.click(); return true; })()`,
+  () => ev(`(window.__inAt = performance.now() / 1000, panToCup(), true)`));
+});
+
+// ---- 5. a pinch held through the shot (Review Focus 1) ----------------------
+// Two fingers down before the shot and still down when the shell leaves the
+// screen: the player is steering, so the follow never starts for that shot.
+await section(5, async () => {
+  await duelTurn();
+  await zoomedIn();
+  const c = await ev(CANVAS_MID);
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: twoFingers(c, 60) });
+  let over = false, log = [];
+  try {
+    await ev(LOG_ON);
+    await ev(FIRE_REPLAY);
+    over = await until(SHOT_OVER, 30000, 50);
+  } finally {
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }).catch(() => {});
+  }
+  await sleep(300);
+  log = await ev(LOG_OFF);
+  const s = shots(log)[0], rows = s ? s.rows : [];
+  const left = rows.filter((r, k) => k > 0 && r.box && outside(r.box, rows[k - 1], 0.06)).length;
+  const on = rows.filter(engaged).length;
+  if (over && left > 0 && on === 0) ok(`5: with two fingers held through the shot the follow never started, though the shell left the view on ${left} frames`);
+  else fail('5: a pinch held through the shot ' + JSON.stringify({ over, rows: rows.length, left, engaged: on }));
+});
+
 // ---- 6. the blend, probed ---------------------------------------------------
 // One synchronous evaluate on your turn, every probe put back before it
 // returns, so no frame ever runs with a probe state.
@@ -472,6 +584,125 @@ await section(7, async () => {
     else fail('7: the turn never came back after the resync');
   } finally {
     await ev(`(window.__realApply && (applySnapshot = window.__realApply), true)`).catch(() => {});
+  }
+});
+
+// A fatal shot with a killcam. The page would tape it (startClipRecording),
+// and a recorder in headless Chrome is not under test, so the recorder is a
+// no-op for the call that queues the shot and is put back right after.
+async function fatalReplay() {
+  await ev(`(window.__realClip = startClipRecording, startClipRecording = () => {}, true)`);
+  try { await ev(REPLAY({ weapon: 'cannon', angle: 80, power: 100, killcam: true })); }
+  finally { await ev(`(window.__realClip && (startClipRecording = window.__realClip), true)`).catch(() => {}); }
+}
+const REDUCE = (on) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: on ? 'reduce' : 'no-preference' }] });
+
+// ---- 8. the killcam wins ----------------------------------------------------
+// The owner's precedence is killcam > follow > aim focus > normal. An armed
+// killcam waits in idle while the shell flies, so the follow runs until it
+// wakes; from then on the killcam's frame is exactly what it was before the
+// follow existed.
+await section(8, async () => {
+  await duelTurn();
+  await zoomedIn();
+  let log = [], done = false;
+  try {
+    await ev(LOG_ON);
+    await fatalReplay();
+    done = await until(`!S.anim && !!S.killcam && S.killcam.phase === 'done' && !followEngaged()`, 30000, 50);
+    await sleep(300);
+    log = await ev(LOG_OFF);
+  } finally {
+    // The replayed blow kills no one, so no game over clears the finished
+    // killcam; it is cleared here, as the game over would, for the next turn.
+    await ev(`(clearKillcam(), true)`).catch(() => {});
+  }
+  const hold = await ev(`KC.hold`);
+  const s = shots(log)[0], rows = s ? s.rows : [];
+  const run = rows.findIndex((r) => r.kc === 'run');
+  const before = run > 0 ? rows.slice(0, run).filter(engaged).length : 0;
+  if (done && before > 0) ok(`8: the shot was followed on ${before} frames before the killcam woke`);
+  else fail('8: the shot was not followed before the killcam woke ' + JSON.stringify({ done, run, before }));
+  const kcRows = log.filter(killcamOn), bad = kcRows.filter((r) => engaged(r) || r.tz !== r.ltz);
+  if (kcRows.length > 0 && bad.length === 0) ok(`8: on all ${kcRows.length} killcam frames the follow was off and the target was the killcam's own frame exactly`);
+  else fail('8: the follow held the camera during the killcam ' + JSON.stringify({ frames: kcRows.length, bad: bad.length, first: bad.slice(0, 2).map((r) => ({ kc: r.kc, ph: r.ph, mix: r.mix, tz: r.tz, ltz: r.ltz })) }));
+  const seq = [];
+  for (const r of log) if (r.kc !== null && seq[seq.length - 1] !== r.kc) seq.push(r.kc);
+  const h = log.findIndex((r) => r.kc === 'hold'), o = log.findIndex((r, k) => k > h && r.kc === 'out');
+  let m = 0;
+  for (let k = h + 1; h >= 0 && k <= o; k++) m = Math.max(m, log[k].t - log[k - 1].t);
+  const T = h >= 0 && o > h ? log[o].t - log[h].t : null;
+  if (seq.join(',') === 'idle,run,hold,out,done' && T !== null && T >= hold - m)
+    ok(`8: the killcam ran idle, run, hold, out, done, and held ${T.toFixed(3)} s (KC.hold ${hold} s, frame ${m.toFixed(4)} s)`);
+  else fail('8: killcam phases ' + JSON.stringify({ seq, T, hold, m }));
+});
+
+// ---- 9. reduced motion: every step a cut ---------------------------------------
+// The same steps as cuts: the zoomed-out view, a new still view each time the
+// shell comes within 10% of the view's edge, the hold on the impact, and a
+// cut back to your tank.
+const moved = (a, r) => Math.abs(r.x - a.x) + Math.abs(r.y - a.y) > 1e-6 || Math.abs(r.z - a.z) > 1e-9;
+await section(9, async () => {
+  await duelTurn();
+  await REDUCE(true);
+  try {
+    if (!(await until(`MOTION_OK === false`, 3000, 50))) throw new Error('reduced motion never reached the page');
+    await zoomedIn();
+    await ev(LOG_ON);
+    await ev(FIRE_REPLAY);
+    const over = await until(SHOT_OVER, 30000, 50);
+    await sleep(300);
+    const log = await ev(LOG_OFF);
+    const twice = [], uncut = [];
+    for (let k = 1; k < log.length; k++) {
+      const r = log[k];
+      if (!engaged(r) || !moved(log[k - 1], r)) continue;
+      if (!r.cut) uncut.push({ k, ph: r.ph, mix: r.mix });
+      if (k >= 2 && engaged(log[k - 1]) && moved(log[k - 2], log[k - 1])) twice.push({ k, ph: [log[k - 1].ph, r.ph] });
+    }
+    const on = log.filter(engaged).length;
+    if (over && on > 0 && twice.length === 0 && uncut.length === 0) ok(`9: on all ${on} engaged frames the camera only ever cut: every frame that moved it was a cut, and no two frames in a row moved it`);
+    else fail('9: the camera moved without a cut ' + JSON.stringify({ over, on, twice: twice.slice(0, 3), uncut: uncut.slice(0, 3) }));
+    const kv = keptInView(log), fr = log.filter((r) => r.ph === 'follow' && r.box);
+    const outs = fr.filter((r) => { const e = edges(r), c = centre(r.box); return c.x < e.l || c.x > e.r || c.y < e.t || c.y > e.b; });
+    if (fr.length > 0 && kv.length === 0 && outs.length === 0) ok(`9: the shell stayed in view on all ${fr.length} frames it was followed`);
+    else fail('9: keptInView under reduced motion ' + JSON.stringify({ follow: fr.length, kv: kv.slice(0, 2), outs: outs.length }));
+    const h = log.findIndex((r) => r.ph === 'hold'), b = log.findIndex((r, k) => k > h && r.ph === 'back');
+    let m = 0;
+    for (let k = h + 1; h >= 0 && k <= b; k++) m = Math.max(m, log[k].t - log[k - 1].t);
+    const T = h >= 0 && b > h ? log[b].t - log[h].t : null;
+    if (T !== null && T >= 0.5 - m) ok(`9: the hold on the impact lasted ${T.toFixed(3)} s (frame ${m.toFixed(4)} s)`);
+    else fail('9: hold under reduced motion ' + JSON.stringify({ h, b, T, m }));
+    const r = b > 0 ? log[b] : null, nx = b > 0 ? log[b + 1] : null;
+    if (r && near(r.z, r.tz) && near(r.x, r.tx) && near(r.y, r.ty) && nx && nx.ph === null)
+      ok('9: the camera cut straight back to your framing on the first frame of the flight back, and the follow ended on the next');
+    else fail('9: the flight back was not a cut ' + JSON.stringify({ back: r && { z: r.z, tz: r.tz, x: r.x, tx: r.tx, y: r.y, ty: r.ty, mix: r.mix, cut: r.cut }, next: nx && nx.ph }));
+  } finally {
+    await REDUCE(false).catch(() => {});
+    await until(`MOTION_OK === true`, 3000, 50);
+  }
+});
+
+// ---- 10. no killcam under reduced motion -------------------------------------
+// Pins today's skip: under reduced motion the fatal shot never arms a killcam
+// and is followed like any other shot.
+await section(10, async () => {
+  await duelTurn();
+  await REDUCE(true);
+  try {
+    if (!(await until(`MOTION_OK === false`, 3000, 50))) throw new Error('reduced motion never reached the page');
+    await zoomedIn();
+    await ev(LOG_ON);
+    await fatalReplay();
+    const over = await until(SHOT_OVER, 30000, 50);
+    await sleep(300);
+    const log = await ev(LOG_OFF);
+    const kc = log.filter((r) => r.kc !== null).length, on = log.filter(engaged).length;
+    if (over && kc === 0 && on > 0) ok(`10: under reduced motion the fatal shot armed no killcam and was followed (${on} frames)`);
+    else fail('10: fatal shot under reduced motion ' + JSON.stringify({ over, killcamFrames: kc, engaged: on }));
+  } finally {
+    await REDUCE(false).catch(() => {});
+    await until(`MOTION_OK === true`, 3000, 50);
   }
 });
 
