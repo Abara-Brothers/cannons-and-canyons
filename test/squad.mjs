@@ -893,8 +893,8 @@ const noWs = (k, v) => (k === 'ws' || k === 'key' ? '<ref>' : v);
   else fail('(h1) frame: ' + JSON.stringify(seen));
   const rows = seen && seen.members;
   if (rows && rows.length === 3 && rows.every((r) => RID32.test(r.rid))
-    && JSON.stringify(norid(rows[0])) === JSON.stringify({ id: SQA, callsign: 'Anvil Six', guest: false, online: true, ready: false, dropped: false })
-    && JSON.stringify(unnamed(rows[1])) === JSON.stringify({ id: SQD, callsign: null, guest: false, online: true, ready: false, dropped: false })
+    && JSON.stringify(norid(rows[0])) === JSON.stringify({ id: SQA, callsign: 'Anvil Six', guest: false, online: true, ready: false, dropped: false, skin: null })
+    && JSON.stringify(unnamed(rows[1])) === JSON.stringify({ id: SQD, callsign: null, guest: false, online: true, ready: false, dropped: false, skin: null })
     // CHANGED (final audit, 2026-10-09): a guest row with no account behind
     // it carries `noacct: true`, the flag that keeps Block off its menu. Its
     // name is still null here: this world wires no name index (see below).
@@ -902,7 +902,7 @@ const noWs = (k, v) => (k === 'ws' || k === 'key' ? '<ref>' : v);
     // D's profile proves no name and D's join presented none, and the guest's
     // typed name is refused while no index is wired, so each row shows the
     // stand-in the room's door would seat that member under (see standIns).
-    && JSON.stringify(unnamed(rows[2])) === JSON.stringify({ id: null, callsign: null, guest: true, online: true, ready: false, dropped: false, noacct: true })
+    && JSON.stringify(unnamed(rows[2])) === JSON.stringify({ id: null, callsign: null, guest: true, online: true, ready: false, dropped: false, skin: 'gold', noacct: true })
     && standIns([rows[1].callsign, rows[2].callsign]) && rows[1].callsign !== 'Anvil Six' && rows[2].callsign !== 'Anvil Six')
     ok('(h1) a proved name is shown, an unprovable one keeps its row under the stand-in the match would seat it under, and so does a guest row whose name the door refuses, flagged with noacct for a guest with no account');
   else fail('(h1) rows: ' + JSON.stringify(rows));
@@ -1325,7 +1325,7 @@ const noWs = (k, v) => (k === 'ws' || k === 'key' ? '<ref>' : v);
   if (arow && arow.id === 'a' && arow.you === 1 && RID32.test(arow.members[1].rid)
     // CHANGED (round 3 check fix, 2026-10-10): 'G' is shorter than the
     // guidelines allow, so the row shows the door's stand-in, not null.
-    && JSON.stringify(unnamed(arow.members[1])) === JSON.stringify({ id: null, callsign: null, guest: true, online: true, ready: false, dropped: false })
+    && JSON.stringify(unnamed(arow.members[1])) === JSON.stringify({ id: null, callsign: null, guest: true, online: true, ready: false, dropped: false, skin: 'gold' })
     && standIns([arow.members[1].callsign])
     && !seenBy.includes(ANON_ACCT.slice(-12)))
     ok('(h6) an anonymous account joins as a guest row — id null — and its account id reaches no screen');
@@ -1447,7 +1447,7 @@ const noWs = (k, v) => (k === 'ws' || k === 'key' ? '<ref>' : v);
     await S.handle(wa, { type: 'squad', op: 'create', id: 'c' });
     const r = wa.rx[0] || {};
     if (wa.rx.length === 1 && r.op === 'state' && r.id === 'c' && SQCODE_RE.test(r.code) && r.you === 0
-      && JSON.stringify(r.members.map(unnamed)) === JSON.stringify([{ id: SQA, callsign: null, guest: false, online: true, ready: false, dropped: false }])
+      && JSON.stringify(r.members.map(unnamed)) === JSON.stringify([{ id: SQA, callsign: null, guest: false, online: true, ready: false, dropped: false, skin: null }])
       && standIns(r.members.map((m) => m.callsign)))
       ok('(h8) a create whose name read fails is answered with the real squad, the row kept and named as the match would seat it');
     else fail('(h8) create over a failing name read got ' + JSON.stringify(wa.rx));
@@ -1466,8 +1466,8 @@ const noWs = (k, v) => (k === 'ws' || k === 'key' ? '<ref>' : v);
     st.boom.add(SQC);                 // any snapshot with C in it cannot be named
     await S.handle(wb, { type: 'squad', op: 'join', code: other, id: 'j' });
     const mine = wb.rx[0] || {}, host = sqat(wc, 'state'), left = sqat(wa, 'state');
-    const nulls = [{ id: SQC, callsign: null, guest: false, online: true, ready: false, dropped: false },
-      { id: SQB, callsign: null, guest: false, online: true, ready: false, dropped: false }];
+    const nulls = [{ id: SQC, callsign: null, guest: false, online: true, ready: false, dropped: false, skin: null },
+      { id: SQB, callsign: null, guest: false, online: true, ready: false, dropped: false, skin: null }];
     if (wb.rx.length === 1 && mine.op === 'state' && mine.id === 'j' && mine.code === other && mine.you === 1
       && JSON.stringify((mine.members || []).map(unnamed)) === JSON.stringify(nulls)
       && host.code === other && host.you === 0 && JSON.stringify((host.members || []).map(unnamed)) === JSON.stringify(nulls)
@@ -7189,7 +7189,7 @@ const readyRow = (w) => (sqat(w, 'state').members || []).map((m) => m.ready);
     const after = last6(wc, 'squad', 'state');
     await S.handle(wa, { type: 'squad', op: 'start', loadout: RACK5, id: 's2' });
     if (inside && same6(during, { type: 'squad', op: 'start', error: 'member_offline', at: 2, id: 's1' }) && !named
-      && roster && RID32.test(roster.members[2].rid) && same6(norid(roster.members[2]), { id: null, callsign: null, guest: true, online: true, ready: true, dropped: false })
+      && roster && RID32.test(roster.members[2].rid) && same6(norid(roster.members[2]), { id: null, callsign: null, guest: true, online: true, ready: true, dropped: false, skin: 'olive' })
       && after && same6(ids6(after), [A, C, B]) && after.members[2].callsign === 'Bunker Nine'
       && same6(ans6(wa, 's2'), { type: 'squad', op: 'start', ok: true, code: 'RM6F', id: 's2' }) && same6(seated, [3]))
       ok('(sg-h) while the door reads, the row stays a nameless guest row and Start answers member_offline for it; once B is let in the row is B\'s by name and Start seats it');
@@ -10388,6 +10388,9 @@ const readyRow = (w) => (sqat(w, 'state').members || []).map((m) => m.ready);
       resume: ['slow_down', 'unavailable'],
       // CHANGED BY THE INVITE BY CALLSIGN (owner, 2026-10-07): its one miss.
       invite: ['slow_down', 'unavailable', 'no_squad', 'full', 'not_friend', 'already', 'no_such_user'],
+      // ADDED BY THE SQUAD'S PAINTS ON HOME (build 10, answer 51): bad_skin is
+      // a paint that is not one of the six.
+      skin: ['slow_down', 'unavailable', 'no_squad', 'bad_skin'],
     };
     const got = SQUAD_ERRORS instanceof Map ? Object.fromEntries(SQUAD_ERRORS) : null;
     const frozen = SQUAD_ERRORS instanceof Map && [...SQUAD_ERRORS.values()].every((l) => Object.isFrozen(l));
@@ -10831,6 +10834,125 @@ const readyRow = (w) => (sqat(w, 'state').members || []).map((m) => m.ready);
   if (prevPushMs === undefined) delete process.env.SOCIAL_PUSH_MS; else process.env.SOCIAL_PUSH_MS = prevPushMs;
   if (prevPresenceMs === undefined) delete process.env.SOCIAL_PRESENCE_MS; else process.env.SOCIAL_PRESENCE_MS = prevPresenceMs;
 }
+
+// ---- (skn) the squad's paints on home (build 10, answer 51) ----
+// Spec 9.2: the squad snapshot's members gain `skin` (sanitised against the
+// paint list; the server already holds each member's paint from their join),
+// and `{type:'squad', op:'skin', skin}` updates it when a member changes
+// paint. Builds 1-9 ignore the extra field. A section that throws is a FAIL
+// line of its own (the file goes on), so a missing setSkin reads as itself.
+const sknRun = async (name, fn) => { try { await fn(); } catch (e) { fail(`${name} threw: ${e && e.message}`); } };
+
+// (skn1) the machine: setSkin is by MEMBER KEY, like setReady, and writes
+// nothing when the row already holds that paint.
+await sknRun('(skn1)', () => {
+  const T = sqMachine(); const wa = sqws(SQA), g = sqws(null);
+  const t = T.create(sqM(SQA, wa)); T.join(t.code, sqG(g));
+  const r1 = T.setSkin(SQA, 'desert');
+  if (r1.ok === true && r1.squad === t && r1.error === null && r1.changed === true && t.members[0].skin === 'desert')
+    ok('(skn1) setSkin by member key changes the row\'s paint and says so');
+  else fail('(skn1) first change: ' + JSON.stringify({ ok: r1.ok, same: r1.squad === t, error: r1.error, changed: r1.changed, skin: t.members[0].skin }));
+  const r2 = T.setSkin(SQA, 'desert');
+  if (r2.ok === true && r2.squad === t && r2.error === null && r2.changed === false && t.members[0].skin === 'desert')
+    ok('(skn1) the same paint again is ok and changed: false');
+  else fail('(skn1) repeat: ' + JSON.stringify({ ok: r2.ok, changed: r2.changed, skin: t.members[0].skin }));
+  const r3 = T.setSkin(g, 'jungle');
+  if (r3.ok === true && t.members[1].skin === 'jungle' && t.members[0].skin === 'desert')
+    ok('(skn1) a guest row is addressed by its socket, and the other row is left alone');
+  else fail('(skn1) guest: ' + JSON.stringify({ ok: r3.ok, skins: t.members.map((m) => m.skin) }));
+  if (same(T.setSkin(SQB, 'olive'), { ok: false, squad: null, error: 'no_squad' }))
+    ok('(skn1) a key in no squad is no_squad');
+  else fail('(skn1) stranger: ' + JSON.stringify(T.setSkin(SQB, 'olive')));
+});
+
+// (skn2) the snapshot, in stSquad's world (n: 3): a create with no paint, SQB
+// joined 'desert', the guest 'gold'.
+await sknRun('(skn2)', async () => {
+  const S = sqSocial(sqstore());
+  const { ws: [wa, wb, g], code } = await stSquad(S, { n: 3, mode: 'ffa', ready: [false, false, false] });
+  await S.handle(wa, { type: 'squad', op: 'ready', ready: false });          // any roster push: stSquad cleared the frames
+  const rows = sqat(wa, 'state').members || [];
+  const keys = rows.map((r) => Object.keys(norid(r)));
+  const base = ['id', 'callsign', 'guest', 'online', 'ready', 'dropped', 'skin'];
+  if (rows.length === 3 && same(keys[0], base) && same(keys[1], base) && same(keys[2].slice(-3), ['dropped', 'skin', 'noacct']))
+    ok('(skn2) every member row carries skin after dropped and before noacct');
+  else fail('(skn2) row keys: ' + JSON.stringify(keys));
+  if (same(rows.map((r) => r.skin), [null, 'desert', 'gold']) && same((sqat(wb, 'state').members || []).map((r) => r.skin), [null, 'desert', 'gold']))
+    ok('(skn2) the paints are the ones each create or join frame carried, null for none, the same on every screen');
+  else fail('(skn2) skins: ' + JSON.stringify(rows.map((r) => r.skin)));
+  const g2 = sqws(null);
+  await S.handle(g2, { type: 'squad', op: 'join', code, name: 'Hotel', skin: 'chrome' });
+  const four = sqat(wa, 'state').members || [];
+  if (four.length === 4 && four[3].skin === null && same(four.map((r) => r.skin), [null, 'desert', 'gold', null]))
+    ok('(skn2) a join carrying a word that is not a paint shows null');
+  else fail('(skn2) fourth: ' + JSON.stringify(four.map((r) => r.skin)));
+});
+
+// (skn3) the op, as each socket sees it (stSquad's world, n: 3; wb is SQB's).
+await sknRun('(skn3)', async () => {
+  const S = sqSocial(sqstore());
+  const { ws: [wa, wb, g] } = await stSquad(S, { n: 3, mode: 'ffa' });
+  await S.handle(wa, { type: 'squad', op: 'skin', skin: 'jungle', id: 'k1' });
+  if ([wa, wb, g].every((w) => ((sqat(w, 'state').members || [])[0] || {}).skin === 'jungle'))
+    ok('(skn3) a new paint reaches every member\'s roster, the sender\'s included');
+  else fail('(skn3) rosters: ' + JSON.stringify([wa, wb, g].map((w) => (sqlast(w, 'state') || { members: [] }).members.map((r) => r.skin))));
+  if (same(wa.rx[wa.rx.length - 1], { type: 'squad', op: 'skin', ok: true, id: 'k1' }) && wa.rx[wa.rx.length - 2] && wa.rx[wa.rx.length - 2].op === 'state')
+    ok('(skn3) the sender\'s ok comes last, after the roster');
+  else fail('(skn3) sender frames: ' + JSON.stringify(wa.rx.map((m) => m.op)) + ' last ' + JSON.stringify(wa.rx[wa.rx.length - 1]));
+
+  const gstates = sqf(g, 'state').length;
+  await S.handle(g, { type: 'squad', op: 'skin', skin: 'olive' });
+  if (((sqat(wa, 'state').members || [])[2] || {}).skin === 'olive' && sqf(g, 'state').length === gstates + 1 && sqat(g).ok === true)
+    ok('(skn3) a guest may change their paint, and the roster shows it on the guest\'s row');
+  else fail('(skn3) guest: ' + JSON.stringify({ skins: (sqat(wa, 'state').members || []).map((r) => r.skin), last: sqlast(g) }));
+
+  const before = { b: sqf(wb, 'state').length, g: sqf(g, 'state').length, a: sqf(wa, 'state').length };
+  const bad = [];
+  for (const skin of ['chrome', 42, null, 'Desert']) {
+    await S.handle(wa, { type: 'squad', op: 'skin', skin });
+    bad.push(wa.rx[wa.rx.length - 1]);
+  }
+  await S.handle(wa, { type: 'squad', op: 'skin' });                           // no paint at all
+  bad.push(wa.rx[wa.rx.length - 1]);
+  if (bad.every((f) => same(f, { type: 'squad', op: 'skin', error: 'bad_skin' })) && sqf(wb, 'state').length === before.b
+    && sqf(g, 'state').length === before.g && sqf(wa, 'state').length === before.a)
+    ok('(skn3) a word that is not one of the six paints is bad_skin, and nobody is sent a roster');
+  else fail('(skn3) bad paints: ' + JSON.stringify(bad) + ' counts ' + JSON.stringify(before));
+
+  const wbBefore = sqf(wb, 'state').length, gBefore = sqf(g, 'state').length, aBefore = wa.rx.length;
+  await S.handle(wa, { type: 'squad', op: 'skin', skin: 'jungle', id: 'k2' });
+  if (sqf(wb, 'state').length === wbBefore && sqf(g, 'state').length === gBefore && wa.rx.length === aBefore + 1
+    && same(wa.rx[wa.rx.length - 1], { type: 'squad', op: 'skin', ok: true, id: 'k2' }))
+    ok('(skn3) the same paint again is ok and pushes nothing, to anyone');
+  else fail('(skn3) unchanged: ' + JSON.stringify({ wb: sqf(wb, 'state').length - wbBefore, g: sqf(g, 'state').length - gBefore, wa: wa.rx.length - aBefore, last: wa.rx[wa.rx.length - 1] }));
+
+  const stranger = sqUp(S, sqws(SQC));
+  await S.handle(stranger, { type: 'squad', op: 'skin', skin: 'gold', id: 'n1' });
+  if (same(stranger.rx, [{ type: 'squad', op: 'skin', error: 'no_squad', id: 'n1' }]))
+    ok('(skn3) a socket in no squad is no_squad');
+  else fail('(skn3) stranger: ' + JSON.stringify(stranger.rx));
+
+  const wa2 = sqUp(S, sqws(SQA));
+  const wbN = sqf(wb, 'state').length;
+  await S.handle(wa2, { type: 'squad', op: 'skin', skin: 'gold', id: 'd1' });
+  await S.handle(wb, { type: 'squad', op: 'ready', ready: false });             // a roster push to read the row from
+  if (same(wa2.rx, [{ type: 'squad', op: 'skin', error: 'no_squad', id: 'd1' }]) && sqf(wb, 'state').length === wbN + 1
+    && ((sqat(wb, 'state').members || [])[0] || {}).skin === 'jungle')
+    ok('(skn3) a second device of an account, which holds no row, is no_squad and changes nothing');
+  else fail('(skn3) second device: ' + JSON.stringify({ rx: wa2.rx, skin: ((sqat(wb, 'state').members || [])[0] || {}).skin }));
+});
+
+// (skn4) the squad start seats the paint each row shows now.
+await sknRun('(skn4)', async () => {
+  const seat = mkSeat(); const S = sqSocial(sqstore(), { seatSquad: seat.fn });
+  const { ws: [wa, wb] } = await stSquad(S, { n: 3, mode: 'ffa' });
+  await S.handle(wb, { type: 'squad', op: 'skin', skin: 'jungle' });
+  await S.handle(wa, { type: 'squad', op: 'start', id: 's' });
+  const seats = (seat.calls[0] || { seats: [] }).seats;
+  if (seat.calls.length === 1 && same(seats.map((x) => x.skin), [null, 'jungle', 'gold']))
+    ok('(skn4) a paint changed after joining is the paint the squad match seats');
+  else fail('(skn4) seated paints: ' + JSON.stringify(seats.map((x) => x.skin)) + ' calls ' + seat.calls.length);
+});
 
 console.log(out.errors.length ? `\n${out.errors.length} FAILED` : '\nall squad checks passed');
 process.exit(out.errors.length ? 1 : 0);

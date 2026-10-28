@@ -203,6 +203,8 @@ export const SQUAD_ERRORS = new Map(Object.entries({
   resume: [...BASE_ERRORS],
   // no_such_user is the by-callsign invite's one miss (squadInviteByName).
   invite: [...BASE_ERRORS, 'no_squad', 'full', 'not_friend', 'already', 'no_such_user'],
+  // bad_skin (skin): a paint that is not one of the six (squadSkin).
+  skin: [...BASE_ERRORS, 'no_squad', 'bad_skin'],
 }).map(([op, codes]) => [op, Object.freeze(codes)]));
 const squadError = (op, code) => ((SQUAD_ERRORS.get(op) || BASE_ERRORS).includes(code) ? code : 'unavailable');
 
@@ -1883,6 +1885,11 @@ export function createSocial({
         online: m.userId ? isOnline(m.userId) : !!(m.ws && m.ws.readyState === 1),
         ready: m.ready,
         dropped: m.dropAt !== null,
+        // THE ROW'S PAINT, for the squad's tanks on home (build 10, answer
+        // 51): one of the six paints or null, never the stored string, so a
+        // word a modified client put in its join frame is not echoed to the
+        // squad (skinOf; builds 1-9 ignore the field).
+        skin: skinOf(m),
         // Only on a guest row with no account behind it; see guestNoAcct.
         ...(guestNoAcct(m) ? { noacct: true } : {}),
       })),
@@ -2194,6 +2201,37 @@ export function createSocial({
     // the roster even from a second device, which holds no row.
     await pushSquad(res.squad, ws, null);
     squadReply(ws, msg, 'ready', { ok: true });
+  }
+
+  // World Boss spec 9.2 (build 10, answer 51), op 'skin'. A MEMBER CHANGES PAINT and
+  // the squad's tanks on every home screen follow, and the squad match seats
+  // the paint the row shows now (the start reads m.skin). OPEN TO A GUEST
+  // like ready: a guest's tank stands on the others' screens too. NOT in
+  // SQUAD_LINKED.
+  //
+  // THE PAINT IS A CLOSED VOCABULARY, so echoing it to every member is no
+  // free-text channel (the reason tees are vetted in squadMode): anything
+  // that is not one of the six is refused bad_skin, never coerced. And ONLY
+  // THE SOCKET ON THE ROW MAY SET IT, found by keyOfSocket and not by
+  // squadOf: that row's socket is the device the squad match seats, so a
+  // second device of the account, which holds no row, changes nothing and is
+  // answered no_squad rather than repainting a tank it is not.
+  //
+  // A PAINT THAT IS ALREADY THE ROW'S IS ANSWERED ok AND PUSHES NOTHING, so
+  // a burst of taps or a retry costs the squad no frame. THE RATE BUCKET IS
+  // NOT SPENT HERE (handleSquad has charged this frame). A paint changes
+  // nothing the squad readied for, so it stands nobody down.
+  async function squadSkin(ws, msg) {
+    const key = squads.keyOfSocket(ws);
+    const found = key == null ? null : squads.memberOf(key);
+    if (!found) return squadReply(ws, msg, 'skin', { error: 'no_squad' });
+    if (!(typeof msg.skin === 'string' && SKIN_IDS.has(msg.skin))) return squadReply(ws, msg, 'skin', { error: 'bad_skin' });
+    const res = squads.setSkin(key, msg.skin);
+    if (!res.ok) return squadReply(ws, msg, 'skin', { error: res.error });
+    // pushSquad's rule, as squadReady keeps it: everyone else first, then the
+    // sender's roster, and the sender's answer LAST.
+    if (res.changed) await pushSquad(res.squad, ws, null);
+    squadReply(ws, msg, 'skin', { ok: true });
   }
 
   // design 4.3, row 'mode'. LEADER ONLY, through ledSquad, and no sign-in gate
@@ -3374,6 +3412,8 @@ export function createSocial({
   SQUAD_OPS.leave = squadLeave;
   SQUAD_OPS.kick = squadKick;
   SQUAD_OPS.ready = squadReady;
+  // NOT added to SQUAD_LINKED: a guest's tank is on the squad's screens too.
+  SQUAD_OPS.skin = squadSkin;
   SQUAD_OPS.mode = squadMode;
   SQUAD_OPS.start = squadStart;
   // NOT added to SQUAD_LINKED — see squadResume.

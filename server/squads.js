@@ -29,7 +29,8 @@
 //     members: [{
 //       userId,                  // null for a guest
 //       guest,                   // bool
-//       name, skin,              // as presented; the display name is proved at snapshot time
+//       name, skin,              // as presented; the display name is proved at snapshot time;
+//                                // skin: as presented at create or join, and kept current by setSkin
 //       ws,                      // the live socket, or null while dropped
 //       ready, loadout,          // loadout is null until ready
 //       joinedAt,                // ms; earliest survivor inherits leadership
@@ -43,7 +44,9 @@
 // setMode and clearReady. Task 5: the drop window's markDropped,
 // markResumed and sweepDropped. `has` came first
 // because the engine's codeTaken calls it on every candidate code, and one
-// code namespace had to exist before anything minted a code in it.
+// code namespace had to exist before anything minted a code in it. Build 10
+// (squad on home, task Q2): setSkin, which keeps a member's paint current
+// after the join that first presented it.
 //
 // THE MEMBER KEY. Every method below that addresses a member takes a KEY, not
 // an account id, whatever the plan's surface calls the parameter: the
@@ -360,6 +363,25 @@ export function createSquads({ now, capacity = 4, codeTaken = () => false } = {}
     return { ok: true, squad, error: null };
   }
 
+  // A MEMBER'S PAINT, KEPT CURRENT (build 10, answer 51: the squad's tanks
+  // stand beside yours on the home screen, each in its own paint). The row
+  // took its paint from the frame that created or joined the squad, and a
+  // player who repaints afterwards would otherwise show the old paint on
+  // every screen and be seated in it when the squad starts. By MEMBER KEY,
+  // like setReady. `changed` is false, and nothing is written, when the row
+  // already holds that paint, so the caller can push a roster only when
+  // there is something new to show. THE CALLER VALIDATES `skin` (server/
+  // social.js holds the list of paints; this file holds no vocabulary and
+  // must not grow one), and the machine stays pure.
+  function setSkin(key, skin) {
+    const found = memberOf(key);
+    if (!found) return { ok: false, squad: null, error: 'no_squad' };
+    const { squad, member: m } = found;
+    const changed = m.skin !== skin;
+    if (changed) m.skin = skin;
+    return { ok: true, squad, error: null, changed };
+  }
+
   // design 4.3, row 'mode'. LEADER ONLY, and a squad that has gone is answered
   // the same way: nobody leads a squad that does not exist, and a stale leader
   // after a hand-off must get the refusal a stranger gets. `leaderKey` is
@@ -561,7 +583,7 @@ export function createSquads({ now, capacity = 4, codeTaken = () => false } = {}
   const all = () => [...squads.values()];
 
   return {
-    has, get, ofUser, keyOfSocket, create, join, leave, kick, removeMember, setReady, setMode, clearReady,
+    has, get, ofUser, keyOfSocket, create, join, leave, kick, removeMember, setReady, setSkin, setMode, clearReady,
     markDropped, markResumed, resumeGuest, sweepDropped,
     memberOf, adoptGuest, all,
   };
