@@ -10,8 +10,9 @@
 // records that reproduce each view. This suite reads only committed files
 // (RL-6) and runs headless, with no browser and no server.
 //
-// Bosses moved so far: Cratermaw (C9a) and the Crystal Scorpion (C9b). C9c-C9e
-// add the Hydra, Stormwing and the Warden to the boss-specific checks.
+// Bosses moved so far: Cratermaw (C9a), the Crystal Scorpion (C9b) and the
+// Neon Hydra (C9c). C9d-C9e add Stormwing and the Warden to the boss-specific
+// checks.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as SCRIPT from '../public/wb/boss-script.js';
@@ -24,12 +25,12 @@ let failed = 0;
 const t = (name, fn) => { try { fn(); console.log('  ok -- ' + name); } catch (e) { failed++; console.error('FAIL ' + name + ': ' + e.message); } };
 const note = (m) => console.log('  note -- ' + m);
 
-const MOVED = ['cratermaw', 'scorpion'];
+const MOVED = ['cratermaw', 'scorpion', 'hydra'];
 // How each boss's weak circle grows as the art opens it (the boss script's
 // header): Cratermaw's core with its louvres (vent), the Scorpion's glow with
-// its plate (plateOpen).
+// its plate (plateOpen); nothing opens the Hydra's (double damage always).
 const c01 = (v) => Math.min(1, Math.max(0, v || 0));
-const WEAK_GROW = { cratermaw: (a) => (7.2 + 1.8 * c01(a.vent)) / 7.2, scorpion: (a) => (2.2 + 1.6 * c01(a.plateOpen)) / 2.2 };
+const WEAK_GROW = { cratermaw: (a) => (7.2 + 1.8 * c01(a.vent)) / 7.2, scorpion: (a) => (2.2 + 1.6 * c01(a.plateOpen)) / 2.2, hydra: () => 1 };
 // every number in a field, in one order (an object's keys sorted)
 const flat = (v) => (Array.isArray(v) ? v.flatMap(flat) : v && typeof v === 'object' ? Object.keys(v).sort().flatMap((k) => flat(v[k])) : [v]);
 // a module-shaped pose without its functions (the Scorpion's rootAt), for deepEqual
@@ -89,11 +90,12 @@ function rows(V) {
 
 // ---- 1. the approved poses -------------------------------------------------------------------
 t('script poses are the approved poses', () => {
-  const bad = [], nBy = {};
+  const bad = [], nBy = {}, wantBy = {};
   let n = 0;
   for (const boss of MOVED) {
     const F = fixture(boss);
     nBy[boss] = 0;
+    wantBy[boss] = Object.values(F.views).reduce((m, V) => m + V.rows.length * (V.mega ? 1 : 3), 0);
     for (const [view, V] of Object.entries(F.views)) {
       const R = rows(V);
       for (const size of V.mega ? ['M'] : ['S', 'M', 'L']) {
@@ -120,7 +122,7 @@ t('script poses are the approved poses', () => {
             if (got === undefined) { bad.push(`${at}: art ${c} missing (the module's ${JSON.stringify(want)})`); continue; }
             if (typeof want === 'string' || typeof want === 'boolean') { if (got !== want) bad.push(`${at}: art ${c} ${got}, not ${want}`); continue; }
             const ws = flat(want), gs = flat(got);
-            if (ws.length !== gs.length || ws.some((v, j) => !(Math.abs(v - gs[j]) <= 1e-4))) bad.push(`${at}: art ${c} ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+            if (ws.length !== gs.length || ws.some((v, j) => (typeof v === 'number' ? !(Math.abs(v - gs[j]) <= 1e-4) : v !== gs[j]))) bad.push(`${at}: art ${c} ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
           }
           // the Scorpion's root path (its gait reads it at other moments): at the pose's own moment, its root
           if (typeof A.rootAt === 'function') {
@@ -135,10 +137,12 @@ t('script poses are the approved poses', () => {
           // the hit volumes' pose key (the boss script's header), from the art pose held to the
           // module's above (unrounded: the fixture's 6 decimals would put a burrow of 1e-7 at none):
           // the Scorpion's surface from its root's up (wall- past 60 degrees from the world's, roof-
-          // from 120), Cratermaw's 'burrow' while sunk at all
+          // from 120), Cratermaw's 'burrow' while sunk at all, the Hydra's body on its cable (cable-:
+          // the run's blend at half or more) and its heads flying (swarm-)
           const up = boss === 'scorpion' ? A.root.U[1] / Math.hypot(...A.root.U) : 1;
           const surface = A.act === 'fly' || up >= 0.5 ? '' : up <= -0.5 ? 'roof-' : 'wall-';
-          const key = (V.mega ? 'mega-' : '') + surface + ((A.burrow || 0) > 0 ? 'burrow' : A.act) + (d.facing < 0 ? '-l' : '-r');
+          const shape = boss === 'hydra' && !V.mega ? (A.pose.blend >= 0.5 ? 'cable-' : '') + (A.pose.heads.some((h) => h.off) ? 'swarm-' : '') : '';
+          const key = (V.mega ? 'mega-' : '') + surface + shape + ((A.burrow || 0) > 0 ? 'burrow' : A.act) + (d.facing < 0 ? '-l' : '-r');
           if (p.key !== key) bad.push(`${at}: key ${p.key}, not ${key}`);
           if (p.hidden !== d.hidden) bad.push(`${at}: hidden ${p.hidden}, not ${d.hidden}`);
           const plane = a.back ? 'behind' : 'play';      // the module draws a boss on the cave behind the play terrain
@@ -166,8 +170,9 @@ t('script poses are the approved poses', () => {
     }
   }
   assert.equal(bad.length, 0, `${bad.length}+ of ${n} poses differ from the approved module's:\n      ${bad.slice(0, 12).join('\n      ')}`);
-  // every view of every boss at every size (the mega form at its own): 12 s at 30 frames a second each
-  for (const boss of MOVED) assert.ok(nBy[boss] >= 360 * 10, `only ${nBy[boss]} of the ${boss}'s poses compared`);
+  // every view of every boss at every size (the mega form at its own): a whole loop (10-18 s) at 30
+  // frames a second each
+  for (const boss of MOVED) assert.ok(nBy[boss] === wantBy[boss] && nBy[boss] >= 300 * 10, `only ${nBy[boss]} of the ${boss}'s ${wantBy[boss]} poses compared`);
 });
 
 // ---- 2. reach ----------------------------------------------------------------------------------
@@ -256,6 +261,23 @@ t('gen bumps when the boss will move', () => {
   applyRecord(c, atk(5, 'twin_stinger_beams', START + 40000, { markers: [line, line] })); assert.equal(gc(), 4, 'the Twin Stinger Beams move nothing');
   applyRecord(c, atk(6, 'claw_mortar', START + 45000)); assert.equal(gc(), 4, 'a Claw Mortar moves nothing');
   for (const w of ['shard_volley', 'stinger_laser', 'twin_stinger_beams', 'claw_mortar']) assert.ok(!MOVES[w], `${w} is thrown, not in MOVES`);
+  // the Hydra (C9c): its Neon Darts turn its whole upper body toward their side in phase 1 (the coil
+  // twists, the collar and the heads swing) and the Laser Grid settles the Overlord's sway, so both
+  // move it; the EMP Pulse pitches the middle head (RL-40); the Glitch Missiles are thrown from where
+  // the heads fly (their jaws and pitch only), as Regolith Spit is
+  const h = createScript({ bossId: 'hydra', seed: 1, openAt: OPEN });
+  const gh = () => h.records.gen;
+  const strip = (x01) => [{ k: 'strip', x0: X(x01) - 900, x1: X(x01) + 900 }];
+  applyRecord(h, atk(1, 'neon_darts', START + 1000, { markers: strip(0.75) })); assert.equal(gh(), 1, 'Neon Darts turn the body');
+  applyRecord(h, { kind: 'phase', phase: 2, at: START + 9000 }); assert.equal(gh(), 2, 'a phase');
+  applyRecord(h, atk(2, 'minion_spark_snake', START + 13000)); assert.equal(gh(), 2, 'a spark snake\'s zap');
+  applyRecord(h, { kind: 'phase', phase: 3, at: START + 20000 }); assert.equal(gh(), 3, 'a phase');
+  applyRecord(h, atk(3, 'glitch_missiles', START + 25000)); assert.equal(gh(), 3, 'Glitch Missiles move nothing');
+  applyRecord(h, atk(4, 'emp_pulse', START + 30000, { markers: strip(0.5) })); assert.equal(gh(), 4, 'the EMP Pulse pitches the middle head');
+  applyRecord(h, { kind: 'mega', at: START + 40000 }); assert.equal(gh(), 5, 'the merge');
+  applyRecord(h, atk(5, 'laser_grid', START + 50000, { markers: [line] })); assert.equal(gh(), 6, 'the Laser Grid settles the sway');
+  for (const w of ['neon_darts', 'laser_grid']) assert.equal(MOVES[w], true, `${w} moves the Hydra's body, in MOVES`);
+  assert.ok(!MOVES.glitch_missiles, 'glitch_missiles is thrown, not in MOVES');
 });
 
 // ---- 5. a tracking attack's lock ---------------------------------------------------------------
@@ -370,7 +392,49 @@ function scorpionRecords() {
   out.push({ kind: 'end', end: { kind: 'defeat', at: S + 106000 } });
   return clientOrder(out);
 }
-const FIGHT = { cratermaw: fightRecords, scorpion: scorpionRecords };
+// The Hydra's: Neon Darts at each side and at both at once in phase 1 (a size
+// step between), darts from the cable run going out and coming back and at a
+// far lane, the phase-3 change while it is on the cable with a dart's beat
+// still playing (its heads blast off and fly to the swarm), Glitch Missiles
+// at one side and at both, EMP Pulses, the merge, Laser Grids, a dart the
+// mega form never throws, a cancel, the end.
+function hydraRecords() {
+  const S = START, out = [];
+  let id = 0;
+  const a = (weapon, t0, markers) => {
+    const rec = { id: ++id, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: id, targets: ['aa'] };
+    out.push({ kind: 'atk', a: rec });
+    return rec;
+  };
+  const circle = (x01) => ({ k: 'circle', x: X(x01), r: 800 });
+  const strip = (x01, len = 1800) => ({ k: 'strip', x0: X(x01) - len / 2, x1: X(x01) + len / 2 });
+  out.push({ kind: 'size', size: 'S', at: OPEN });
+  a('neon_darts', S + 2000, [strip(0.75)]);
+  a('neon_darts', S + 9000, [strip(0.2)]);
+  out.push({ kind: 'size', size: 'M', at: S + 12000 });
+  a('neon_darts', S + 15000, [strip(0.15), strip(0.85)]);                 // both sides at once
+  out.push({ kind: 'phase', phase: 2, at: S + 20000 });                   // its loop from 22 s
+  a('neon_darts', S + 25000, [strip(0.86)]);                              // the run out, facing its way
+  out.push({ kind: 'atk', a: { id: 900, weapon: 'minion_spark_snake', t0: S + 27000, markerAt: S + 27000, impactAt: S + 27600, markers: [strip(0.3, 400)], seed: 1, targets: ['aa'] } });
+  a('neon_darts', S + 30500, [strip(0.3)]);                               // the run back, looking over its shoulder
+  a('neon_darts', S + 34000, [strip(-0.5)]);                              // a far lane
+  a('neon_darts', S + 40000, [strip(0.84)]);                              // at the far end of the run
+  out.push({ kind: 'phase', phase: 3, at: S + 40300 });                   // on the cable, the dart's beat still playing at the heads' blast-off
+  a('glitch_missiles', S + 46000, [circle(0.1), circle(0.2)]);
+  a('emp_pulse', S + 51000, [strip(0.5, 3000)]);
+  a('glitch_missiles', S + 55000, [circle(0.7), circle(0.9), circle(0.2)]);   // both sides
+  out.push({ kind: 'size', size: 'L', at: S + 58000 });
+  a('emp_pulse', S + 61000, [strip(0.4, 3000)]);
+  out.push({ kind: 'mega', at: S + 66000 });
+  a('laser_grid', S + 75000, [line(0.58, 1), line(0.42, -1)]);
+  a('neon_darts', S + 80000, [strip(0.2)]);                               // not the mega form's
+  a('laser_grid', S + 84000, [line(0.7, 1), line(0.3, -1)]);
+  const g = a('laser_grid', S + 92000, [line(0.6, 1)]);
+  out.push({ kind: 'atk', a: { ...g, cancel: 1 }, arrive: S + 92600 });
+  out.push({ kind: 'end', end: { kind: 'defeat', at: S + 96000 } });
+  return clientOrder(out);
+}
+const FIGHT = { cratermaw: fightRecords, scorpion: scorpionRecords, hydra: hydraRecords };
 
 // ---- 6. purity --------------------------------------------------------------------------------
 t('the same records give the same pose', () => {
@@ -442,6 +506,21 @@ t('the weak spot opens when the art says', () => {
     if (drops.some((d) => tm >= d.impactAt && tm <= d.impactAt + 2400)) continue;
     assert.equal(weakSpotAt(sc, tm).exposed, false, `the Scorpion's core exposed at ${tm - START} with no Ceiling Drop`);
   }
+
+  // The Hydra (spec 3.3): the middle head's gold core between its visors, double damage always and
+  // nothing that opens it more (R16: exposure is in r01, and the Hydra has none), so never exposed;
+  // its circle sits on the middle head's brow wherever the head is, and in phase 3 it flies loose
+  // with the head (brighter as the EMP charges, which is the drawing's glow, not a larger circle).
+  const hy = scriptOf('hydra', hydraRecords().map((x) => x.rec));
+  let lo = Infinity, hi = -Infinity;
+  for (let tm = OPEN; tm < START + 100000; tm += 50) {
+    const w = weakSpotAt(hy, tm), p = poseAt(hy, tm), hm = p.parts.headM;
+    assert.equal(w.exposed, false, `the Hydra's core exposed at ${tm - START}`);
+    const d = Math.hypot((w.x01 - hm.x01) * WB_FW, (w.y01 - hm.y01) * WB_H);
+    assert.ok(d < 4 * w.r01 * WB_H, `the Hydra's weak spot is ${d.toFixed(0)} units from the middle head at ${tm - START}`);
+    if (tm >= START + 42300 && tm < START + 66000) { lo = Math.min(lo, w.x01); hi = Math.max(hi, w.x01); }
+  }
+  assert.ok(hi - lo > 0.02, `the weak spot never flies loose in phase 3 (x01 ${lo.toFixed(4)}..${hi.toFixed(4)})`);
 });
 
 // ---- 8. the stub's shape ---------------------------------------------------------------------
@@ -466,7 +545,7 @@ t('the server\'s stub has the same shape', () => {
   assert.deepEqual(keys(PARTS), keys(STUB.PARTS), 'PARTS names every boss');
   for (const w of Object.keys(STUB.MOVES)) assert.equal(MOVES[w], true, `the stub moves the boss for ${w}`);
   // the bosses not moved yet cannot fight on made-up poses
-  for (const b of Object.keys(BOSSES)) if (!MOVED.includes(b)) assert.throws(() => createScript({ bossId: b, seed: 1, openAt: OPEN }), /C9c-C9e/);
+  for (const b of Object.keys(BOSSES)) if (!MOVED.includes(b)) assert.throws(() => createScript({ bossId: b, seed: 1, openAt: OPEN }), /C9d-C9e/);
   assert.throws(() => createScript({ bossId: 'nobody', seed: 1, openAt: OPEN }), RangeError);
 });
 
@@ -575,6 +654,30 @@ t('the boss never jumps', () => {
     }
     assert.ok(worst < 0.015, `${n} player(s), a drop every ${gap} ms: the Scorpion moves ${worst.toFixed(4)} of the frame in 2 ms at ${at - START} ms after the clock started`);
   }
+
+  // The Hydra: the body (its collar) and every head, phase changes and their derived moves included
+  // (the run back down the cable, the heads blasting off and flying to the swarm), the merge's 6 s and
+  // the size steps left out. Its approved moves are slow (the swarm's orbits at about 0.08 of the
+  // frame a second), so a step of 0.005 of the frame in 2 ms is a jump. Positions only: the art's own
+  // phase-3 heads turn to face the way they fly through a branch cut (atan2) twice a loop each, a turn
+  // of the head's frame the probe records as approved (for G1, under the 3D motion rule).
+  const hy = scriptOf('hydra', hydraRecords().map((x) => x.rec));
+  const MH = hy.records.megaAt, zs = hy.records.size.map((z) => z.at);
+  let hp = null, hw = 0, hat = 0, hpart = '';
+  for (let tm = OPEN; tm < START + 100000; tm += 2) {
+    const p = poseAt(hy, tm);
+    if ((tm >= MH && tm <= MH + MERGE_MS) || zs.some((z) => z > tm - 2 && z <= tm)) { hp = null; continue; }
+    if (hp) {
+      for (const part of ['body', ...PARTS.hydra]) {
+        const g = part === 'body' ? p : p.parts[part], q = part === 'body' ? hp : hp.parts[part];
+        const d = Math.max(Math.abs(g.x01 - q.x01), Math.abs(g.y01 - q.y01));
+        if (d > hw) { hw = d; hat = tm; hpart = part; }
+      }
+    }
+    hp = p;
+  }
+  assert.ok(hw < 0.005, `the Hydra's ${hpart} moves ${hw.toFixed(4)} of the frame in 2 ms at ${hat - START} ms after the clock started`);
+  note(`the Hydra's body and heads move at most ${hw.toFixed(5)} of the frame in 2 ms (the ${hpart}, ${hat - START} ms)`);
 });
 
 // ---- 11. the mega form stays on the centre stage (spec 3.0) ----------------------------------
@@ -606,6 +709,19 @@ t('the mega form stays on the centre stage', () => {
     assert.ok(p.x01 >= 0.31 && p.x01 <= 0.69, `TWINSTING leaves the centre stage: x01 ${p.x01} at ${tm - MC} ms`);
   }
   assert.ok(seen.has('attack'), 'its Shard Volley never whipped its tails');
+
+  // The HYDRA OVERLORD: on its spire at the centre of the stage, coiled (never on a cable), its heads
+  // on their necks (never flying), its Laser Grids charging the eight side heads.
+  const hy = scriptOf('hydra', hydraRecords().map((x) => x.rec));
+  const MY = hy.records.megaAt, EY = hy.records.end.at;
+  let charged = 0;
+  for (let tm = MY; tm <= EY; tm += 20) {
+    const a = artPoseAt(hy, tm), p = poseAt(hy, tm);
+    assert.ok(p.mega && a.pose.blend === 0 && a.pose.cab === null && a.pose.heads.length === 9 && a.pose.heads.every((q) => !q.off), `the Overlord leaves its spire at ${tm - MY} ms: ${JSON.stringify({ blend: a.pose.blend, cab: a.pose.cab })}`);
+    assert.ok(a.x01 === 0.5 && p.x01 >= 0.31 && p.x01 <= 0.69 && p.key.startsWith('mega-'), `the Overlord leaves the centre stage: x01 ${p.x01} at ${tm - MY} ms`);
+    if (a.pose.heads[0].charge > 0.9 && a.pose.heads[8].charge > 0.9) charged++;
+  }
+  assert.ok(charged > 10, 'its Laser Grids never charged the side heads');
 });
 
 // ---- 12. an R17 cancel rewrites nothing (C9a fix round 1) ---------------------------------------
@@ -625,6 +741,7 @@ t('an R17 cancel changes no pose, shown or still to come', () => {
   const lock = { ...under, lockAt: t0 + UM.track.followMs, markers: [{ k: 'circle', x: X(0.25), r: 700 }] };
   const spit = { id: 2, weapon: 'regolith_spit', t0: s0, markerAt: s0, impactAt: s0 + SP.leadMs, markers: [{ k: 'circle', x: X(0.1), r: 450 }], seed: 2, targets: ['aa'] };
   const drop = { id: 3, weapon: 'ceiling_drop', t0, markerAt: t0, impactAt: t0 + WEAPONS.ceiling_drop.leadMs, markers: [{ k: 'circle', x: X(0.3), r: 1000 }], seed: 3, targets: ['aa'] };
+  const grid = { id: 4, weapon: 'laser_grid', t0, markerAt: t0, impactAt: t0 + WEAPONS.laser_grid.leadMs, markers: [line(0.58, 1), line(0.42, -1)], seed: 4, targets: ['aa'] };
   const p3 = { rec: { kind: 'phase', phase: 3, at: START + 20000 }, at: START + 20000 };
   const cases = [
     // the merge waits 2 s for another attack: the boss is burrowed when the cancel comes (the review's run)
@@ -639,6 +756,9 @@ t('an R17 cancel changes no pose, shown or still to come', () => {
     // the Scorpion (C9b): the end in a Ceiling Drop's fall freezes it in the air, the cancel changing nothing
     { name: 'the end in the Scorpion\'s Ceiling Drop', boss: 'scorpion', burrowed: null, recs: [p3, { rec: { kind: 'atk', a: drop }, at: t0 },
       { rec: { kind: 'atk', a: { ...drop, cancel: 1 } }, at: t0 + 1200 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 1200 } }, at: t0 + 1200 }] },
+    // the Hydra (C9c): the end in the Overlord's Laser Grid, its side heads charging; the Laser Grid is in MOVES
+    { name: 'the end in the Hydra Overlord\'s Laser Grid', boss: 'hydra', burrowed: null, recs: [{ rec: { kind: 'mega', at: t0 - 9000 }, at: t0 - 9000 }, { rec: { kind: 'atk', a: grid }, at: t0 },
+      { rec: { kind: 'atk', a: { ...grid, cancel: 1 } }, at: t0 + 1200 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 1200 } }, at: t0 + 1200 }] },
   ];
   for (const C of cases) {
     const boss = C.boss || 'cratermaw';
@@ -690,6 +810,7 @@ t('an R17 cancel changes no pose, shown or still to come', () => {
 // the body lets go and falls while the laser plays on, still in the air
 // (act and hit volume key 'fly'), and the laser plays on after the landing.
 t('a phase change never cuts a thrown attack\'s beat', () => {
+  const field = (o, f) => f.split('.').reduce((v, k) => (v == null ? v : v[k]), o);
   const p2 = { kind: 'phase', phase: 2, at: START + 20000 };
   const one = (id, weapon, t0, markers) => ({ kind: 'atk', a: { id, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: id, targets: ['aa'] } });
   const strip = (x01) => ({ k: 'strip', x0: X(x01) - 1000, x1: X(x01) + 1000 });
@@ -699,18 +820,23 @@ t('a phase change never cuts a thrown attack\'s beat', () => {
     { name: 'a phase-1 Shard Volley, phase 2 0.9 s in', boss: 'scorpion', base: [], atk: one(1, 'shard_volley', START + 2000, [strip(0.2)]), phase: 2, dt: 900, fields: ['act', 'atk'] },
     { name: 'a Stinger Laser from the roof, phase 3 0.1 s in', boss: 'scorpion', base: [p2], atk: one(1, 'stinger_laser', START + 28500, [line(0.8, -1)]), phase: 3, dt: 100, fields: ['aim', 'aimK', 'charge', 'open'], falls: true },
     { name: 'Cratermaw\'s Regolith Spit, phase 2 0.7 s in', boss: 'cratermaw', base: [], atk: one(1, 'regolith_spit', START + 2000, [circle(0.2), circle(0.3), circle(0.4)]), phase: 2, dt: 700, fields: ['act', 'atk'] },
+    // the Hydra (C9c): phase 1's Neon Darts turn the body and lunge the right head; the turn and the
+    // head's beat (its jaw, charge and aim) play on over the transition to the beat's end, 1 s after
+    // impactAt (the art's yawTrack), the transition's own turn being none (p1 to p2's start)
+    { name: 'the Hydra\'s Neon Darts, phase 2 0.7 s in', boss: 'hydra', base: [], atk: one(1, 'neon_darts', START + 2000, [strip(0.75)]), phase: 2, dt: 700, fields: ['yaw', 'face', 'pose.yaw', 'pose.heads.2'], endAt: START + 2000 + WEAPONS.neon_darts.leadMs + 1000 },
   ];
   for (const C of cases) {
     const a = C.atk.a, ph = { kind: 'phase', phase: C.phase, at: a.t0 + C.dt };
     const un = scriptOf(C.boss, [...C.base, C.atk]), only = scriptOf(C.boss, [...C.base, ph]), cut = scriptOf(C.boss, [...C.base, C.atk, ph]);
-    // the uncut beat's end: its last moment with a field of its own
-    let end = a.t0;
-    for (let tm = a.t0; tm < a.t0 + 6000; tm += 2) if (C.fields.some((f) => f !== 'act' && artPoseAt(un, tm)[f] !== undefined)) end = tm;
+    // the uncut beat's end: its last moment with a field of its own (or the case's own end, for a
+    // beat whose fields are always there: the Hydra's yaw and heads)
+    let end = C.endAt !== undefined ? C.endAt : a.t0;
+    if (C.endAt === undefined) for (let tm = a.t0; tm < a.t0 + 6000; tm += 2) if (C.fields.some((f) => f !== 'act' && artPoseAt(un, tm)[f] !== undefined)) end = tm;
     assert.ok(end > ph.at + 100, `${C.name}: the uncut beat ends ${end - a.t0} ms after t0, before the phase change cuts in`);
     let fell = 0;
     for (let tm = a.t0; tm <= end; tm += 2) {
       const c = artPoseAt(cut, tm), u = artPoseAt(un, tm);
-      for (const f of C.fields) assert.deepEqual(c[f], u[f], `${C.name}: ${f} at ${tm - a.t0} ms after t0 is not the uncut beat's`);
+      for (const f of C.fields) assert.deepEqual(field(c, f), field(u, f), `${C.name}: ${f} at ${tm - a.t0} ms after t0 is not the uncut beat's`);
       if (C.falls && c.act === 'fly') {
         fell++;
         assert.ok(c.aim && poseAt(cut, tm).key.startsWith('fly-'), `${C.name}: falling at ${tm - a.t0} ms without the laser, or not in the air (${poseAt(cut, tm).key})`);
@@ -777,6 +903,60 @@ t('at one moment an attack that moves the body goes first', () => {
   const alone = scriptOf('cratermaw', [drill]), both = scriptOf('cratermaw', [spit, drill]);
   assert.equal(artPoseAt(alone, t0 - 1).act, 'move', 'not trundling when the records come');
   for (let tm = t0 - 100; tm < t0 + 6000; tm += 10) assert.deepEqual(plain(artPoseAt(both, tm)), plain(artPoseAt(alone, tm)), `the pose ${tm - t0} ms after the two records is not the drill's alone`);
+});
+
+// ---- 15. the Hydra's beats where the art shows one case (C9c, the DERIVED list) -------------------
+// Phase 1's Neon Darts: the side head on the strip's side fires and the whole upper body turns 0.3
+// toward it (the art's two salvos); strips at both sides fire both side heads with no turn. Phase 2's:
+// the near head as the run faces (the art's left head facing right; the right one looking back). The
+// Glitch Missiles: each side head with a circle on its side plays the art's volley. The EMP Pulse: the
+// middle head charged fully at the pulse, pitched up. A phase 3 on the cable: the body runs back and
+// coils, then the heads blast off their necks at 1.2 s and fly to the swarm's start by 2 s. The
+// Overlord's Laser Grid: the crown's sway settled to a fifth.
+t('the Hydra\'s beats are its art\'s, where the art shows one case', () => {
+  const strip = (x01) => ({ k: 'strip', x0: X(x01) - 900, x1: X(x01) + 900 });
+  const rec = (weapon, t0, markers) => ({ kind: 'atk', a: { id: t0, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: 1, targets: ['aa'] } });
+  const H = (s, tm) => artPoseAt(s, tm).pose;
+  const fires = (h) => h.jaw >= 0.5;
+  const t0 = START + 2000, at = t0 + WEAPONS.neon_darts.leadMs;
+  for (const [x, head, yaw] of [[0.75, 2, 0.3], [0.2, 0, -0.3], [-0.6, 0, -0.3], [1.4, 2, 0.3]]) {
+    const p = H(scriptOf('hydra', [rec('neon_darts', t0, [strip(x)])]), at);
+    assert.ok(fires(p.heads[head]) && !fires(p.heads[2 - head]) && Math.abs(p.yaw - yaw) < 1e-9, `phase-1 darts at ${x}: head ${head} fires and the body turns ${yaw} (${JSON.stringify({ yaw: p.yaw, jaws: p.heads.map((q) => q.jaw) })})`);
+  }
+  const both = H(scriptOf('hydra', [rec('neon_darts', t0, [strip(0.15), strip(0.85)])]), at);
+  assert.ok(fires(both.heads[0]) && fires(both.heads[2]) && Math.abs(both.yaw) < 1e-12, 'darts at both sides: both side heads fire and the body does not turn');
+  // thrown only while the body is free (the framework's rule): darts in a phase change's move are not shown
+  const busy = scriptOf('hydra', [{ kind: 'phase', phase: 2, at: t0 - 500 }, rec('neon_darts', t0, [strip(0.75)])]);
+  const alone = scriptOf('hydra', [{ kind: 'phase', phase: 2, at: t0 - 500 }]);
+  for (let tm = t0; tm < at + 1000; tm += 25) assert.deepEqual(plain(artPoseAt(busy, tm)), plain(artPoseAt(alone, tm)), `darts in the transition move change the pose at ${tm - t0} ms`);
+  const p2 = { kind: 'phase', phase: 2, at: START };    // its loop from START + 2 s
+  for (const [dt, head] of [[3000, 0], [8500, 2]]) {
+    const s = scriptOf('hydra', [p2, rec('neon_darts', START + 2000 + dt, [strip(0.5)])]);
+    const p = H(s, START + 2000 + dt + 1500);
+    assert.ok(fires(p.heads[head]) && !fires(p.heads[2 - head]), `phase-2 darts ${dt} ms into the run: head ${head} fires (${p.heads.map((q) => q.jaw)})`);
+  }
+  const p3 = { kind: 'phase', phase: 3, at: START };    // its loop from START + 2 s
+  const tm = START + 5000, sig = 2.35 / 1.5;
+  for (const [xs, heads] of [[[0.1, 0.2], [0]], [[0.8], [2]], [[0.2, 0.9], [0, 2]]]) {
+    const p = H(scriptOf('hydra', [p3, rec('glitch_missiles', tm, xs.map((x) => ({ k: 'circle', x: X(x), r: 800 })))]), tm + (0.45 / sig) * 1000);
+    for (const i of [0, 2]) assert.equal(fires(p.heads[i]), heads.includes(i), `missiles at ${xs}: head ${i}`);
+  }
+  const emp = H(scriptOf('hydra', [p3, rec('emp_pulse', tm, [strip(0.5)])]), tm + 1500);
+  assert.ok(emp.heads[1].charge > 0.99 && Math.abs(emp.heads[1].wp - 0.05) < 0.01 && emp.heads[1].thrust > 1.39, `the EMP Pulse at the pulse: ${JSON.stringify(emp.heads[1])}`);
+  // phase 3 while far out on the cable (the p2 loop 6 s in, at the run's far end)
+  const cable = scriptOf('hydra', [p2, { kind: 'phase', phase: 3, at: START + 8000 }]);
+  const b0 = H(cable, START + 7999);
+  assert.ok(b0.blend === 1 && b0.heads.every((q) => !q.off), 'not out on the cable when phase 3 comes');
+  const mid = H(cable, START + 8000 + 1199), off = H(cable, START + 8000 + 1201), end = H(cable, START + 10000), loop = H(cable, START + 10001);
+  assert.ok(mid.blend < 1e-4 && mid.heads.every((q) => !q.off), `coiled with its heads on by 1.2 s: ${mid.blend}`);
+  assert.ok(off.heads.every((q) => q.off && q.thrust < 0.05), 'the heads blast off at 1.2 s');
+  for (let i = 0; i < 3; i++) for (const f of ['wx', 'wy', 'wz', 'wp', 'thrust']) assert.ok(Math.abs(end.heads[i][f] - loop.heads[i][f]) < 0.05, `head ${i} reaches the swarm's ${f} by 2 s (${end.heads[i][f]} vs ${loop.heads[i][f]})`);
+  assert.equal(poseAt(cable, START + 10001).key.startsWith('swarm-'), true);
+  // the Overlord's grid settles its sway
+  const mg = scriptOf('hydra', [{ kind: 'mega', at: START }, rec('laser_grid', START + 6000 + 2500, [line(0.58, 1)])]);
+  const sway = (te) => 0.24 * Math.sin((2 * Math.PI * te) / 12);
+  const free = artPoseAt(mg, START + 6000 + 2000).yaw, held = artPoseAt(mg, START + 6000 + 2500 + 1500 + 1000).yaw;
+  assert.ok(Math.abs(free - sway(2)) < 1e-9 && Math.abs(held - sway(5) * 0.2) < 1e-9, `the sway is not free before the grid (${free} vs ${sway(2)}) or not settled to a fifth in it (${held} vs ${sway(5) * 0.2})`);
 });
 
 process.exit(failed ? 1 : 0);

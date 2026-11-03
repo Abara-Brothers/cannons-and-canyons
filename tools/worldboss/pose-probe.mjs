@@ -9,9 +9,10 @@
 // shared/ files that Track A edits: RL-6), after checking its sha1 against
 // that checkpoint's checkpoints.txt, into headless Chrome, and plays the
 // phase views p1, p2, p3 and the mega view of its own scene() at 30 frames a
-// second for one 12 s loop each (1 ms after each frame's start, so that no
-// sample sits on a beat's edge, where floating point could put the art and
-// the script on opposite sides of it), at 874 x 402, labels off, normal motion,
+// second for one loop each (12 s; the Hydra's phase 1, 10 s), 1 ms after
+// each frame's start (so that no sample sits on a beat's edge, where
+// floating point could put the art and the script on opposite sides of
+// it), at 874 x 402, labels off, normal motion,
 // standing on the game's own arena ground (public/wb/arena-ground.js, the
 // approved ground moved into the game). The module's WB_POSE_PROBE hook
 // (Plan P, P2) hands over the pose s each frame draws the boss with.
@@ -39,7 +40,7 @@
 //   - facing (the view's near side), hidden (burrow >= 1), r01 = heightPx /
 //     2 / h (ruling C9-F5).
 // The page's derivation reads each boss's own rig (its parts, as its draw
-// returns them); C9c-C9e add the bosses still to come with their views.
+// returns them); C9d-C9e add the bosses still to come with their views.
 // Cratermaw: a size changes only the body height H, and the rig scales
 // every offset from (x, groundY - alt) by H, so the page also draws every
 // pose at S and L and checks that their derived poses are M's rescaled by
@@ -59,6 +60,14 @@
 // directions and boss-unit lengths are kept. Its perspective camera scales
 // a size about no single point, so the page draws every pose at S, M and L
 // and the fixture keeps all three.
+//
+// The Neon Hydra (C9c): its scenes build the body pose P themselves and the
+// module's pass-through (poseS) hands over P, in the view's pixels; the page
+// moves it to the world frame (window.__probeHydra, below) and places the
+// parts with the module's own rigOf. Its size rule is the module's own
+// drawPose (the whole pose scaled about its ground point), so the fixture
+// keeps M, the page checks every pose at S and L against the rig, and the
+// test derives S and L from M the same way.
 //
 // Each view's timeline, the records that reproduce it (phase starts and
 // attack moments), is written beside its samples. The attack moments are the
@@ -202,6 +211,57 @@ const BOSSES = {
           { weapon: 'claw_mortar', a: 5.4, i: 7.35, markers: [{ k: 'circle', x01: 0.88 }, { k: 'circle', x01: 0.95 }] },
         ],
         edges: [],
+      },
+    },
+  },
+  // The Neon Hydra (C9c). Its scenes build their own body poses P (battleP and overlordPose, the heads
+  // aimed by applyAim, the cable run) and the module's QA pass-through (poseS, P2) hands over P itself,
+  // in the view's pixels. Every attack moves the heads only, but the views' own beats set P.act 'idle'
+  // throughout, so there are no act edges: each timeline record instead names [moment, head], where the
+  // head it fires opens its jaw or charges (jaw or charge 0.5 or more), checked against the poses.
+  hydra: {
+    file: 'boss-hydra.js', arena: 'skyline', sizes: 'pose', extras: [],
+    anchor: '  (window.WB_BOSSES = window.WB_BOSSES || {}).hydra = BOSS;\n',
+    inject: '  globalThis.__WB_PROBE_RIG_HYDRA = { rigOf, pj, xfP, applyAim, cache, groundSig, HYDRA, OVER, EYE, PITCH, HORIZ, HEIGHTS, SIZE_MUL };\n',
+    views: {
+      // viewP1 (boss-hydra.js:2712-2756, a 10 s loop): Neon Darts by the right head (2) at the strip 0.69-0.79, the first dart
+      // landing at 3.4, and by the left head (0) at 0.11-0.21, landing at 7.1 (addSalvo); the whole upper body turns toward each
+      // from 1.8 s before its landing to 1.0 s after (yawTrack [1.6, 4.4, 0.3], [5.3, 8.1, -0.3]). The middle head's hiss at
+      // 8.1-9.2 is the view's own beat, not a weapon.
+      p1: {
+        T: 10, loop: 10, phase: 1, mega: false,
+        timeline: [
+          { weapon: 'neon_darts', a: 1.6, i: 3.4, markers: [{ k: 'strip', x01: [0.69, 0.79] }], check: [3.4, 2] },
+          { weapon: 'neon_darts', a: 5.3, i: 7.1, markers: [{ k: 'strip', x01: [0.11, 0.21] }], check: [7.1, 0] },
+        ],
+      },
+      // viewP2 (:2757-2874): the 12 s cable run; Neon Darts by the left head (0: the near one, as the run faces right) at
+      // 0.815-0.905, its red strip from 5.25 (1.5 s before the first dart, drawSalvos), landing at 6.75. The spark snakes are
+      // minions, not the boss's pose.
+      p2: {
+        T: 24, loop: 12, phase: 2, mega: false,
+        timeline: [{ weapon: 'neon_darts', a: 5.25, i: 6.75, markers: [{ k: 'strip', x01: [0.815, 0.905] }], check: [6.75, 0] }],
+      },
+      // viewP3 (:2876-2983): Glitch Missiles, two from the left head (launched 0.95 and 1.3, each landing 1.9 s later; its jaw
+      // opening from 0.45 s before the first launch) on the circles 0.05 and 0.215, and two from the right head (4.0, 4.35) on
+      // 0.73 and 0.935; the EMP Pulse charging the middle head from its strip at 6.6 to the pulse at 8.1 (emp.t0, emp.t1).
+      p3: {
+        T: 24, loop: 12, phase: 3, mega: false,
+        timeline: [
+          { weapon: 'glitch_missiles', a: 0.5, i: 2.85, markers: [{ k: 'circle', x01: 0.05 }, { k: 'circle', x01: 0.215 }], check: [0.95, 0] },
+          { weapon: 'glitch_missiles', a: 3.55, i: 5.9, markers: [{ k: 'circle', x01: 0.73 }, { k: 'circle', x01: 0.935 }], check: [4.0, 2] },
+          { weapon: 'emp_pulse', a: 6.6, i: 8.1, markers: [{ k: 'strip', x01: [0.26, 0.74] }], check: [8.1, 1] },
+        ],
+      },
+      // viewMega (:3054-3133): two Laser Grids, the eight side heads charging from their red lines (2.4, 8.0) to the beams 1.5 s
+      // later (3.9, 9.5) and sweeping to 5.5 and 11.1; the crown's slow sway settles from 0.4 s before the lines (2.0, 7.6) to
+      // 0.5 s after the sweep. The lines run from the heads' mouths to the roofs (beamX at the beams' start).
+      mega: {
+        T: 12, loop: 12, phase: null, mega: true,
+        timeline: [
+          { weapon: 'laser_grid', a: 2.0, i: 3.9, markers: [{ k: 'line', x01: [0.58, 0.58] }, { k: 'line', x01: [0.96, 0.96] }, { k: 'line', x01: [0.42, 0.42] }, { k: 'line', x01: [0.04, 0.04] }], check: [3.9, 0] },
+          { weapon: 'laser_grid', a: 7.6, i: 9.5, markers: [{ k: 'line', x01: [0.58, 0.58] }, { k: 'line', x01: [0.96, 0.96] }, { k: 'line', x01: [0.42, 0.42] }, { k: 'line', x01: [0.04, 0.04] }], check: [9.5, 8] },
+        ],
       },
     },
   },
@@ -485,6 +545,141 @@ window.__probeScorpion = (arena, view, T, n, loop) => {
     out.push({ tau: ((t % loop) + loop) % loop, mega: !!e.mega, a: deep(a), d: d.map(deep) });
   }
   return out;
+};
+// The Neon Hydra's view poses (C9c), normalised and derived: rows of {tau, mega, a, d} (d at the view's own
+// size, M, or the mega form's). The module's QA pass-through hands over the scene's own body pose P (poseS)
+// in the view's pixels; normalised (C9-F1) to the WORLD frame: its ground point (x, G) at the same frame
+// fractions, every other pixel value (the cable run's and the cables' ends, sags and lengths) its offset
+// from it times f = U / u (u the pose's own tank height, poseS: the body at its approved tank heights in
+// the world, the mega view's eased camera left to the fight's), and k with it; design units (the heads'
+// offsets and flight positions, the spire) as they are. P.t, the scene's loop time, is the scene's own
+// clock t instead: the module's bobs and breathing (rigOf, coilPt) read it, and a fight's clock runs on
+// through the demo loop's wrap. A dart's head is aimed by applyAim from where the rig has it, so it is
+// aimed again at that clock with the module's own applyAim and the scene's own stage: the aimed heads
+// (lunge and aimX, from salvoHeadOv over a head with no offsets of its own) are first re-aimed at the
+// scene's loop time and must give the scene's heads exactly. Its camera is the default one at (x, G, k) (checked), so it is left out,
+// as rigOf then makes it; the mega view's eye distance differs (kRef), carried as camO. hp and stage are
+// the drawing page's; act and phase are the pose's own fields (s.act, s.phase); a head's lunge and aimX
+// are spent by applyAim (its dhd, dp, dx, dy, dz), so each head is kept as the fields rigOf reads, every
+// one present (0 or false where the scene sets none). Every part frame is the C9/C10 contract of ruling
+// C9-F4, written out in public/wb/boss-script.js: the body from the collar (the rig's R.C, where the
+// necks join, at half the hydra's height) up the world's vertical; each head from its origin (xf.o) along
+// its forward axis (one head unit); scale the perspective factor at the joint. The weak spot is the middle
+// head's core (rigOf's H.core) inside the circle round its gold diamond, half its length (CORE_PTS 5.4 to
+// 13.8 head units, :1234) at the head's own scale H.hs.
+window.__probeHydra = (arena, view, T, n, loop, checks) => {
+  const FW = ${FW}, FH = ${FH}, WW = 12000, WH = 5520, U = Math.min(WH * 0.08, WW * 0.0368);
+  const B = window.WB_BOSSES.hydra, R = globalThis.__WB_PROBE_RIG_HYDRA, G = window.__groundY01;
+  const r6 = (v) => Math.round(v * 1e6) / 1e6;
+  const deep = (v) => (Array.isArray(v) ? v.map(deep) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : typeof v === 'number' ? r6(v) : v);
+  const o = { reduced: false, labels: false, ground: (x01) => G(arena, x01) };
+  // A field the probe does not know would go unchecked: it stops the run instead.
+  const KNOWN_S = new Set(['t', 'x', 'groundY', 'u', 'face', 'yaw', 'phase', 'act', 'hp', 'reduced', 'pose', 'size']);
+  const KNOWN_P = new Set(['x', 'G', 'k', 't', 'yaw', 'look', 'phase', 'act', 'hp', 'reduced', 'blend', 'cab', 'rig', 'neon', 'spire', 'cam', 'stage', 'cables', 'cableFade', 'flare', 'heads']);
+  const KNOWN_H = new Set(['dx', 'dy', 'dz', 'dhd', 'dp', 'jaw', 'charge', 'thrust', 'off', 'wx', 'wy', 'wz', 'whd', 'wp', 'lunge', 'aimX']);
+  const cv = document.createElement('canvas');
+  const capture = (t) => {
+    cv.width = FW; cv.height = FH;
+    const got = [];
+    window.WB_POSE_PROBE = got;
+    try { B.scene(cv.getContext('2d'), FW, FH, t, view, o); } finally { window.WB_POSE_PROBE = null; }
+    if (got.length !== 1) throw new Error(view + ' t ' + t + ': ' + got.length + ' probe entries, not 1');
+    if (got[0].id !== 'hydra') throw new Error(view + ' t ' + t + ': an entry of ' + got[0].id);
+    return got[0];
+  };
+  const headN = (h) => {
+    for (const k of Object.keys(h)) if (!KNOWN_H.has(k)) throw new Error(view + ': a head has a field the probe does not know: ' + k);
+    const q = { dx: h.dx || 0, dy: h.dy || 0, dz: h.dz || 0, dhd: h.dhd || 0, dp: h.dp || 0, jaw: h.jaw || 0, charge: h.charge || 0, thrust: h.thrust || 0, off: !!h.off };
+    if (h.off) Object.assign(q, { wx: h.wx, wy: h.wy, wz: h.wz, whd: h.whd, wp: h.wp || 0 });
+    return q;
+  };
+  const scene = () => R.cache.get(view + '|' + FW + '|' + FH + '|0|' + R.groundSig(o));   // the scene's layout, cached by its first draw
+  const OFFS = ['dx', 'dy', 'dz', 'dhd', 'dp'];
+  // the heads aimed at the scene's clock tScene (the scene aimed them at P.t, its loop time)
+  const reaim = (P, tScene) => {
+    if (!P.heads.some((h) => h.lunge && h.aimX != null && !h.off)) return P.heads;
+    const sc = scene();
+    if (!sc) throw new Error(view + ': no cached scene to aim with');
+    const pre = P.heads.map((h) => {
+      if (!(h.lunge && h.aimX != null && !h.off)) return h;
+      const q = Object.assign({}, h);
+      for (const f of OFFS) delete q[f];
+      return q;
+    });
+    const again = R.applyAim(P, R.HYDRA, pre, sc);
+    again.forEach((h, i) => { for (const f of [...OFFS, 'jaw', 'charge']) if ((h[f] || 0) !== (P.heads[i][f] || 0)) throw new Error(view + ': head ' + i + ' re-aimed at the loop time is not the scene\'s (' + f + ')'); });
+    return R.applyAim(Object.assign({}, P, { t: tScene }), R.HYDRA, pre, sc);
+  };
+  const art = (e, tScene) => {
+    const s = e.s, P = s.pose;
+    for (const k of Object.keys(s)) if (!KNOWN_S.has(k)) throw new Error(view + ': the pose has a field the probe does not know: ' + k);
+    for (const k of Object.keys(P)) if (!KNOWN_P.has(k)) throw new Error(view + ': the body pose has a field the probe does not know: ' + k);
+    const heads = e.mega ? P.heads : reaim(P, tScene);
+    const C = P.cam;
+    if (!(C.x === P.x && C.G === P.G && C.k === P.k && Math.abs(C.cp - Math.cos(R.PITCH)) < 1e-15 && C.oc === 1 && C.os === 0 && C.yh === R.HORIZ)) throw new Error(view + ': the camera is not the default one at the pose');
+    if (!e.mega && Math.abs(C.D - R.EYE * P.k) > 1e-9) throw new Error(view + ': the camera\'s eye is not the default one');
+    const f = U / s.u, X0 = (P.x / FW) * WW, G0 = (P.G / FH) * WH;
+    const X = (x) => X0 + (x - P.x) * f, Y = (y) => G0 + (y - P.G) * f;
+    const cb = (c) => ({ ax: X(c.ax), ay: Y(c.ay), bx: X(c.bx), by: Y(c.by), sag: c.sag * f });
+    const Pw = { t: tScene, x: X0, G: G0, k: P.k * f, yaw: P.yaw, look: P.look, blend: P.blend,
+      cab: P.cab ? Object.assign(cb(P.cab), { xh: X(P.cab.xh), dir: P.cab.dir, L: P.cab.L * f, lam: P.cab.lam * f, slide: P.cab.slide * f }) : null,
+      rig: P.rig, neon: P.neon, spire: Object.assign({}, P.spire), cables: P.cables ? P.cables.map(cb) : null, cableFade: P.cableFade, reduced: P.reduced, heads: heads.map(headN) };
+    if (P.flare !== undefined) Pw.flare = P.flare;
+    if (e.mega) Pw.camO = { kRef: (C.D / R.EYE) * f };
+    const a = { t: tScene, x01: P.x / FW, groundY01: P.G / FH, face: s.face, yaw: s.yaw, act: s.act, pose: Pw };
+    if (s.phase !== undefined) a.phase = s.phase;
+    if (s.size !== undefined) a.size = s.size;
+    return a;
+  };
+  // the size rule: drawPose (:3585-3594) scales the whole pose about its ground point, here as a pose
+  const sized = (P, q) => {
+    const X = (x) => P.x + (x - P.x) * q, Y = (y) => P.G + (y - P.G) * q;
+    const cb = (c) => ({ ax: X(c.ax), ay: Y(c.ay), bx: X(c.bx), by: Y(c.by), sag: c.sag * q });
+    const out = Object.assign({}, P, { k: P.k * q, cab: P.cab ? Object.assign(cb(P.cab), { xh: X(P.cab.xh), dir: P.cab.dir, L: P.cab.L * q, lam: P.cab.lam * q, slide: P.cab.slide * q }) : null, cables: P.cables ? P.cables.map(cb) : null });
+    if (P.camO) out.camO = { kRef: P.camO.kRef * q };
+    return out;
+  };
+  const derive = (a, mega, q) => {
+    const Pw = q === 1 ? a.pose : sized(a.pose, q);
+    const rig = R.rigOf(Object.assign({}, Pw), mega ? R.OVER : R.HYDRA), C = rig.C3;
+    const up = R.pj(C, rig.C.w[0], rig.C.w[1] + 1, rig.C.w[2], {});
+    const body = [rig.C.x / WW, rig.C.y / WH, Math.atan2(up.y - rig.C.y, up.x - rig.C.x), rig.C.s];
+    const idx = mega ? [3, 4, 5] : [0, 1, 2];
+    const head = (i) => { const H = rig.heads[i], p = R.xfP(H.xf, [1, 0, 0]), e = R.pj(C, p[0], p[1], p[2], {}); return [H.x / WW, H.y / WH, Math.atan2(e.y - H.y, e.x - H.x), H.s]; };
+    const Hm = rig.heads[idx[1]];
+    return { x01: body[0], y01: body[1], facing: a.face, hidden: false, body, headL: head(idx[0]), headM: head(idx[1]), headR: head(idx[2]),
+      weak: [Hm.core.x / WW, Hm.core.y / WH, (((13.8 - 5.4) / 2) * Hm.hs) / WH], base: [Pw.x / WW, Pw.G / WH] };
+  };
+  const nums = (d) => [d.x01, d.y01, ...d.body, ...d.headL, ...d.headM, ...d.headR, ...d.weak];
+  const out = [];
+  let sizeErr = 0;
+  for (let i = 0; i < n; i++) {
+    const t = T + i / ${FPS} + 0.001;
+    const e = capture(t);
+    const a = art(e, t), d = derive(a, e.mega, 1);
+    // S and L: M's offsets from the ground point times the size ratio (drawPose's own rule), checked
+    // against the module's rig drawn at that size
+    if (!e.mega) {
+      const mn = nums(d);
+      for (const z of ['S', 'L']) {
+        const q = R.SIZE_MUL[z] / R.SIZE_MUL.M, qn = nums(derive(a, false, q));
+        const exp = mn.map((v, j) => {
+          if (j === 0 || j === 2 || j === 6 || j === 10 || j === 14 || j === 18) return d.base[0] + q * (v - d.base[0]);
+          if (j === 1 || j === 3 || j === 7 || j === 11 || j === 15 || j === 19) return d.base[1] + q * (v - d.base[1]);
+          if (j === 20) return v * q;                    // the weak spot's radius
+          return v;                                      // rot and scale
+        });
+        for (let j = 0; j < qn.length; j++) sizeErr = Math.max(sizeErr, Math.abs(qn[j] - exp[j]));
+      }
+    }
+    out.push({ tau: ((t % loop) + loop) % loop, mega: !!e.mega, a: deep(a), d: deep(d) });
+  }
+  // the timeline's moments agree with the poses: the head each record names fires there
+  for (const [tc, hi] of checks) {
+    const h = capture(T + tc).s.pose.heads[hi];
+    if (!((h.jaw || 0) >= 0.5 || (h.charge || 0) >= 0.5)) throw new Error(view + ': at ' + tc + ' s head ' + hi + ' does not fire (jaw ' + h.jaw + ', charge ' + h.charge + ')');
+  }
+  return { out, sizeErr, r01: R.HEIGHTS[view === 'mega' ? 'mega' : 'M'] * U / 2 / WH };
 };`;
 await ev(IN_PAGE);
 
@@ -519,6 +714,28 @@ async function probeDrawn(id, def, fixture) {
   fixture.sizes = { rule: 'each size drawn: derivedSizes lists the sizes whose derived columns follow the art columns in each row, in that order (the mega form: its own)' };
   fixture.source.extras = def.extras.map((x) => ({ file: `.superpowers/sdd3/wb-preview/.qa/p0/ckpt/${x.ckpt}/shared/${x.file}`, sha1: pinned.get(`${x.ckpt}/${x.file}`) }));
 }
+// A boss whose module draws a scene's own pose (the Hydra, s.pose): rows [tau, ...art (null where the pose
+// has no such field), ...derived at M (the mega form: its own)]; S and L are M rescaled about the ground
+// point, the module's own rule (drawPose), checked against its rig at each size.
+const DERIVED_POSE = ['x01', 'y01', 'facing', 'hidden', ...['body', 'headL', 'headM', 'headR'].flatMap((p) => ['x01', 'y01', 'rot', 'scale'].map((k) => `${p}.${k}`)), 'weak.x01', 'weak.y01', 'weak.r01'];
+async function probePose(id, def, fixture) {
+  let sizeErr = 0;
+  for (const [view, V] of Object.entries(def.views)) {
+    const checks = V.timeline.map((r) => r.check);
+    const r = await ev(`window.__probeHydra(${JSON.stringify(def.arena)}, ${JSON.stringify(view)}, ${V.T}, ${V.loop * FPS}, ${V.loop}, ${JSON.stringify(checks)})`);
+    sizeErr = Math.max(sizeErr, r.sizeErr);
+    const samples = r.out;
+    if (samples.some((x) => x.mega !== V.mega)) throw new Error(`${id} ${view}: an entry of the wrong form`);
+    const artCols = [...new Set(samples.flatMap((x) => Object.keys(x.a)))];
+    const rows = samples.map((x) => [x.tau, ...artCols.map((k) => (x.a[k] === undefined ? null : x.a[k])),
+      x.d.x01, x.d.y01, x.d.facing, x.d.hidden, ...x.d.body, ...x.d.headL, ...x.d.headM, ...x.d.headR, ...x.d.weak]);
+    const timeline = V.timeline.map(({ check: _, ...rest }) => rest);
+    fixture.views[view] = { loop: V.loop, T: V.T, phase: V.phase, mega: V.mega, timeline, r01: r.r01, artCols, derivedCols: DERIVED_POSE, rows };
+    console.log(`  ${id} ${view}: ${samples.length} poses`);
+  }
+  if (!(sizeErr < 1e-9)) throw new Error(`${id}: S and L are not M rescaled about the ground point (largest error ${sizeErr})`);
+  fixture.sizes = { rule: 'S and L: the module\'s own drawPose scales the whole pose about its ground point (x01, groundY01) by SIZE_MUL[size] / SIZE_MUL.M: every position is M\'s offset from it times that ratio; r01 and the weak radius times that ratio; rot and scale unchanged', largestError: sizeErr };
+}
 for (const id of ids) {
   const def = BOSSES[id];
   const fixture = {
@@ -529,6 +746,12 @@ for (const id of ids) {
     sizes: null,
     views: {},
   };
+  if (def.sizes === 'pose') {
+    await probePose(id, def, fixture);
+    writeFileSync(join(OUT, `${id}.json`), JSON.stringify(fixture) + '\n');
+    console.log(`wrote test/fixtures/wb-pose-probe/${id}.json (S/L rescale error ${fixture.sizes.largestError.toExponential(2)})`);
+    continue;
+  }
   if (def.sizes === 'drawn') {
     await probeDrawn(id, def, fixture);
     writeFileSync(join(OUT, `${id}.json`), JSON.stringify(fixture) + '\n');

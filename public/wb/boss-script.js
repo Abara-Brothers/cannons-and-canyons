@@ -45,16 +45,21 @@
 // view.
 //   x01, y01  the body centre: Cratermaw's rig's body point (0, -50, 0) as
 //             drawn, the idle and move bob included; the Scorpion's body
-//             frame's origin (the chassis centre) as drawn.
+//             frame's origin (the chassis centre) as drawn; the Hydra's
+//             collar (the rig's R.C, the rise's end where the necks join:
+//             half the hydra's height above its roof when coiled, at the
+//             head of the body on the cable run).
 //   r01       half the body height over the frame height: heightPx / 2 / h.
 //   facing    1 or -1: the side of the boss nearest the viewer (the rig's
 //             near flank; the Scorpion's +z, its left, gives 1), which flips
-//             as a turn passes the front view.
+//             as a turn passes the front view; the Hydra's the side its yaw
+//             turns it to (poseS's face: -1 for a yaw below 0).
 //   plane     'behind' while the art draws the boss behind the play terrain
 //             (the Scorpion on the cave's wall and roof, its s.back), else
 //             'play'. Hit where it is drawn: the parts are as projected.
 //   hidden    burrowed: fully under the ground (burrow 1), drawn as nothing
-//             but the burrowing mound, and never hit. The Scorpion never is.
+//             but the burrowing mound, and never hit. The Scorpion and the
+//             Hydra never are (the Hydra is always on the play plane).
 //   key       the hit volumes' pose key (C10): 'mega-' in the mega form,
 //             then 'burrow' while sunk at all, else the act, then '-r' or
 //             '-l' for facing; the volumes of each key are fitted in it. The
@@ -62,7 +67,10 @@
 //             while its root's up is more than 60 degrees from the world's,
 //             'roof-' from 120 degrees (pointing down), as it is seen from
 //             the side or from its back there; none on the floor or in the
-//             air ('fly').
+//             air ('fly'). The Hydra's (whose act the approved views keep
+//             'idle' throughout) names its shape before the act: 'cable-'
+//             while its body is on the cable run (blend 0.5 or more),
+//             'swarm-' while its heads fly; the Overlord's is 'mega-' alone.
 //   parts     one frame per part (PARTS), the C9/C10 contract C10's qaPart
 //             inverts: origin = the part's joint projected as drawn (x01,
 //             y01); rot = the canvas angle (y down, atan2(dy, dx)) of the
@@ -83,6 +91,14 @@
 //                 own); clawL / clawR (the rig's claw sd 0 / 1, on its +z
 //                 left / -z right): joint the shoulder, bone to the fixed
 //                 finger's tip.
+//               The Hydra (its camera's perspective s at the joint, pj)
+//                 body: joint the collar, bone up the world's vertical (the
+//                 collar ring's own up); headL / headM / headR (the rig's
+//                 heads 0 / 1 / 2, x -33 / 0 / +33 before the yaw; the
+//                 Overlord's 3 / 4 / 5, its own magenta-spined three, the six
+//                 braided necks' heads having no part of their own): joint
+//                 the head's origin (xf.o), on its neck or flying, bone one
+//                 head unit along its forward axis.
 // artPoseAt gives the pose the module draws, in its own field names.
 // Cratermaw: x01 / groundY01 for the ground point (frame fractions) and alt
 // in tank heights; the drawing side adds x = x01 w, groundY = groundY01 h,
@@ -96,7 +112,13 @@
 // camera, whose origin is the ground at the frame's middle; the mega form is
 // drawn at size S twice over (drawMega), so its size is 'S' (poseAt keeps
 // the fight's); the drawing side adds cam (its own camera on that origin),
-// u, hp and reduced. C10's pixel test draws it.
+// u, hp and reduced. The Hydra: poseS's own shape, t, x01 / groundY01 (the
+// ground point), face, yaw, act, phase, size (none in the mega form) and
+// pose, the scene's body pose P at the world frame (12,000 x 5,520 px, size
+// M's scale or the Overlord's; its art below); the drawing side passes it to
+// draw / drawMega as s.pose with x, groundY, u and size (the module's
+// pass-through scales it there) and sets pose.hp on a copy. C10's pixel test
+// draws them.
 //
 // ---- The choreography (ruling C9-F2) ----------------------------------------------------------
 // The approved views are fixed-time demo loops; the fight has records. The
@@ -169,11 +191,32 @@
 // last one's): a thrown attack never moves the body. These go to the
 // owner at G1.
 //
+// The Neon Hydra (C9c): its loops are its views' (phase 1 coiled on the
+// spire, phase 2's 12 s cable run out and back, phase 3's heads flying round
+// the tower, the Overlord swaying), each attack beat held as a stand. Every
+// attack is thrown from where its heads are and moves the heads only (the
+// side heads' darts and missiles, the middle head's EMP charge, the eight
+// side heads' Laser Grid), never carrying the body anywhere; phase 1's darts
+// also turn the whole upper body toward their side, and the Laser Grid
+// settles the Overlord's sway (so both are in MOVES). They play over the
+// body as Regolith Spit does. Its bobs and breathing run on the fight's
+// clock, through the views' loop wraps (the approved demo loops restart
+// them); the Overlord's breathing crown on the time since its loop began.
+// DERIVED: phase 1's darts at strips on both sides (both side heads fire,
+// no turn) or at several on one; phase 2's darts from the near head as the
+// run faces (the art fires the left one facing right); the missiles from
+// each side head with a circle on its side (the art's volley of two
+// whatever the count); and the phase changes: an eased blend of the two
+// views' poses with their cables; off the cable it runs back along it to the
+// spire and climbs down onto the coil; into phase 3 its heads settle on
+// their necks, blast off them where they stand at 1.2 s and fly to the
+// swarm's start by 2 s.
+//
 // ---- Bosses moved so far ----------------------------------------------------------------------
-// Cratermaw (C9a) and the Crystal Scorpion (C9b). The Hydra, Stormwing and
-// the Warden are moved by C9c-C9e (ruling C9-F6); until then createScript
-// throws for them, so no fight can stand on a boss whose poses are not the
-// approved ones.
+// Cratermaw (C9a), the Crystal Scorpion (C9b) and the Neon Hydra (C9c).
+// Stormwing and the Warden are moved by C9d-C9e (ruling C9-F6); until then
+// createScript throws for them, so no fight can stand on a boss whose poses
+// are not the approved ones.
 
 import { WB_FX, WB_FW, WB_H, ENTRANCE_MS, TRANSITION_MS, MERGE_MS, BOSSES } from './wb-const.js';
 import { groundY01 } from './arena-ground.js';
@@ -190,16 +233,21 @@ const deepFreeze = (v) => {
 // Every attack that moves the boss or a part of it (spec 5.8; RL-40's
 // minimum, the art adding none for Cratermaw: its Regolith Spit and Orbital
 // Drill are thrown from where it stands; nor for the Scorpion: its Ceiling
-// Drop is in the minimum, and its other weapons are thrown). C9c-C9e add any
-// their art shows.
+// Drop is in the minimum, and its other weapons are thrown). The Hydra's art
+// adds two (C9c): its Neon Darts turn its whole upper body toward their side
+// in phase 1 (the coil twists, the collar and the heads swing round), and the
+// Laser Grid settles the Overlord's slow sway; its EMP Pulse (the minimum)
+// pitches the middle head, and its Glitch Missiles are thrown from where the
+// heads fly. C9d-C9e add any their art shows.
 export const MOVES = Object.freeze({
   drill_charge: true, moon_slam: true, undermine: true, crown_grinder: true,
   ceiling_drop: true, emp_pulse: true, carpet_bomb: true,
+  neon_darts: true, laser_grid: true,
 });
 
-// The parts that move on their own (spec 5.8; ruling C9-F4). Cratermaw's and
-// the Scorpion's are placed below; the others are named by the ruling's list
-// and placed by C9c-C9e.
+// The parts that move on their own (spec 5.8; ruling C9-F4). Cratermaw's, the
+// Scorpion's and the Hydra's are placed below; the others are named by the
+// ruling's list and placed by C9d-C9e.
 export const PARTS = deepFreeze({
   cratermaw: ['body', 'armR', 'armL'],
   scorpion: ['body', 'tail', 'clawL', 'clawR'],
@@ -255,7 +303,7 @@ const plans = new WeakMap();     // script -> {n, plan}
 
 export function createScript({ bossId, seed, openAt }, records = null) {
   if (!Object.prototype.hasOwnProperty.call(BOSSES, bossId)) throw new RangeError(`boss-script: unknown boss ${String(bossId)}`);
-  if (!IMPL[bossId]) throw new RangeError(`boss-script: the ${bossId}'s poses are not moved into the boss script yet (task C9c-C9e, ruling C9-F6)`);
+  if (!IMPL[bossId]) throw new RangeError(`boss-script: the ${bossId}'s poses are not moved into the boss script yet (task C9d-C9e, ruling C9-F6)`);
   if (!finite(openAt)) throw new TypeError(`boss-script: openAt is a time in ms, not ${String(openAt)}`);
   const script = {
     bossId, seed, openAt,
@@ -1747,6 +1795,552 @@ IMPL.scorpion = (() => {
   function weak(a) {
     const c = rigOf(a).core, po = c01(a.plateOpen || 0);
     return { x01: c.x / FW, y01: c.y / FH, r01: (c.r / FH) * (2.2 + 1.6 * po) / 2.2, exposed: po > 0 };
+  }
+  return { plan, art, derive, weak };
+})();
+
+// ======================================================================================
+// THE NEON HYDRA (C9c): moved from boss-hydra.js (P2 checkpoint, sha1
+// e100447497ee107ebff3593d2b34fc9ddaf0a89c; line numbers are that file's). Its
+// scenes build the body pose P (battleP, overlordPose, applyAim, the cable run)
+// in the pixels of the approved frame, 874 x 402, and draw it with drawSerpent
+// and drawOverlord. So does this, with the views' own pixel offsets (the cables
+// 10 px past the frame's edges, the run's far end at 0.82 of it), and then moves
+// P to the world frame (ruling C9-F1): its ground point at the same frame
+// fractions, every other pixel value its offset from that point times f = U / u
+// (u the pose's own tank height, poseS: the body at its approved tank heights),
+// design units (the heads' offsets and flight positions, the spire) as they
+// are. Only what places the body's collar, the heads and the core is moved: the
+// tube, the necks, the damage and the paint are the drawing's.
+// ======================================================================================
+IMPL.hydra = (() => {
+  const ARENA = BOSSES.hydra.arena;
+  const x01Of = (x) => (x - WB_FX) / FW;
+
+  // ---- the module's helpers (:56-82), as they are ----
+  const TAU = Math.PI * 2;
+  const env = (x, a, b, ra, rb) => (x < a || x > b ? 0 : Math.min(ra > 0 ? c01((x - a) / ra) : 1, rb > 0 ? c01((b - x) / rb) : 1));
+  const wrap = (t, P) => ((t % P) + P) % P;
+  const wrapA = (a) => a - TAU * Math.round(a / TAU);              // (:2560)
+
+  // ---- the 3D core (:236-286, 505-507): design units, x right, y UP, z toward the viewer ----
+  const PITCH = 0.25, EYE = 360, HORIZ = 44;
+  // mkCam without its light vectors, which shade only
+  function mkCam(x, G, k, o) {
+    o = o || {};
+    const pitch = o.pitch == null ? PITCH : o.pitch, orb = o.orbit || 0;
+    return { x, G, k, cp: Math.cos(pitch), sp: Math.sin(pitch), oc: Math.cos(orb), os: Math.sin(orb), orbit: orb, D: (o.eye || EYE) * (o.kRef || k), yh: o.yh == null ? HORIZ : o.yh };
+  }
+  // world point -> {x, y (px), s (perspective scale)}
+  function pj(C, X, Y, Z) {
+    const x1 = X * C.oc + Z * C.os, z1 = -X * C.os + Z * C.oc;
+    const cy = Y * C.cp - z1 * C.sp, cz = z1 * C.cp + Y * C.sp;
+    const s = C.D / (C.D - Math.min(cz * C.k, C.D * 0.8));
+    return { x: C.x + x1 * C.k * s, y: C.G - (C.yh + (cy - C.yh) * s) * C.k, s };
+  }
+  const norm3 = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+  const yawV = (v, c, s) => [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
+  const add3 = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const lerp3 = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+  function frame(hd, p) {
+    const cp = Math.cos(p), sp = Math.sin(p), ch = Math.cos(hd), sh = Math.sin(hd);
+    const F = [cp * ch, -sp, cp * sh], Uv = [sp * ch, cp, sp * sh];
+    return { F, U: Uv, L: cross3(F, Uv) };
+  }
+  const XF = (o, fr, sc) => ({ o, a: fr.F, b: fr.U, c: fr.L, sc });
+  const xfP = (xf, p) => [xf.o[0] + (xf.a[0] * p[0] + xf.b[0] * p[1] + xf.c[0] * p[2]) * xf.sc, xf.o[1] + (xf.a[1] * p[0] + xf.b[1] * p[1] + xf.c[1] * p[2]) * xf.sc, xf.o[2] + (xf.a[2] * p[0] + xf.b[2] * p[1] + xf.c[2] * p[2]) * xf.sc];
+
+  // ---- the species (:678-750): the S hydra's hood top 104 units above the roof ----
+  const HYDRA = {
+    top: 104,
+    coil: { R0: 27, R1: 17, y0: 7.6, y1: 40, turns: 2.25, w0: 8, w1: 15, rise: 52, lean: 4 },
+    tail: { len: 0.2 },
+    heads: [
+      { kind: 'side', p: [-33, 9, 6], hd: Math.PI - 0.36, pitch: 0.1, hs: 1.45 },
+      { kind: 'front', p: [0, 17, 2], hd: Math.PI / 2, pitch: 0.2, hs: 1.4 },
+      { kind: 'side', p: [33, 9, 6], hd: 0.36, pitch: 0.1, hs: 1.45 },
+    ],
+  };
+  const OVER = {
+    top: 208,
+    coil: { R0: 42, R1: 28, y0: 10, y1: 77, turns: 2.75, w0: 12, w1: 25, rise: 94, lean: 6 },
+    tail: { len: 0.16 },
+    heads: [
+      { kind: 'side', braid: 1, p: [-42, 64, -18], hd: Math.PI - 0.16, pitch: -0.2, hs: 1.5 },
+      { kind: 'side', braid: 1, p: [-84, 26, -12], hd: Math.PI - 0.04, pitch: 0.12, hs: 1.55 },
+      { kind: 'side', braid: 1, p: [-68, 50, 4], hd: Math.PI - 0.28, pitch: -0.06, hs: 1.6 },
+      { kind: 'side', p: [-58, 6, 14], hd: Math.PI - 0.46, pitch: 0.26, hs: 1.6 },
+      { kind: 'front', p: [0, 33, 4], hd: Math.PI / 2, pitch: 0.2, hs: 1.95 },
+      { kind: 'side', p: [58, 6, 14], hd: 0.46, pitch: 0.26, hs: 1.6 },
+      { kind: 'side', braid: 1, p: [68, 50, 4], hd: 0.28, pitch: -0.06, hs: 1.6 },
+      { kind: 'side', braid: 1, p: [84, 26, -12], hd: 0.04, pitch: 0.12, hs: 1.55 },
+      { kind: 'side', braid: 1, p: [42, 64, -18], hd: 0.16, pitch: -0.2, hs: 1.5 },
+    ],
+  };
+  // the parts: the hydra's own three heads (the Overlord's 3, 4, 5, its magenta-spined ones; the six
+  // braided necks' heads have no part of their own: the body's volumes take them, ruling C9-F4)
+  const HEADS = [0, 1, 2], MEGA_HEADS = [3, 4, 5], SIDES_MEGA = [0, 1, 2, 3, 5, 6, 7, 8];
+  const SIZE_MUL = { S: 1, M: 1.15, L: 1.3 };
+  const S_TANKS = 4.0, MEGA_TANKS = 8.0;
+  const SPIRE_F = 2.6 / (S_TANKS * 0.8);
+  const SPIRE_TALL = { h: 150 * SPIRE_F, arm: 22 * SPIRE_F, base: 22, cableY: -138 * SPIRE_F, needle: 26 * SPIRE_F };
+  const OVER_REACH = 228, MEGA_U_MIN = 0.8125;
+  // the weak spot's circle: round the core's gold diamond (CORE_PTS, :1234: 5.4 to 13.8 along the
+  // head), half its length, at the head's own scale H.hs, centred on the core (rigOf's H.core)
+  const CORE_R = (13.8 - 5.4) / 2;
+
+  // ---- the body's collar (coilPt :763-779, cablePt :784-795, bodySamples :797-813) ----
+  // The parts read only the collar, the body's last sample (s 1.1): the rise out of the top loop.
+  function coilRise(s, P, CF) {
+    const c = CF.coil, br = P.reduced ? 0 : Math.sin(P.t * 1.6) * 0.012, sw = 1 + (P.swell || 0), yaw = P.yaw || 0;
+    const f = (s - 1) / 0.1, lz = c.R1 + c.lean * f * f;
+    return { p: [lz * Math.sin(yaw), lerp(c.y1, c.rise, f) * (1 + br), lz * Math.cos(yaw)], w: c.w1 * sw };
+  }
+  const cabY = (cb, X) => { const f = c01((X - cb.ax) / ((cb.bx - cb.ax) || 1)); return lerp(cb.ay, cb.by, f) + cb.sag * 4 * f * (1 - f); };
+  function cablePt(s, P, CF) {
+    const cb = P.cab, k = P.k, c = CF.coil, sc = clamp(s, 0, 1);
+    const Xp = cb.xh - cb.dir * (1 - sc) * cb.L, yc = cabY(cb, Xp);
+    const X = (Xp - P.x) / k, Yc = (P.G - yc) / k;
+    const ph = ((Xp + (cb.slide || 0)) / cb.lam) * TAU;
+    const w = lerp(c.w0 * 1.25, c.w1 * 1.05, sc);
+    let x = X, y = Yc + 1.5 + Math.cos(ph) * 5.5 - (0.5 - 0.5 * Math.cos(ph)) * 6, z = Math.sin(ph) * 8;
+    if (s > 0.84) { const f = ease((s - 0.84) / 0.26); x += cb.dir * f * 3; y = lerp(y, Yc + 21, f); z = lerp(z, 3, f); }
+    return { p: [x, y, z], w };
+  }
+  const BODY_N = 84;
+  function collarOf(P, CF) {
+    const s0 = -CF.tail.len, s1 = 1.1, s = s0 + (s1 - s0) * (BODY_N / BODY_N);
+    let a = coilRise(s, P, CF);
+    if (P.cab && P.blend > 0) { const b = cablePt(s, P, CF), f = P.blend; a = { p: lerp3(a.p, b.p, f), w: lerp(a.w, b.w, f) }; }
+    return a.p;
+  }
+
+  // ---- the rig (rigOf :816-853): the camera, the collar and every head's frame ----
+  function rig(P, CF) {
+    const C = P.cam || mkCam(P.x, P.G, P.k, P.camO);
+    const collar = collarOf(P, CF);
+    const k = P.k, t = P.t, yaw = P.yaw || 0, cyw = Math.cos(yaw), syw = Math.sin(yaw);
+    const am = P.reduced ? 0.35 : 1, sp = P.reduced ? 0.6 : 1;
+    const heads = CF.heads.map((hd, i) => {
+      const ov = (P.heads && P.heads[i]) || {}, ph = i * 1.7 + 0.4, side = hd.kind === 'side';
+      const bob = [Math.sin(t * 1.1 * sp + ph) * (side ? 2.0 : 1.2) * am, Math.sin(t * 1.5 * sp + ph * 1.3) * 1.7 * am, Math.sin(t * 0.8 * sp + ph) * 1.1 * am];
+      const loc = [hd.p[0] + bob[0] + (ov.dx || 0), hd.p[1] + bob[1] + (ov.dy || 0), hd.p[2] + bob[2] + (ov.dz || 0)];
+      const hdg = hd.hd + (ov.dhd || 0) + Math.sin(t * 1.2 * sp + ph) * 0.07 * am;
+      const pit = hd.pitch + (ov.dp || 0) + Math.sin(t * 1.3 * sp + ph * 0.7) * 0.05 * am;
+      const homeO = add3(collar, yawV(loc, cyw, syw));
+      let o = homeO, fr = frame(hdg - yaw, pit);
+      if (ov.off) { o = [ov.wx, ov.wy, ov.wz]; fr = frame(ov.whd, ov.wp || 0); }
+      const sc = hd.hs * (ov.grow == null ? 1 : ov.grow);
+      const xf = XF(o, fr, sc), op = pj(C, o[0], o[1], o[2]);
+      return { hd, xf, op, hs: sc * k * op.s, home: { o: homeO, whd: hdg - yaw, wp: pit } };
+    });
+    return { C, collar, heads };
+  }
+
+  // ---- the views' stage at the approved frame (scStage :2700-2707; makeStage :2357-2372 with no kit,
+  // as the approved views were probed: a Skyline gap reads as the default floor, 0.8 of the frame) ----
+  const VW = 874, VH = 402;
+  const TANK_U = (w, h) => Math.min(h * 0.08, w * 0.0368);
+  const gyV = (x) => {
+    const v = +groundY01(ARENA, c01(x / VW));
+    if (!finite(v)) return VH * 0.8;
+    if (v > 1.05 && v <= 1.5) return VH * 0.8;
+    return v <= 1.05 ? v * VH : v;
+  };
+  const U0 = TANK_U(VW, VH), BX = VW * 0.5, GV = gyV(BX), K = (S_TANKS * U0 * 1.15) / HYDRA.top;
+  const CAMV = mkCam(BX, GV, K);
+  const SIDE_X = BX / VW;                                              // the spire, in frame fractions
+  // battleP (:2695-2699), the damage stage left to the drawing
+  const battleP = (t, extra) => Object.assign({ x: BX, G: GV, k: K, t, yaw: 0, look: 0, phase: 1, act: 'idle', hp: 1, reduced: false, blend: 0, cab: null, rig: true, neon: 1, spire: SPIRE_TALL, cam: CAMV }, extra || {});
+  // cableDef (:1150-1157)
+  function cableDef(P, CF, side, xEnd, rise) {
+    const sp = P.spire || CF.spire, C = P.cam || mkCam(P.x, P.G, P.k);
+    const tip = pj(C, side * ((sp.arm || 7) - 0.4), -sp.cableY + 0.2, 0);
+    const ax = tip.x, y = tip.y;
+    return side > 0
+      ? { ax, ay: y, bx: xEnd, by: y - (rise || 0), sag: Math.abs(xEnd - ax) * 0.075 }
+      : { ax: xEnd, ay: y - (rise || 0), bx: ax, by: y, sag: Math.abs(xEnd - ax) * 0.075 };
+  }
+  // a point on the roof under a screen x (groundW :2561)
+  const groundW = (x) => [(x - CAMV.x) / CAMV.k, (CAMV.G - gyV(x)) / CAMV.k, 0];
+  // applyAim (:2602-2616): a lunging head turns and pitches to point at its target on the roof
+  function applyAim(P, CF, ovs) {
+    const R0 = rig(Object.assign({}, P, { heads: ovs.map((o) => ({ dx: o.dx, dy: o.dy, off: o.off, wx: o.wx, wy: o.wy, wz: o.wz, whd: o.whd })) }), CF);
+    const yaw = P.yaw || 0;
+    return ovs.map((o, i) => {
+      const H = R0.heads[i];
+      if (!o.lunge || o.aimX == null || o.off) return o;
+      const tg = groundW(o.aimX), D = sub3(tg, H.xf.o);
+      const hW = Math.atan2(D[2], D[0]), pW = Math.atan2(-D[1], Math.hypot(D[0], D[2]));
+      const dh = wrapA(hW + yaw - H.hd.hd), dp = clamp(pW - H.hd.pitch, -0.4, 0.9);
+      const Dl = yawV(norm3(D), Math.cos(-yaw), Math.sin(-yaw));
+      return Object.assign({}, o, { dhd: (o.dhd || 0) + dh * o.lunge * 0.85, dp: (o.dp || 0) + dp * o.lunge, dx: (o.dx || 0) + Dl[0] * 5 * o.lunge, dy: (o.dy || 0) + Dl[1] * 5 * o.lunge, dz: (o.dz || 0) + Dl[2] * 5 * o.lunge });
+    });
+  }
+
+  // ---- the views' loops, each attack beat held as a stand (the base the beats are laid over) ----
+  // A base: {view, yaw, blend, xh (the cable run's head, px, or null), neon, flare?, cables, heads}.
+  const P0 = battleP(0);
+  const CABS = [cableDef(P0, HYDRA, -1, -10, VH * 0.05), cableDef(P0, HYDRA, 1, VW + 10, VH * 0.05)];   // buildP1 :2715, buildP3 :2880
+  // viewP1 (:2712-2756): coiled on the spire; the middle head's slow look and its hiss at 8.1-9.2
+  function baseP1(lt) {
+    const hiss = env(lt, 8.1, 9.2, 0.25, 0.4);
+    return { view: 'p1', yaw: 0, blend: 0, xh: null, neon: 1, flare: hiss, cables: CABS,
+      heads: [{}, { jaw: hiss, charge: hiss * 0.6, dy: 2 * hiss, dp: -0.15 * hiss, dhd: Math.sin((lt * TAU) / 10) * 0.25 }, {}] };
+  }
+  // viewP2 (:2757-2874): the cable run out and back, the roar as it climbs on
+  const DROP = VH * 0.03 + 46 * K;
+  const CAB_R = cableDef(P0, HYDRA, 1, VW + 10, -DROP), CAB_L = cableDef(P0, HYDRA, -1, -10, -DROP);
+  const BODY_L = 124 * K, LAM = 42 * K;
+  const XH0 = BX + 12 * K + BODY_L, XH1 = VW * 0.82;
+  const xhAt = (tl) => (tl < 2.2 ? XH0 : tl < 5.2 ? lerp(XH0, XH1, ease((tl - 2.2) / 3)) : tl < 7.6 ? XH1 : tl < 10.4 ? lerp(XH1, XH0, ease((tl - 7.6) / 2.8)) : XH0);
+  const blendAt = (tl) => (tl < 1.1 ? 0 : tl < 2.2 ? ease((tl - 1.1) / 1.1) : tl < 10.4 ? 1 : tl < 11.4 ? 1 - ease((tl - 10.4) / 1.0) : 0);
+  const yawAt = (tl) => 0.55 * env(tl, 1.6, 7.9, 0.9, 0.9) - 0.42 * env(tl, 7.8, 10.9, 0.7, 0.7);
+  function baseP2(lt) {
+    const roar = env(lt, 0.05, 1.15, 0.25, 0.35);
+    return { view: 'p2', yaw: yawAt(lt), blend: blendAt(lt), xh: xhAt(lt), neon: 1.2, flare: Math.max(roar, 0.35), cables: [CAB_L, CAB_R],
+      heads: [{}, { jaw: roar, charge: roar * 0.8, dy: 2 * roar, dp: -0.2 * roar }, {}] };
+  }
+  // viewP3 (:2876-2983): the heads fly on 3D orbits round the spire, tethered
+  const OM = (TAU * 2) / 12;
+  const VK = clamp((GV - VH * 0.16) / (VH * 0.64), 0.6, 1);
+  const toW = (x, y) => [(x - BX) / K, (GV - y) / K];
+  function headW(i, tl) {
+    let X, Y, Z;
+    if (i === 0) { const a = OM * tl; [X, Y] = toW(VW * 0.3 + VW * 0.075 * Math.sin(a), GV - (VH * 0.47 - VH * 0.06 * Math.sin(2 * a + 0.6)) * VK); Z = 26 * Math.cos(a) + 6; }
+    else if (i === 2) { const a = OM * tl + 1.1; [X, Y] = toW(VW * 0.7 - VW * 0.075 * Math.sin(a), GV - (VH * 0.45 - VH * 0.06 * Math.sin(2 * a + 1.1)) * VK); Z = 26 * Math.cos(a + Math.PI) + 6; }
+    else { const a = (TAU * tl) / 12; [X, Y] = toW(VW * 0.5 + VW * 0.03 * Math.sin(a), GV - (VH * 0.5 - VH * 0.025 * Math.sin(3 * a)) * VK); Z = 30 + 10 * Math.cos(a); }
+    return [X, Y, Z];
+  }
+  function baseP3(lt) {
+    const heads = [0, 1, 2].map((i) => {
+      const p = headW(i, lt), q = headW(i, lt + 0.12);
+      const v = sub3(q, p), hv = Math.hypot(v[0], v[2]);
+      if (i === 1) return { off: true, wx: p[0], wy: p[1], wz: p[2], whd: Math.PI / 2 + 0.25 * Math.sin((TAU * lt) / 12), wp: 0.25, thrust: 1, charge: 0, jaw: 0 };
+      // face the way it flies, but keep turned toward the middle of the arena to fire
+      let hd = Math.atan2(v[2], v[0]); const toMid = i === 0 ? 0.25 : Math.PI - 0.25;
+      hd = lerp(toMid, hd, hv > 0.5 ? 0.45 : 0);
+      return { off: true, wx: p[0], wy: p[1], wz: p[2], whd: hd, wp: 0.18, thrust: 1, jaw: 0, charge: 0 };
+    });
+    return { view: 'p3', yaw: 0, blend: 0, xh: null, neon: 1.3, cables: CABS, heads };
+  }
+  // viewMega (megaFrame :3041-3053, buildMega :3054-3082): the Overlord on the spire, its camera eased
+  // out at this frame (u, kOv, the eye's kRef), its crown breathing (overlordPose :1916-1927) and
+  // swaying slowly. The breath runs on te, the time since the mega form's loop began, and the sway on
+  // its loop time.
+  const MEGA = (() => {
+    const k0 = (S_TANKS * U0 * 1.3) / HYDRA.top, top = Math.max(6, VH * 0.02);
+    const kFit = (GV - top) / OVER_REACH;
+    const u = clamp((kFit * OVER.top) / MEGA_TANKS, U0 * MEGA_U_MIN, U0);
+    let k = k0;
+    if (u < U0) k *= u / U0;
+    const kOv = Math.max(0.6 * (MEGA_TANKS * u) / OVER.top, Math.min((MEGA_TANKS * u) / OVER.top, kFit));
+    const f = k / kOv;
+    const spire = { h: SPIRE_TALL.h * f, arm: SPIRE_TALL.arm * f, base: SPIRE_TALL.base * f, cableY: SPIRE_TALL.cableY * f, needle: SPIRE_TALL.needle * f };
+    const cam = mkCam(BX, GV, kOv, { kRef: k });
+    const p0 = { x: BX, G: GV, k: kOv, cam, spire };
+    return { kOv, cam, spire, cables: [cableDef(Object.assign({}, p0), OVER, -1, -10, VH * 0.05), cableDef(Object.assign({}, p0), OVER, 1, VW + 10, VH * 0.05)] };
+  })();
+  function baseMega(lt, te) {
+    const heads = OVER.heads.map((hd, i) => {
+      if (hd.kind === 'front') return { dy: Math.sin(te * 0.9) * 1.5 };
+      const w = Math.sin(te * 1.25 - i * 0.7), sd = hd.p[0] < 0 ? -1 : 1;
+      return { dx: sd * w * 2.5, dy: w * 3, dp: w * 0.08, dhd: -sd * w * 0.06 };
+    });
+    return { view: 'mega', yaw: 0.24 * Math.sin((TAU * lt) / 12), heads };
+  }
+  const LOOP = { p1: baseP1, p2: baseP2, p3: baseP3 };
+  const PERIOD = { p1: 10, p2: 12, p3: 12, mega: 12 };
+
+  // ---- the attacks ------------------------------------------------------------------------------
+  const WEAPONS = { neon_darts: 'darts', glitch_missiles: 'missiles', emp_pulse: 'emp', laser_grid: 'grid' };
+  const THROWN = ['darts', 'missiles', 'emp', 'grid'];
+  // Each beat in art seconds from its start: span to the impact, len its own length.
+  const SALVO = { flight: 0.42, gap: 0.12, n: 3 };                       // addSalvo (:2563-2565), every view's three darts
+  const SALVO_DUR = 0.7 + SALVO.gap * SALVO.n + 0.35;                     // salvoHeadOv (:2588-2600)
+  const BEATS = {
+    // phase 1's Neon Darts (viewP1): the body turns from 1.8 s before the first dart lands to 1.0 s
+    // after (yawTrack), the side head lunging and spitting in its salvo's window
+    darts1: { span: 1.8, len: 2.8, turn: true },
+    // phase 2's (viewP2): from the red strip, 1.5 s before the first dart, to the salvo's end
+    darts2: { span: 1.5, len: 1.5 - SALVO.flight - 0.7 + SALVO_DUR },
+    // Glitch Missiles (viewP3): the jaw opening 0.45 s before the first launch, two launches 0.35 s
+    // apart, each landing 1.9 s after its launch
+    missiles: { span: 0.45 + 1.9, len: 0.8 + 0.35, launches: [0.45, 0.8] },
+    // the EMP Pulse (viewP3): the charge from its strip to the pulse 1.5 s later, the jaw after it
+    emp: { span: 1.5, len: 2.1 },
+    // the Laser Grid (viewMega): from 0.4 s before its red lines to the beams 1.5 s after them, the sweep
+    // (1.6 s) and the crown's settling (0.5 s)
+    grid: { span: 1.9, len: 4.0 },
+  };
+  // where along the frame a marker is (a strip's middle)
+  const markX = (m) => x01Of(m.x0 !== undefined ? (m.x0 + m.x1) / 2 : m.x);
+  // A record's beat over the view the body is in (null: the art throws no such attack there). DERIVED
+  // (the art shows one case each, the owner's at G1): phase 1's darts fire the side head on each
+  // strip's side, at its first strip there, turning the body 0.3 toward a single side and not at all
+  // for both; phase 2's fire the near head as the run faces (the left head facing right, as approved;
+  // the right one looking back), at the first strip; the missiles fire each side head with a circle on
+  // its side, the art's volley of two whatever the count.
+  function layBeat(ctx, a, kind, view) {
+    const xs = a.markers.map(markX), extra = {};
+    let B;
+    if (kind === 'darts') {
+      if (view === 'p1') {
+        const L = xs.filter((x) => x < SIDE_X), R = xs.filter((x) => x >= SIDE_X);
+        B = BEATS.darts1;
+        extra.aims = [...(L.length ? [[0, L[0] * VW]] : []), ...(R.length ? [[2, R[0] * VW]] : [])];
+        extra.v = L.length && R.length ? 0 : R.length ? 0.3 : -0.3;
+      } else if (view === 'p2') {
+        B = BEATS.darts2;
+        extra.aims = [[baseAt(ctx, runAt(ctx.runs, a.t0), a.t0).yaw >= 0 ? 0 : 2, xs[0] * VW]];
+      } else return null;
+    } else if (kind === 'missiles') {
+      if (view !== 'p3') return null;
+      B = BEATS.missiles;
+      extra.heads = [...(xs.some((x) => x < SIDE_X) ? [0] : []), ...(xs.some((x) => x >= SIDE_X) ? [2] : [])];
+    } else if (kind === 'emp') {
+      if (view !== 'p3') return null;
+      B = BEATS.emp;
+    } else {
+      if (view !== 'mega') return null;
+      B = BEATS.grid;
+    }
+    const sigma = B.span / ((a.impactAt - a.t0) / 1000);
+    const gEnd = B.len <= B.span ? a.t0 + (B.len / sigma) * 1000 : a.impactAt + (B.len - B.span) * 1000;
+    return Object.assign({ g0: a.t0, gi: a.impactAt, kind, B, sigma, gEnd }, extra);
+  }
+
+  // ---- the plan -------------------------------------------------------------------------------
+  // The records laid out as runs, in time order, each until the next starts:
+  //   stand  {g0, view, megaT0?}            the entrance (phase 1's stance), the merge (the mega form's)
+  //   loop   {g0, view}                     the view's loop from its start
+  //   move   {g0, g1, view, from, to}       a phase change's transition, from the base it cuts
+  // and every attack as a beat over them (they move the heads, and in phase 1 and the mega form turn
+  // the body, never carrying it anywhere), on over a phase change's move and the loop after it.
+  function plan(script) {
+    const R = script.records;
+    const startAt = script.openAt + ENTRANCE_MS;
+    const runs = [], overlays = [];
+    const endAt = R.end ? R.end.at : Infinity;
+    const ctx = { runs, overlays, startAt, endAt };
+    runs.push({ type: 'stand', g0: -Infinity, view: 'p1' });
+    runs.push({ type: 'loop', g0: startAt, view: 'p1' });
+    // the events (the framework's recordEvents; a spark snake's zap is left out)
+    const ev = recordEvents(R, WEAPONS);
+    let busy = -Infinity, view = 'p1', mega = false;
+    const lastEnd = { darts: -Infinity, missiles: -Infinity, emp: -Infinity, grid: -Infinity };
+    for (const e of ev) {
+      if (e.at > endAt) break;
+      if (e.kind === 'mega') {
+        // the merge takes the boss whatever it is doing: the fusion cinema draws those 6 s, and the
+        // Overlord then stands on the spire and loops
+        const megaT0 = e.at + MERGE_MS;
+        cut(runs, e.at);
+        runs.push({ type: 'stand', g0: e.at, view: 'mega', megaT0, merge: true });
+        runs.push({ type: 'loop', g0: megaT0, view: 'mega' });
+        busy = megaT0; view = 'mega'; mega = true;
+        continue;
+      }
+      if (e.kind === 'phase') {
+        const next = 'p' + e.phase;
+        if (mega || next === view) continue;
+        const g0 = Math.max(e.at, busy), g1 = g0 + TRANSITION_MS;
+        const from = baseAt(ctx, runAt(runs, g0), g0), ov0 = ovFrom(runs, g0);   // a beat laid before it plays on over it
+        cut(runs, g0);
+        runs.push({ type: 'move', g0, g1, view: next, from, to: LOOP[next](0), ov0 });
+        runs.push({ type: 'loop', g0: g1, view: next, ov0 });
+        busy = g1; view = next;
+        continue;
+      }
+      // thrown from where the heads are, while the body is free, one of a kind at a time (the first wins)
+      const a = e.a, kind = WEAPONS[a.weapon];
+      if (a.t0 < busy || !(a.impactAt > a.t0) || a.t0 < lastEnd[kind]) continue;
+      const o = layBeat(ctx, a, kind, view);
+      if (!o) continue;
+      overlays.push(o);
+      lastEnd[kind] = o.gEnd;
+    }
+    return ctx;
+  }
+
+  // ---- evaluation ---------------------------------------------------------------------------------
+  // the base of a run at t (view px)
+  function baseAt(ctx, run, t) {
+    if (run.type === 'stand') return run.view === 'mega' ? baseMega(0, (t - run.megaT0) / 1000) : baseP1(0);
+    if (run.type === 'move') return moveBase(ctx, run, t);
+    const el = (t - run.g0) / 1000;
+    return run.view === 'mega' ? baseMega(wrap(el, PERIOD.mega), el) : LOOP[run.view](wrap(el, PERIOD[run.view]));
+  }
+  const NUMS = ['dx', 'dy', 'dz', 'dhd', 'dp', 'jaw', 'charge'];
+  const mixHead = (h, z, e) => { const o = {}; for (const f of NUMS) o[f] = lerp(h[f] || 0, z[f] || 0, e); return o; };
+  const mixCable = (c, z, e) => ({ ax: lerp(c.ax, z.ax, e), ay: lerp(c.ay, z.ay, e), bx: lerp(c.bx, z.bx, e), by: lerp(c.by, z.by, e), sag: lerp(c.sag, z.sag, e) });
+  // A phase change (spec 3.0: 2 s, the boss's own transition move; DERIVED, the art has none): an
+  // eased blend of the two views' poses, the cables with them. Off its cable it runs back along it to
+  // the spire (the first 0.6 s) and climbs down onto the coil (0.5-1.2 s). Into phase 3 the heads
+  // settle on their necks (by 1.2 s), blast off them there, as they stand (the art's "the three heads
+  // blast off their necks"), and fly to the swarm's start (1.2-2 s), their thrusters lighting.
+  const KD = 0.6;
+  function moveBase(ctx, run, t) {
+    const k = c01((t - run.g0) / (run.g1 - run.g0)), e = ease(k), A = run.from, Z = run.to;
+    const B = { view: run.view, yaw: lerp(A.yaw, Z.yaw, e), blend: lerp(A.blend, Z.blend, ease((k - 0.25) / 0.35)), neon: lerp(A.neon, Z.neon, e),
+      xh: A.xh != null ? lerp(A.xh, XH0, ease(k / 0.3)) : Z.xh, cables: A.cables.map((c, j) => mixCable(c, Z.cables[j], e)) };
+    if (A.flare !== undefined || Z.flare !== undefined) B.flare = lerp(A.flare || 0, Z.flare || 0, e);
+    if (!(Z.heads[0].off && !A.heads[0].off)) B.heads = A.heads.map((h, i) => mixHead(h, Z.heads[i], e));
+    else if (k < KD) B.heads = A.heads.map((h) => mixHead(h, {}, ease(k / KD)));
+    else {
+      const D = detachOf(ctx, run), q = ease((k - KD) / (1 - KD));
+      B.heads = Z.heads.map((z, i) => {
+        const d = D[i];
+        return { off: true, wx: lerp(d.o[0], z.wx, q), wy: lerp(d.o[1], z.wy, q), wz: lerp(d.o[2], z.wz, q), whd: d.whd + wrapA(z.whd - d.whd) * q, wp: lerp(d.wp, z.wp, q),
+          thrust: lerp(0, z.thrust, q), jaw: lerp(0, z.jaw || 0, q), charge: lerp(0, z.charge || 0, q) };
+      });
+    }
+    return B;
+  }
+  // where each head stands when it blasts off: its frame on its neck at that moment (the beats over it
+  // included), so it leaves from there without a jump
+  function detachOf(ctx, run) {
+    if (run.detach) return run.detach;
+    const td = run.g0 + KD * (run.g1 - run.g0), A = run.from, Z = run.to, e = ease(KD);
+    const B = { view: run.view, yaw: lerp(A.yaw, Z.yaw, e), blend: lerp(A.blend, Z.blend, ease((KD - 0.25) / 0.35)), neon: lerp(A.neon, Z.neon, e),
+      xh: A.xh != null ? lerp(A.xh, XH0, ease(KD / 0.3)) : Z.xh, cables: A.cables.map((c, j) => mixCable(c, Z.cables[j], e)), heads: A.heads.map((h) => mixHead(h, {}, 1)) };
+    const P = assemble(B, (td - ctx.startAt) / 1000, overlaid(ctx, run, td, B));
+    run.detach = rig(P, HYDRA).heads.map((H) => H.home);
+    return run.detach;
+  }
+  // the beats laid over this run at t: the turn they add, the mega form's sway they settle, the heads
+  function overlaid(ctx, run, t, B) {
+    const heads = B.heads.map((h) => Object.assign({}, h));
+    let yaw = 0, damp = 0, aim = false;
+    for (const kind of THROWN) {
+      const o = lastOverlay(ctx.overlays, run, t, kind);
+      if (!o) continue;
+      const el = t <= o.gi ? o.sigma * (t - o.g0) / 1000 : o.B.span + (t - o.gi) / 1000;
+      if (!(el >= 0 && el <= o.B.len)) continue;
+      if (kind === 'darts') {
+        // yawTrack (:2709) and salvoHeadOv (:2588-2600)
+        if (o.B.turn) yaw += o.v * env(el, 0, o.B.len, 0.7, 0.8);
+        const a = el - (o.B.span - SALVO.flight - 0.7);
+        if (a < 0 || a > SALVO_DUR) continue;
+        const e = env(a, 0, SALVO_DUR, 0.4, 0.35);
+        for (const [h, x] of o.aims) {
+          const ov = heads[h];
+          ov.jaw = Math.max(ov.jaw || 0, e); ov.charge = Math.max(ov.charge || 0, e * (a < 0.7 ? a / 0.7 : 1));
+          ov.lunge = e; ov.aimX = x; aim = true;
+        }
+      } else if (kind === 'missiles') {
+        // the side heads' jaws and pitch (buildP3 :2904-2906)
+        for (const h of o.heads) {
+          const ov = heads[h];
+          let jaw = ov.jaw || 0, wp = ov.wp || 0;
+          for (const L of o.B.launches) { const e = env(el, L - 0.45, L + 0.35, 0.3, 0.3); jaw = Math.max(jaw, e); wp = lerp(wp, -0.35, e); }
+          ov.jaw = jaw; ov.wp = wp; ov.charge = jaw;
+        }
+      } else if (kind === 'emp') {
+        // the middle head (chargeAt and its release, buildP3 :2894, 2900)
+        const c = env(el, 0, 1.65, 1.5, 0.15), ov = heads[1];
+        ov.wp = 0.25 - 0.2 * c; ov.thrust = 1 + 0.4 * c; ov.charge = c; ov.jaw = Math.max(c, env(el, 1.5, 2.1, 0.05, 0.4));
+      } else {
+        // the eight side heads and the middle one (buildMega :3071-3076), the sway settled (:3079)
+        const e = env(el, 0.4, 3.8, 0.6, 0.4);
+        if (e > 0) {
+          for (const hi of SIDES_MEGA) { const ov = heads[hi]; ov.jaw = Math.max(ov.jaw || 0, e); ov.charge = e; ov.dp = (ov.dp || 0) + 0.4 * e; }
+          heads[4].charge = e * 0.6; heads[4].jaw = e * 0.4;
+        }
+        damp = Math.max(damp, env(el, 0, 4.0, 0.5, 0.6));
+      }
+    }
+    return { yaw, damp, heads, aim };
+  }
+  // the scene's body pose P at the approved frame (view px), as its views build it
+  function assemble(B, tSec, O) {
+    if (B.view === 'mega') {
+      return { x: BX, G: GV, k: MEGA.kOv, t: tSec, yaw: B.yaw * (1 - O.damp * 0.8), look: 0, phase: 3, act: 'idle', hp: 1, reduced: false, blend: 0, cab: null, heads: O.heads,
+        rig: true, cables: MEGA.cables, neon: 1.25, cam: MEGA.cam, spire: MEGA.spire, cableFade: false };
+    }
+    const P = battleP(tSec, { yaw: B.yaw + O.yaw, blend: B.blend, neon: B.neon });
+    if (B.xh != null) P.cab = Object.assign({}, CAB_R, { xh: B.xh, dir: 1, L: BODY_L, lam: LAM, slide: 0 });
+    P.cables = B.cables; P.cableFade = false;
+    if (B.flare !== undefined) P.flare = B.flare;
+    P.heads = O.aim ? applyAim(P, HYDRA, O.heads) : O.heads;
+    return P;
+  }
+  // P moved to the world frame (ruling C9-F1), as the probe moves the module's: every head as the
+  // fields rigOf reads (applyAim has spent lunge and aimX), the camera left for rigOf to make (the mega
+  // form's eye distance kept as camO), hp, the stage, act and phase left to the drawing and the pose
+  const headN = (h) => {
+    const q = { dx: h.dx || 0, dy: h.dy || 0, dz: h.dz || 0, dhd: h.dhd || 0, dp: h.dp || 0, jaw: h.jaw || 0, charge: h.charge || 0, thrust: h.thrust || 0, off: !!h.off };
+    if (h.off) Object.assign(q, { wx: h.wx, wy: h.wy, wz: h.wz, whd: h.whd, wp: h.wp || 0 });
+    return q;
+  };
+  function toWorld(P, mega) {
+    const u = mega ? (P.k * OVER.top) / MEGA_TANKS : (P.k * HYDRA.top) / (S_TANKS * SIZE_MUL.M);   // poseS (:3579-3584)
+    const f = U / u, X0 = (P.x / VW) * FW, G0 = (P.G / VH) * FH;
+    const X = (x) => X0 + (x - P.x) * f, Y = (y) => G0 + (y - P.G) * f;
+    const cb = (c) => ({ ax: X(c.ax), ay: Y(c.ay), bx: X(c.bx), by: Y(c.by), sag: c.sag * f });
+    const out = { t: P.t, x: X0, G: G0, k: P.k * f, yaw: P.yaw, look: P.look, blend: P.blend,
+      cab: P.cab ? Object.assign(cb(P.cab), { xh: X(P.cab.xh), dir: P.cab.dir, L: P.cab.L * f, lam: P.cab.lam * f, slide: P.cab.slide * f }) : null,
+      rig: P.rig, neon: P.neon, spire: Object.assign({}, P.spire), cables: P.cables ? P.cables.map(cb) : null, cableFade: P.cableFade, reduced: P.reduced, heads: P.heads.map(headN) };
+    if (P.flare !== undefined) out.flare = P.flare;
+    if (mega) out.camO = { kRef: (P.cam.D / EYE) * f };
+    return out;
+  }
+  // the size rule: drawPose (:3585-3594) scales the whole pose about its ground point, here as a pose
+  function sized(P, q) {
+    if (q === 1) return P;
+    const X = (x) => P.x + (x - P.x) * q, Y = (y) => P.G + (y - P.G) * q;
+    const cb = (c) => ({ ax: X(c.ax), ay: Y(c.ay), bx: X(c.bx), by: Y(c.by), sag: c.sag * q });
+    const out = Object.assign({}, P, { k: P.k * q, cab: P.cab ? Object.assign(cb(P.cab), { xh: X(P.cab.xh), dir: P.cab.dir, L: P.cab.L * q, lam: P.cab.lam * q, slide: P.cab.slide * q }) : null, cables: P.cables ? P.cables.map(cb) : null });
+    if (P.camO) out.camO = { kRef: P.camO.kRef * q };
+    return out;
+  }
+
+  // ---- the boss's answers -----------------------------------------------------------------------
+  // The module-shaped pose (poseS, :3579-3584): t, the ground point x01 / groundY01, face and yaw, act,
+  // phase, size (not in the mega form, which drawMega draws at its own 8.0 tank heights), and pose, the
+  // scene's body pose P at the world frame (12,000 x 5,520 px, size M's scale; the Overlord's own). The
+  // drawing side passes it to draw / drawMega as s.pose, with x = x01 w, groundY = groundY01 h, u, size
+  // (the module's pass-through, drawPose, places and scales it there) and sets pose.hp, the fight's
+  // health, on a copy; the damage stage follows from it.
+  function art(ctx, t, phase, size, mega) {
+    const run = runAt(ctx.runs, t), B = baseAt(ctx, run, t);
+    const P = assemble(B, (t - ctx.startAt) / 1000, overlaid(ctx, run, t, B));
+    const out = { t: (t - ctx.startAt) / 1000, x01: P.x / VW, groundY01: P.G / VH, face: (P.yaw || 0) < 0 ? -1 : 1, yaw: P.yaw || 0, act: P.act, pose: toWorld(P, B.view === 'mega'), phase };
+    if (!mega) out.size = size;
+    out.mega = mega;
+    return out;
+  }
+  // the pose at the world frame and the fight's size, its parts in the C9/C10 frames (the header)
+  function placed(a) {
+    const mega = !!a.mega, CF = mega ? OVER : HYDRA;
+    const P = sized(a.pose, mega ? 1 : SIZE_MUL[a.size] / SIZE_MUL.M);
+    return { mega, P, R: rig(P, CF), idx: mega ? MEGA_HEADS : HEADS };
+  }
+  function derive(a) {
+    const { mega, P, R, idx } = placed(a), C = R.C;
+    const c = pj(C, R.collar[0], R.collar[1], R.collar[2]), up = pj(C, R.collar[0], R.collar[1] + 1, R.collar[2]);
+    const body = { x01: c.x / FW, y01: c.y / FH, rot: Math.atan2(up.y - c.y, up.x - c.x), scale: c.s };
+    const head = (i) => {
+      const H = R.heads[i], f = xfP(H.xf, [1, 0, 0]), e = pj(C, f[0], f[1], f[2]);
+      return { x01: H.op.x / FW, y01: H.op.y / FH, rot: Math.atan2(e.y - H.op.y, e.x - H.op.x), scale: H.op.s };
+    };
+    const facing = (a.yaw || 0) < 0 ? -1 : 1;
+    const shape = mega ? 'mega-' : (P.blend >= 0.5 ? 'cable-' : '') + (P.heads.some((h) => h.off) ? 'swarm-' : '');
+    return {
+      x01: body.x01, y01: body.y01, r01: ((mega ? MEGA_TANKS : S_TANKS * SIZE_MUL[a.size]) * U) / 2 / FH, facing, plane: 'play', hidden: false,
+      parts: { body, headL: head(idx[0]), headM: head(idx[1]), headR: head(idx[2]) },
+      key: shape + (a.act || 'idle') + (facing < 0 ? '-l' : '-r'),
+    };
+  }
+  // The weak spot: the middle head's core (rigOf's H.core, :851), its circle round the gold diamond.
+  // Double damage always and nothing in the art opens it more (spec 2.8; R16: exposure is in r01), so
+  // it is never exposed; in phase 3 it flies loose with the head.
+  function weak(a) {
+    const { R, idx } = placed(a), H = R.heads[idx[1]];
+    const w = xfP(H.xf, [9.6, 10.7, 0]), cp = pj(R.C, w[0], w[1], w[2]);
+    return { x01: cp.x / FW, y01: cp.y / FH, r01: (CORE_R * H.hs) / FH, exposed: false };
   }
   return { plan, art, derive, weak };
 })();
