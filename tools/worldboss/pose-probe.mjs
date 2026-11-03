@@ -1,0 +1,412 @@
+// The World Boss pose probe (Plan C task C9; controller rulings C9-F1..F6,
+// pre-flight ruling RL-6): records the approved boss modules' own poses, the
+// oracle test/wb_script.mjs holds public/wb/boss-script.js to.
+//
+//   node tools/worldboss/pose-probe.mjs [boss...]      (default: every boss moved so far)
+//
+// For each boss it loads the approved module from Plan P's P2 checkpoint
+// (.superpowers/sdd3/wb-preview/.qa/p0/ckpt/P2/shared/, never the live
+// shared/ files that Track A edits: RL-6), after checking its sha1 against
+// that checkpoint's checkpoints.txt, into headless Chrome, and plays the
+// phase views p1, p2, p3 and the mega view of its own scene() at 30 frames a
+// second for one 12 s loop each (1 ms after each frame's start, so that no
+// sample sits on a beat's edge, where floating point could put the art and
+// the script on opposite sides of it), at 874 x 402, labels off, normal motion,
+// standing on the game's own arena ground (public/wb/arena-ground.js, the
+// approved ground moved into the game). The module's WB_POSE_PROBE hook
+// (Plan P, P2) hands over the pose s each frame draws the boss with.
+//
+// The derived pose is sampled INSIDE the page (ruling C9-F6): s holds
+// functions (groundAt) and the parts are placed by the module's own rig,
+// which no JSON of s carries. Every pose is first normalised to the WORLD
+// scale (ruling C9-F1): the ground point (x01 = x / w, groundY01 = groundY /
+// h) is kept exactly, and every height in pixels (alt) is turned into tank
+// heights of that view (alt / u), so that the view's own ease-out (Cratermaw
+// p2 and p3 EASE_OUT 0.81, the mega view's megaFit) is left to the fight
+// camera. The normalised pose is then drawn once more, at the world frame
+// (12,000 x 5,520 units, the tank height U = min(0.08 h, 0.0368 w)), through
+// the module's own draw(ctx, s) / drawMega(ctx, s), whose return value holds
+// the very view and arm frames the rig drew with (the bob included). From
+// those the page reads, in frame fractions:
+//   - the body: the projected body centre (0, -50, 0), the projected bone
+//     to the body's top (0, -100, 0) as rot, and the frame's perspective
+//     factor p as scale (the part-frame contract of ruling C9-F4, written
+//     out in public/wb/boss-script.js);
+//   - each arm (Cratermaw armR = the rig's sgn +1, armL = sgn -1): the
+//     projected shoulder, the projected bone shoulder -> wrist as rot, the
+//     arm frame's p as scale;
+//   - the weak spot: the module's own coreAt / coreAtMega;
+//   - facing (the view's near side), hidden (burrow >= 1), r01 = heightPx /
+//     2 / h (ruling C9-F5).
+// The page's derivation reads Cratermaw's rig; C9b-C9e add each boss's own
+// (its parts, as its draw returns them) with its views.
+// A size changes only the body height H, and the rig scales every offset
+// from (x, groundY - alt) by H, so the page also draws every pose at S and
+// L and checks that their derived poses are M's rescaled by the height
+// ratio; the fixture keeps M and the check's largest error, and the test
+// derives S and L from M the same way.
+//
+// Each view's timeline, the records that reproduce it (phase starts and
+// attack moments), is written beside its samples. The attack moments are the
+// view's own constants, each cited to its line in the module; the probe
+// checks the recorded poses agree with them (the act at every beat's edges).
+// It also copies P2's wb-cam-data.json to test/fixtures/wb-pose-probe/
+// cam-data.json after checking its sha1 (RL-6: the test reads only committed
+// files).
+//
+// Chrome resolves no host but this machine (house rule 25), on ports the OS
+// hands out (never Track A's 3994/4994, ruling C9-F6), and everything it
+// starts is stopped by PID when the probe ends. A local tool: CI never runs
+// it, and it never writes anything but the fixtures.
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import net from 'node:net';
+import { join, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));   // decoded: the path has spaces
+const P0 = join(ROOT, '.superpowers/sdd3/wb-preview/.qa/p0');
+const CKPT = join(P0, 'ckpt/P2/shared');
+const OUT = join(ROOT, 'test/fixtures/wb-pose-probe');
+const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CDP_MS = 60000;
+const FW = 874, FH = 402, FPS = 30;
+
+// ---- What each boss's views are, and the records that reproduce them --------------------
+// T is the scene time the loop is sampled from (a whole number of loops, so
+// the scene's own tau runs 0..12): the test starts that view's loop at
+// startAt + T s, after a warm-up the records set up (test/wb_script.mjs), so
+// the animation clock s.t the script gives (seconds since startAt) is the
+// scene's t. Times in the timelines are art seconds from the loop's start;
+// x values are frame fractions.
+const BOSSES = {
+  cratermaw: {
+    file: 'boss-cratermaw.js', arena: 'lunar',
+    views: {
+      // viewP1 (boss-cratermaw.js:2904-2918, 2954-2959): Regolith Spit at 1.6 and 5.4 (the attack
+      // segments), the rock leaves the maw at atk 0.72 and lands 0.62 + 0.55 s later (the first of the
+      // three); Drill Charge at 7.7 (the windup), its strip from the boss's front 0.18 w toward the
+      // left, the tank it hits at 9.75 (ageOf(W, 9.75, ...)).
+      p1: {
+        T: 12, phase: 1, mega: false,
+        timeline: [
+          { weapon: 'regolith_spit', a: 1.6, i: 1.6 + 1.6 * 0.72 + 0.62 + 0.55, markers: [{ k: 'circle', x01: 0.06 }, { k: 'circle', x01: 0.145 }, { k: 'circle', x01: 0.25 }] },
+          { weapon: 'regolith_spit', a: 5.4, i: 5.4 + 1.6 * 0.72 + 0.62 + 0.55, markers: [{ k: 'circle', x01: 0.75 }, { k: 'circle', x01: 0.855 }, { k: 'circle', x01: 0.94 }] },
+          { weapon: 'drill_charge', a: 7.7, i: 9.75, markers: [{ k: 'strip', x01: [0.3107, 0.4907] }] },
+        ],
+        edges: [[1.6, 'attack'], [3.2, 'idle'], [5.4, 'attack'], [7.0, 'idle'], [7.7, 'special'], [9.85, 'idle'], [10.3, 'move']],
+      },
+      // viewP2 (boss-cratermaw.js:3031-3043, 3052): two Moon Slam leaps; each crouches (the second
+      // half of the 0-0.75 idle, and 5.6-6.0), flies 2.75 s and lands at 3.5 (x 0.63) and 8.75 (x 0.37).
+      p2: {
+        T: 24, phase: 2, mega: false,
+        timeline: [
+          { weapon: 'moon_slam', a: 0.375, i: 3.5, markers: [{ k: 'circle', x01: 0.63 }] },
+          { weapon: 'moon_slam', a: 5.6, i: 8.75, markers: [{ k: 'circle', x01: 0.37 }] },
+        ],
+        edges: [[0.75, 'fly'], [3.5, 'attack'], [4.2, 'special'], [5.0, 'idle'], [6.0, 'fly'], [8.75, 'attack'], [9.45, 'idle'], [10.05, 'move'], [11.6, 'idle']],
+      },
+      // viewP3 (boss-cratermaw.js:3188-3225): a 6 s cycle per Undermine: it dives at k 5.2-6.0 of the
+      // cycle before, tunnels 1.5 s (the circle tracks the tank until k 0.9, then locks), erupts at
+      // k 1.5 under the locked point and hops to its plateau spot. The third record is the dive at 11.2
+      // that the next loop's first cycle erupts from. lockX is read from the pose at the eruption.
+      p3: {
+        T: 24, phase: 3, mega: false,
+        timeline: [
+          { weapon: 'undermine', a: -0.8, lock: 0.9, i: 1.5, lockFrom: 1.5 },
+          { weapon: 'undermine', a: 5.2, lock: 6.9, i: 7.5, lockFrom: 7.5 },
+          { weapon: 'undermine', a: 11.2, lock: 12.9, i: 13.5, lockFrom: 1.5 },
+        ],
+        edges: [[0, 'special'], [1.5, 'fly'], [2.0, 'idle'], [5.2, 'special'], [7.5, 'fly'], [8.0, 'idle'], [11.2, 'special']],
+      },
+      // viewMega (boss-cratermaw.js:3412, 3434-3436): the Orbital Drill twice, the dish charging from
+      // c0 (1.8, 7.0), its line marker from m0 1.5 s before the hit (4.1, 9.3).
+      mega: {
+        T: 12, phase: null, mega: true,
+        timeline: [
+          { weapon: 'orbital_drill', a: 1.8, i: 4.1, markers: [{ k: 'beam', x01: 0.1 }] },
+          { weapon: 'orbital_drill', a: 7.0, i: 9.3, markers: [{ k: 'beam', x01: 0.9 }] },
+        ],
+        edges: [],
+      },
+    },
+  },
+};
+
+// ---- Checkpoint inputs (RL-6) ------------------------------------------------------------
+const sha1 = (buf) => createHash('sha1').update(buf).digest('hex');
+const pinned = new Map();
+for (const line of readFileSync(join(P0, 'checkpoints.txt'), 'utf8').split('\n')) {
+  const m = line.match(/^P2 ([0-9a-f]{40})  shared\/(\S+)$/);
+  if (m) pinned.set(m[2], m[1]);
+}
+function checkpointFile(name) {
+  const buf = readFileSync(join(CKPT, name));
+  if (!pinned.has(name)) throw new Error(`pose-probe: checkpoints.txt pins no P2 sha1 for shared/${name}`);
+  if (sha1(buf) !== pinned.get(name)) throw new Error(`pose-probe: ckpt/P2/shared/${name} is not the checkpointed file (sha1 ${sha1(buf)}, pinned ${pinned.get(name)})`);
+  return buf;
+}
+
+const want = process.argv.slice(2);
+const ids = want.length ? want : Object.keys(BOSSES);
+for (const id of ids) if (!BOSSES[id]) throw new Error(`pose-probe: no probe for ${id} yet (moved so far: ${Object.keys(BOSSES).join(', ')})`);
+if (!existsSync(CHROME)) { console.error(`pose-probe: no Chrome at ${CHROME}`); process.exit(3); }
+
+// The scratch copy of each module differs from the checkpoint by one line: it
+// lends the page the rig's frame function, the identity pose and the
+// projections, so the body frame is placed by the module's own frm(). It is
+// served from memory and never written anywhere.
+const ANCHOR = '  (window.WB_BOSSES = window.WB_BOSSES || {}).cratermaw = def;\n';
+const scratch = {};
+for (const id of ids) {
+  const src = checkpointFile(BOSSES[id].file).toString('utf8');
+  if (src.split(ANCHOR).length !== 2) throw new Error(`pose-probe: boss-${id}.js no longer ends with its registration line`);
+  scratch[id] = src.replace(ANCHOR, ANCHOR + '  globalThis.__WB_PROBE_RIG = { frm, pose, PX, PY };\n');
+}
+const camData = checkpointFile('wb-cam-data.json');
+
+// ---- A page server on a free port: the scratch modules and the game's public/wb ---------
+const TYPES = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.html': 'text/html' };
+const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>pose probe</title></head><body>
+${ids.map((id) => `<script src="/boss/${id}.js"></script>`).join('\n')}
+<script type="module">
+import { groundY01 } from '/public/wb/arena-ground.js';
+window.__groundY01 = groundY01;
+window.__ready = true;
+</script></body></html>`;
+const server = createServer((req, res) => {
+  const url = decodeURIComponent(req.url.split('?')[0]);
+  let body = null, type = 'text/plain';
+  if (url === '/' || url === '/probe.html') { body = PAGE; type = TYPES['.html']; }
+  else if (url.startsWith('/boss/') && scratch[url.slice(6, -3)]) { body = scratch[url.slice(6, -3)]; type = TYPES['.js']; }
+  else if (/^\/public\/(wb\/[a-z-]+|game-core)\.js$/.test(url)) {
+    const f = join(ROOT, url.slice(1));
+    if (existsSync(f)) { body = readFileSync(f); type = TYPES[extname(f)]; }
+  }
+  if (body === null) { res.writeHead(404); res.end(); return; }
+  res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+  res.end(body);
+});
+const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let chrome = null, prof = null;
+const cleanup = () => {
+  try { chrome && chrome.kill('SIGKILL'); } catch {}
+  try { server.close(); } catch {}
+  try { prof && rmSync(prof, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
+};
+process.on('exit', cleanup);
+for (const [sig, n] of [['SIGINT', 2], ['SIGTERM', 15]]) process.on(sig, () => { cleanup(); process.exit(128 + n); });
+
+const appPort = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+const dbg = await freePort();
+prof = join(tmpdir(), `cc-pose-probe-${dbg}`);
+rmSync(prof, { recursive: true, force: true });
+chrome = spawn(CHROME, ['--headless=new', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--remote-debugging-port=${dbg}`, `--user-data-dir=${prof}`, '--no-first-run', '--mute-audio', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore' });
+let wsUrl = null;
+for (let i = 0; i < 80 && !wsUrl; i++) {
+  try {
+    const list = await (await fetch(`http://127.0.0.1:${dbg}/json/list`, { signal: AbortSignal.timeout(2000) })).json();
+    const p = list.find((t) => t.type === 'page');
+    if (p && p.webSocketDebuggerUrl) wsUrl = p.webSocketDebuggerUrl;
+  } catch {}
+  if (!wsUrl) await sleep(200);
+}
+if (!wsUrl) throw new Error('pose-probe: Chrome never offered a page to drive');
+const ws = new WebSocket(wsUrl);
+await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+let seq = 0;
+const pend = new Map();
+ws.on('message', (data) => {
+  const m = JSON.parse(String(data));
+  const p = pend.get(m.id);
+  if (!p) return;
+  pend.delete(m.id);
+  if (m.error) p.reject(new Error(m.error.message)); else p.resolve(m.result);
+});
+const send = (method, params = {}) => new Promise((resolve, reject) => {
+  const i = ++seq;
+  const timer = setTimeout(() => { pend.delete(i); reject(new Error(`CDP ${method} gave no answer in ${CDP_MS} ms`)); }, CDP_MS);
+  pend.set(i, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+  ws.send(JSON.stringify({ id: i, method, params }));
+});
+const ev = async (expr) => {
+  const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) throw new Error('page: ' + (r.exceptionDetails.exception && r.exceptionDetails.exception.description || r.exceptionDetails.text));
+  return r.result.value;
+};
+
+await send('Page.enable');
+await send('Page.navigate', { url: `http://127.0.0.1:${appPort}/probe.html` });
+for (let i = 0; i < 100; i++) { if (await ev('window.__ready === true').catch(() => false)) break; await sleep(100); }
+if (!(await ev('window.__ready === true'))) throw new Error('pose-probe: the probe page never loaded its modules');
+
+// ---- In the page: one view's poses, normalised and derived ------------------------------------
+// Rounded to 1e-6: the test compares within 0.001.
+const IN_PAGE = String.raw`window.__probe = (id, arena, view, T, n) => {
+  const FW = ${FW}, FH = ${FH}, WW = 12000, WH = 5520, U = Math.min(WH * 0.08, WW * 0.0368);
+  const B = window.WB_BOSSES[id], R = globalThis.__WB_PROBE_RIG, G = window.__groundY01;
+  const r6 = (v) => Math.round(v * 1e6) / 1e6;
+  const o = { reduced: false, labels: false, ground: (x01) => G(arena, x01) };
+  const cv = document.createElement('canvas');
+  const scratchCv = document.createElement('canvas');
+  // The art fields a module pose may carry (boss-cratermaw.js API header): copied as they are, except
+  // the pixel ones, normalised (ruling C9-F1). hp, reduced, u and groundAt are the drawing page's.
+  const KEEP = ['face', 'yaw', 'orbit', 'act', 'phase', 'size', 'pitch', 'bank', 'depth', 'squash', 'burrow', 'vent', 'atk', 'slam', 'roll', 'jets', 'spin', 'spread', 'charge', 'browLift', 'mawExt'];
+  // A field the probe does not know would go unchecked: it stops the run instead.
+  const KNOWN = new Set([...KEEP, 't', 'x', 'groundY', 'u', 'alt', 'arms', 'hp', 'reduced', 'groundAt']);
+  const art = (s) => {
+    for (const k of Object.keys(s)) if (!KNOWN.has(k)) throw new Error(view + ': the pose has a field the probe does not know: ' + k);
+    const a = { t: s.t, x01: s.x / FW, groundY01: s.groundY / FH };
+    if (s.alt != null) a.alt = s.alt / s.u;
+    for (const k of KEEP) if (s[k] !== undefined) a[k] = s[k];
+    if (Array.isArray(s.arms)) a.arms = s.arms.slice();
+    return a;
+  };
+  // The pose a, drawn at the world frame: what the fight's boss is at that moment.
+  const worldS = (a, size) => {
+    const s = Object.assign({}, a, { x: a.x01 * WW, groundY: a.groundY01 * WH, u: U, reduced: false, hp: 1, groundAt: (x) => G(arena, Math.min(1, Math.max(0, x / WW))) * WH });
+    delete s.x01; delete s.groundY01;
+    if (a.alt != null) s.alt = a.alt * U;
+    if (size) s.size = size;
+    return s;
+  };
+  const derive = (a, mega, size) => {
+    const s = worldS(a, size);
+    const keep = window.WB_POSE_PROBE; window.WB_POSE_PROBE = null;
+    scratchCv.width = 8; scratchCv.height = 8;
+    const g = scratchCv.getContext('2d');
+    let res;
+    try { res = (mega ? B.drawMega : B.draw)(g, s); } finally { window.WB_POSE_PROBE = keep; }
+    const V = res.V, st = res.st, H = res.H;
+    const F0 = R.frm(V, R.pose(), [0, -50, 0]);
+    const bx = R.PX(F0, 0, -50, 0), by = R.PY(F0, 0, -50, 0), tx = R.PX(F0, 0, -100, 0), ty = R.PY(F0, 0, -100, 0);
+    const part = (A) => {
+      const F = A.F, J = A.J;
+      const ox = R.PX(F, 0, 0, 0), oy = R.PY(F, 0, 0, 0), wx = R.PX(F, J.wx, J.wy, 0), wy = R.PY(F, J.wx, J.wy, 0);
+      return [ox / WW, oy / WH, Math.atan2(wy - oy, wx - ox), F.p];
+    };
+    const near = V.near;
+    const armR = near === 1 ? st.armNear : st.armFar, armL = near === 1 ? st.armFar : st.armNear;
+    const c = (mega ? B.coreAtMega : B.coreAt)(s);
+    return {
+      x01: bx / WW, y01: by / WH, r01: H / 2 / WH, facing: near, hidden: Math.min(1, Math.max(0, s.burrow || 0)) >= 1,
+      body: [bx / WW, by / WH, Math.atan2(ty - by, tx - bx), F0.p], armR: part(armR), armL: part(armL),
+      weak: [c.x / WW, c.y / WH, c.r / WH],
+      base: [s.x / WW, (s.groundY - (s.alt || 0)) / WH], H,
+    };
+  };
+  const nums = (d) => [d.x01, d.y01, d.r01, ...d.body, ...d.armR, ...d.armL, ...d.weak];
+  const out = [];
+  let sizeErr = 0;
+  for (let i = 0; i < n; i++) {
+    const t = T + i / ${FPS} + 0.001;
+    cv.width = FW; cv.height = FH;
+    const got = [];
+    window.WB_POSE_PROBE = got;
+    try { B.scene(cv.getContext('2d'), FW, FH, t, view, o); } finally { window.WB_POSE_PROBE = null; }
+    if (got.length !== 1) throw new Error(view + ' t ' + t + ': ' + got.length + ' probe entries, not 1');
+    const e = got[0];
+    if (e.id !== id) throw new Error(view + ' t ' + t + ': an entry of ' + e.id);
+    const a = art(e.s);
+    const d = derive(a, e.mega, null);
+    // S and L: M's offsets from (x, groundY - alt), rescaled by the height ratio
+    if (!e.mega) {
+      const m = derive(a, false, 'M'), mn = nums(m);
+      for (const z of ['S', 'L']) {
+        const q = derive(a, false, z), k = q.H / m.H, qn = nums(q);
+        const exp = mn.map((v, j) => {
+          if (j === 0 || j === 3 || j === 7 || j === 11 || j === 15) return m.base[0] + k * (v - m.base[0]);
+          if (j === 1 || j === 4 || j === 8 || j === 12 || j === 16) return m.base[1] + k * (v - m.base[1]);
+          if (j === 2 || j === 17) return v * k;          // r01 and the weak spot's radius
+          return v;                                        // rot and scale
+        });
+        for (let j = 0; j < qn.length; j++) sizeErr = Math.max(sizeErr, Math.abs(qn[j] - exp[j]));
+      }
+    }
+    const tau = ((t % 12) + 12) % 12;
+    for (const k of Object.keys(a)) if (typeof a[k] === 'number') a[k] = r6(a[k]);
+    if (a.arms) a.arms = a.arms.map(r6);
+    out.push({
+      tau, mega: !!e.mega, a,
+      d: { x01: r6(d.x01), y01: r6(d.y01), r01: r6(d.r01), facing: d.facing, hidden: d.hidden, body: d.body.map(r6), armR: d.armR.map(r6), armL: d.armL.map(r6), weak: d.weak.map(r6) },
+    });
+  }
+  return { out, sizeErr };
+};
+// one pose of a view at exactly scene time t (the probe reads the Undermine's lock point from it)
+window.__probeOne = (id, arena, view, t) => {
+  const B = window.WB_BOSSES[id], G = window.__groundY01;
+  const cv = document.createElement('canvas'); cv.width = ${FW}; cv.height = ${FH};
+  const got = [];
+  window.WB_POSE_PROBE = got;
+  try { B.scene(cv.getContext('2d'), ${FW}, ${FH}, t, view, { reduced: false, labels: false, ground: (x01) => G(arena, x01) }); } finally { window.WB_POSE_PROBE = null; }
+  if (got.length !== 1) throw new Error(view + ' t ' + t + ': ' + got.length + ' probe entries, not 1');
+  const s = got[0].s;
+  return { x01: s.x / ${FW}, act: s.act, burrow: s.burrow };
+};`;
+await ev(IN_PAGE);
+
+mkdirSync(OUT, { recursive: true });
+const n = 12 * FPS;
+const DERIVED = ['x01', 'y01', 'facing', 'hidden', ...['body', 'armR', 'armL'].flatMap((p) => ['x01', 'y01', 'rot', 'scale'].map((k) => `${p}.${k}`)), 'weak.x01', 'weak.y01', 'weak.r01'];
+for (const id of ids) {
+  const def = BOSSES[id];
+  const fixture = {
+    about: `The approved ${id} module's own poses (Plan C task C9; rulings C9-F1, C9-F4, C9-F5, C9-F6, RL-6), written by tools/worldboss/pose-probe.mjs. Do not edit: run the probe.`,
+    boss: id,
+    source: { file: `.superpowers/sdd3/wb-preview/.qa/p0/ckpt/P2/shared/${def.file}`, sha1: pinned.get(def.file) },
+    frame: [FW, FH], world: [12000, 5520], fps: FPS,
+    sizes: null,
+    views: {},
+  };
+  let sizeErr = 0;
+  for (const [view, V] of Object.entries(def.views)) {
+    const r = await ev(`window.__probe(${JSON.stringify(id)}, ${JSON.stringify(def.arena)}, ${JSON.stringify(view)}, ${V.T}, ${n})`);
+    sizeErr = Math.max(sizeErr, r.sizeErr);
+    const samples = r.out;
+    if (samples.some((x) => x.mega !== V.mega)) throw new Error(`${id} ${view}: an entry of the wrong form`);
+    // The timeline's moments agree with the poses: the first frame after every beat's edge shows
+    // the act that beat starts with (a frame exactly on an edge can fall either side of it, the
+    // scene's tau being (T + i / 30) % 12 in floating point).
+    for (const [edge, act] of V.edges) {
+      const s = samples.find((x) => x.tau > edge + 1e-9);
+      if (!s || s.tau - edge > 1 / FPS + 1e-9 || s.a.act !== act) throw new Error(`${id} ${view}: just after ${edge} s the act is ${s && s.a.act}, not ${act}`);
+    }
+    const timeline = [];
+    for (const r of V.timeline) {
+      const x = { ...r };
+      if (r.lockFrom != null) {
+        // the eruption's pose (k 1.5 exactly): the boss under the locked circle
+        const s = await ev(`window.__probeOne(${JSON.stringify(id)}, ${JSON.stringify(def.arena)}, ${JSON.stringify(view)}, ${V.T + r.lockFrom})`);
+        if (s.act !== 'fly' || s.burrow !== 1) throw new Error(`${id} ${view}: no eruption pose at ${r.lockFrom} s`);
+        x.markers = [{ k: 'circle', x01: s.x01 }];
+        delete x.lockFrom;
+      }
+      timeline.push(x);
+    }
+    // Rows, not objects, to keep the fixture small: [tau, ...art (null where the pose has no such
+    // field), ...derived]. r01 depends on the size alone, so it is the view's, once.
+    const r01 = samples[0].d.r01;
+    if (samples.some((x) => x.d.r01 !== r01)) throw new Error(`${id} ${view}: r01 changes within the view`);
+    const artCols = [...new Set(samples.flatMap((x) => Object.keys(x.a)))];
+    const rows = samples.map((x) => [x.tau, ...artCols.map((k) => (x.a[k] === undefined ? null : x.a[k])),
+      x.d.x01, x.d.y01, x.d.facing, x.d.hidden, ...x.d.body, ...x.d.armR, ...x.d.armL, ...x.d.weak]);
+    fixture.views[view] = { loop: 12, T: V.T, phase: V.phase, mega: V.mega, timeline, r01, artCols, derivedCols: DERIVED, rows };
+    console.log(`  ${id} ${view}: ${samples.length} poses`);
+  }
+  if (!(sizeErr < 1e-9)) throw new Error(`${id}: S and L are not M rescaled about the ground point (largest error ${sizeErr})`);
+  fixture.sizes = { rule: 'S and L: every position is M\'s offset from base (x, groundY - alt) times H(size) / H(M); r01 and the weak radius times that ratio; rot and scale unchanged', largestError: sizeErr };
+  writeFileSync(join(OUT, `${id}.json`), JSON.stringify(fixture) + '\n');
+  console.log(`wrote test/fixtures/wb-pose-probe/${id}.json (S/L rescale error ${sizeErr.toExponential(2)})`);
+}
+writeFileSync(join(OUT, 'cam-data.json'), camData);
+console.log(`wrote test/fixtures/wb-pose-probe/cam-data.json (sha1 ${sha1(camData)})`);
+ws.close();
+cleanup();
+process.exit(0);

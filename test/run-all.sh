@@ -302,6 +302,13 @@ run wb_clock node test/wb_clock.mjs
 # terrain, no surface inside a Skyline gap, and the spans the arena redraws,
 # merged. Headless: public/wb/wb-world.js is pure.
 run wb_world node test/wb_world.mjs
+# The World Boss boss script (spec 5.8): the boss's pose, parts and weak spot
+# as a pure function of the fight's records, held to the approved modules' own
+# poses (the probe's committed recordings, test/fixtures/wb-pose-probe/), the
+# measured reach, the pose generations the server re-tests shells on, a pose
+# never changing before its record and never jumping. Headless: only
+# committed files, no browser.
+run wb_script node test/wb_script.mjs
 # The World Boss's database (spec 5.3, 5.10, 7.2-7.6): the probe of every
 # migration column, day rows two processes race to make, the alert claims and
 # the lease won once, a spawn never moved after its alert, results written

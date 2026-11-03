@@ -281,7 +281,11 @@ const UI_FILES = ['public/index.html', 'public/app.js', 'public/bay.js', 'public
 // call. test/camera_follow.mjs runs it in an empty vm context, but that only
 // catches a Node global on a line its checks happen to execute; this scan
 // catches one on any line.
-for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/wb-const.js', 'public/wb/arena-ground.js', 'public/wb/shot-state.js', 'public/camera-follow.js']) {
+//
+// public/wb/boss-script.js joined it with the boss script (Plan C, C9): the
+// server tests every shell against its poses and every phone draws them, so a
+// Node builtin in it would leave the server hitting a boss no phone could show.
+for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/wb-const.js', 'public/wb/arena-ground.js', 'public/wb/shot-state.js', 'public/camera-follow.js', 'public/wb/boss-script.js']) {
   const src = read(file);
   const bad = [];
   src.split('\n').forEach((line, i) => {
