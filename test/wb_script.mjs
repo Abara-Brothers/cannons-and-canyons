@@ -344,7 +344,8 @@ t('the server\'s stub has the same shape', () => {
 
 // ---- 9. a pose shown never changes (ruling C9-F2) -------------------------------------------------
 // Records reach a client one by one; each changes nothing before the moment
-// it is about (its t0, a lock's lockAt, a phase's or the merge's at).
+// it is about (its t0, a lock's lockAt, a phase's or the merge's at). A
+// cancel (R17) carries no moment, so it changes no pose at all (test 12).
 t('a pose shown never changes before its record\'s moment', () => {
   const F = fightRecords();
   const s = createScript({ bossId: 'cratermaw', seed: 7, openAt: OPEN });
@@ -353,7 +354,7 @@ t('a pose shown never changes before its record\'s moment', () => {
   let before = times.map((tm) => poseAt(s, tm));
   for (const { rec } of F) {
     applyRecord(s, rec);
-    const from = rec.kind === 'atk' ? (rec.a.lockAt !== undefined && !rec.a.cancel ? rec.a.lockAt : rec.a.t0) : rec.kind === 'end' ? rec.end.at : rec.at;
+    const from = rec.kind === 'atk' ? (rec.a.cancel ? Infinity : rec.a.lockAt !== undefined ? rec.a.lockAt : rec.a.t0) : rec.kind === 'end' ? rec.end.at : rec.at;
     const after = times.map((tm) => poseAt(s, tm));
     times.forEach((tm, i) => { if (tm < from) assert.deepEqual(after[i], before[i], `${rec.kind} ${rec.a ? rec.a.weapon : ''} changed the pose at ${tm - from} ms`); });
     before = after;
@@ -401,6 +402,66 @@ t('the mega form stays on the centre stage', () => {
     assert.ok(a.x01 >= 0.31 && a.x01 <= 0.69, `it leaves the centre stage: x01 ${a.x01} at ${tm - M} ms`);
   }
   assert.ok(acts.has('special'), 'its Crown Grinder never rammed');
+});
+
+// ---- 12. an R17 cancel rewrites nothing (C9a fix round 1) ---------------------------------------
+// The merge cancels every attack landing more than 2 s out (R17, fight.js
+// callMerge: an Undermine in its first 2 s, a Regolith Spit in its first
+// 0.2 s) and the end every attack still to land (stopAttacks, with the end
+// record at the same moment). A cancel record carries no moment of its own,
+// so it does no damage and changes no pose: the beat it cancels plays on to
+// its end as laid from t0. Played as a client plays it, every 2 ms, each
+// record applied when it arrives: the cancel changes no pose, shown or still
+// to come, and the boss never jumps (the merge's 6 s are the fusion cinema's).
+t('an R17 cancel changes no pose, shown or still to come', () => {
+  const UM = WEAPONS.undermine, SP = WEAPONS.regolith_spit;
+  const t0 = START + 30000, s0 = START + 2000;
+  const under = { id: 1, weapon: 'undermine', t0, markerAt: t0, impactAt: t0 + UM.leadMs, markers: [{ k: 'circle', x: X(0.2), r: 700 }], seed: 1, targets: ['aa'], track: [{ h: 'aa', lockAt: t0 + UM.track.followMs }] };
+  const lock = { ...under, lockAt: t0 + UM.track.followMs, markers: [{ k: 'circle', x: X(0.25), r: 700 }] };
+  const spit = { id: 2, weapon: 'regolith_spit', t0: s0, markerAt: s0, impactAt: s0 + SP.leadMs, markers: [{ k: 'circle', x: X(0.1), r: 450 }], seed: 2, targets: ['aa'] };
+  const p3 = { rec: { kind: 'phase', phase: 3, at: START + 20000 }, at: START + 20000 };
+  const cases = [
+    // the merge waits 2 s for another attack: the boss is burrowed when the cancel comes (the review's run)
+    { name: 'a merge in an Undermine\'s first 2 s', burrowed: t0 + 1500, recs: [p3, { rec: { kind: 'atk', a: under }, at: t0 },
+      { rec: { kind: 'atk', a: { ...under, cancel: 1 } }, at: t0 + 1500 }, { rec: { kind: 'mega', at: t0 + 3500 }, at: t0 + 3500 }] },
+    // the end comes after the lock: the cancel copies the lock record, and the end record follows at once
+    { name: 'the end in an Undermine after its lock', burrowed: t0 + 3000, recs: [p3, { rec: { kind: 'atk', a: under }, at: t0 }, { rec: { kind: 'atk', a: lock }, at: lock.lockAt },
+      { rec: { kind: 'atk', a: { ...lock, cancel: 1 } }, at: t0 + 3000 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 3000 } }, at: t0 + 3000 }] },
+    // a spit's arms keep throwing while the merge waits
+    { name: 'a merge in a Regolith Spit\'s first 0.2 s', burrowed: null, recs: [{ rec: { kind: 'atk', a: spit }, at: s0 },
+      { rec: { kind: 'atk', a: { ...spit, cancel: 1 } }, at: s0 + 100 }, { rec: { kind: 'mega', at: s0 + 2100 }, at: s0 + 2100 }] },
+  ];
+  for (const C of cases) {
+    const s = createScript({ bossId: 'cratermaw', seed: 7, openAt: OPEN });
+    const first = C.recs.find((r) => r.rec.kind === 'atk').at, until = first + 12000;
+    const times = [];
+    for (let tm = OPEN; tm < until; tm += 10) times.push(tm);
+    let k = 0, last = null, worstX = 0, worstY = 0, worstAlt = 0, at = 0;
+    for (let tm = first - 1000; tm < until; tm += 2) {
+      while (k < C.recs.length && C.recs[k].at <= tm) {
+        const { rec } = C.recs[k++];
+        const before = rec.kind === 'atk' && rec.a.cancel ? times.map((x) => poseAt(s, x)) : null;
+        const gen = s.records.gen;
+        applyRecord(s, rec);
+        if (before) {
+          assert.equal(s.records.gen, gen + (MOVES[rec.a.weapon] ? 1 : 0), `${C.name}: the cancel counts a pose generation exactly when its weapon is in MOVES (RL-7)`);
+          times.forEach((x, i) => assert.deepEqual(poseAt(s, x), before[i], `${C.name}: the cancel changed the pose at ${x - first} ms`));
+          if (C.burrowed !== null) assert.equal(poseAt(s, C.burrowed + 16).hidden, true, `${C.name}: the boss pops out of the ground when the cancel comes`);
+        }
+      }
+      const M = s.records.megaAt;
+      if (M !== null && tm >= M && tm <= M + MERGE_MS) { last = null; continue; }
+      const a = artPoseAt(s, tm), p = poseAt(s, tm);
+      if (last) {
+        const dx = Math.abs(a.x01 - last.a.x01), dy = Math.abs(p.y01 - last.p.y01), dAlt = Math.abs((a.alt || 0) - (last.a.alt || 0));
+        if (dx > worstX || dy > worstY || dAlt > worstAlt) at = tm;
+        worstX = Math.max(worstX, dx); worstY = Math.max(worstY, dy); worstAlt = Math.max(worstAlt, dAlt);
+      }
+      last = { a, p };
+    }
+    assert.equal(k, C.recs.length, `${C.name}: a record never arrived`);
+    assert.ok(worstX < 0.01 && worstY < 0.02 && worstAlt < 0.1, `${C.name}: the boss jumps (x01 ${worstX.toFixed(4)}, y01 ${worstY.toFixed(4)}, alt ${worstAlt.toFixed(3)} in 2 ms, the worst by ${at - first} ms)`);
+  }
 });
 
 process.exit(failed ? 1 : 0);

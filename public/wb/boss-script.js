@@ -82,8 +82,16 @@
 // so its impact still lands on impactAt. Attacks thrown from where the boss
 // stands (Regolith Spit, the Orbital Drill: not in MOVES, RL-40) play their
 // arm beat over whatever the body is doing and never move the body; only
-// the arms move, and no new pose generation re-tests shells against them. A
-// cancelled attack moves nothing at all.
+// the arms move, and no new pose generation re-tests shells against them.
+// A cancelled attack (R17: the merge cancels every attack landing more than
+// 2 s out, the end every attack still to land) does no damage and changes
+// no pose: its record carries no moment of its own, so the beat it cancels
+// plays on to its end as laid from t0, harmless (an Undermine stays
+// burrowed and surfaces where it was going), and a pose already shown is
+// never rewritten. The merge's own record still takes the boss whatever it
+// is doing, and the end still freezes it (an escape may find it burrowed).
+// The cancel still counts a pose generation when its weapon is in MOVES
+// (RL-7, the server's own rule); that re-test finds the same poses.
 //   Phase change: a 2 s transition move (spec 3.0: "the boss's own
 //   transition move") to the new view's starting stance, then its loop.
 //   The entrance: the boss stands at phase 1's stance until the clock starts.
@@ -552,10 +560,10 @@ IMPL.cratermaw = (() => {
     const byId = new Map();
     for (const a of R.attacks) { if (!byId.has(a.id)) byId.set(a.id, []); byId.get(a.id).push(a); }
     for (const vs of byId.values()) {
-      if (vs.some((v) => v.cancel)) continue;              // a cancelled attack moves nothing (R17)
-      const a = vs[0];
+      // a cancel (R17) has no moment: its beat plays on as laid (the header)
+      const a = vs.find((v) => !v.cancel) || vs[0];
       if (!WEAPONS[a.weapon]) continue;                    // not Cratermaw's (a minion's bolt)
-      ev.push({ at: a.t0, ord: MOVES[a.weapon] ? 3 : 4, seq: seq++, kind: 'atk', a, lock: vs.find((v) => finite(v.lockAt)) || null });
+      ev.push({ at: a.t0, ord: MOVES[a.weapon] ? 3 : 4, seq: seq++, kind: 'atk', a, lock: vs.find((v) => !v.cancel && finite(v.lockAt)) || null });
     }
     ev.sort((p, q) => p.at - q.at || p.ord - q.ord || p.seq - q.seq);
     let busy = -Infinity, view = 'p1', mega = false, megaT0 = null;

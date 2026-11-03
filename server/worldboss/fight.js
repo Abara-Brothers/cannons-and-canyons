@@ -1423,11 +1423,14 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
 
   // R17: the boss's AI cancels every attack landing more than 2 s from now
   // (attacks.js cancelBeyond): a second record with its id and cancel: 1,
-  // which replaces the first for the boss script and every client; its
-  // markers are gone at once, and it does nothing. A cancelled attack that
-  // would have moved the boss now does not, so it starts a new pose
-  // generation. The merge then waits for the rest to land; while it waits
-  // the boss starts no new attack (the AI's calm).
+  // which replaces the first on every client (R8): its markers are gone at
+  // once, and it does nothing. It changes no pose: the record carries no
+  // moment, so the boss script (its copy too) plays a cancelled attack's
+  // beat on to its end, harmless, and a pose already shown is never
+  // rewritten (boss-script.js, C9a). A cancel of an attack in MOVES still
+  // starts a new pose generation (ruling RL-7, one rule on both sides),
+  // whose re-test finds the same poses. The merge then waits for the rest to
+  // land; while it waits the boss starts no new attack (the AI's calm).
   function callMerge() {
     merge = { due: t, at: null, endsAt: null, xm: null, max: null, filled: false };
     ai.cancelBeyond(t, MERGE_WAIT_MS);
