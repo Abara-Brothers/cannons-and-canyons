@@ -38,13 +38,27 @@
 //   - the weak spot: the module's own coreAt / coreAtMega;
 //   - facing (the view's near side), hidden (burrow >= 1), r01 = heightPx /
 //     2 / h (ruling C9-F5).
-// The page's derivation reads Cratermaw's rig; C9b-C9e add each boss's own
-// (its parts, as its draw returns them) with its views.
-// A size changes only the body height H, and the rig scales every offset
-// from (x, groundY - alt) by H, so the page also draws every pose at S and
-// L and checks that their derived poses are M's rescaled by the height
-// ratio; the fixture keeps M and the check's largest error, and the test
-// derives S and L from M the same way.
+// The page's derivation reads each boss's own rig (its parts, as its draw
+// returns them); C9c-C9e add the bosses still to come with their views.
+// Cratermaw: a size changes only the body height H, and the rig scales
+// every offset from (x, groundY - alt) by H, so the page also draws every
+// pose at S and L and checks that their derived poses are M's rescaled by
+// the height ratio; the fixture keeps M and the check's largest error, and
+// the test derives S and L from M the same way.
+//
+// The Crystal Scorpion (C9b) is posed in its views' world space: one camera
+// for the whole view (s.cam) and a root path in boss units (s.rootAt(t) ->
+// {o, F, U}) that walks the floor, climbs the cave's wall and roof and
+// falls. The cave is the Geode arena's (WB_ARENAS.geode.cave): the probe
+// loads arenas.js from Plan P's P10 checkpoint (sha1-checked like the boss
+// module; its cave outline is the one in every checkpoint of it), as the
+// approved pages did. Its normalisation (C9-F1): every point the pose names
+// (the root, the stinger's aim, the fall's shadow) is moved to the world
+// frame at the same frame fractions and depth, so a ground point stays
+// exact and the mega view's eased-out camera is left to the fight camera;
+// directions and boss-unit lengths are kept. Its perspective camera scales
+// a size about no single point, so the page draws every pose at S, M and L
+// and the fixture keeps all three.
 //
 // Each view's timeline, the records that reproduce it (phase starts and
 // attack moments), is written beside its samples. The attack moments are the
@@ -85,7 +99,9 @@ const FW = 874, FH = 402, FPS = 30;
 // x values are frame fractions.
 const BOSSES = {
   cratermaw: {
-    file: 'boss-cratermaw.js', arena: 'lunar',
+    file: 'boss-cratermaw.js', arena: 'lunar', sizes: 'rescale', extras: [],
+    anchor: '  (window.WB_BOSSES = window.WB_BOSSES || {}).cratermaw = def;\n',
+    inject: '  globalThis.__WB_PROBE_RIG = { frm, pose, PX, PY };\n',
     views: {
       // viewP1 (boss-cratermaw.js:2904-2918, 2954-2959): Regolith Spit at 1.6 and 5.4 (the attack
       // segments), the rock leaves the maw at atk 0.72 and lands 0.62 + 0.55 s later (the first of the
@@ -135,19 +151,74 @@ const BOSSES = {
       },
     },
   },
+  scorpion: {
+    file: 'boss-scorpion.js', arena: 'geode', sizes: 'drawn', extras: [{ ckpt: 'P10', file: 'arenas.js' }],
+    anchor: '  (window.WB_BOSSES = window.WB_BOSSES || {}).scorpion = def;\n',
+    inject: '  globalThis.__WB_PROBE_RIG_SCORPION = { makeCam, unproject, P2, fOf, fPt, vdot, vnorm, BK };\n',
+    views: {
+      // viewP1 (boss-scorpion.js:1625-1668): two Shard Volleys, the tail cocking from 1.6 and 6.4 (atk over
+      // 1.8 s), the first shards landing 1.5 s after their red strip appears (2.05, 6.85): 3.55 and 8.35; the
+      // strips 0.03-0.36 and 0.64-0.97. The claw snap at 5.4 is the view's own flourish, not a weapon.
+      p1: {
+        T: 12, loop: 12, phase: 1, mega: false,
+        timeline: [
+          { weapon: 'shard_volley', a: 1.6, i: 3.55, markers: [{ k: 'strip', x01: [0.03, 0.36] }] },
+          { weapon: 'shard_volley', a: 6.4, i: 8.35, markers: [{ k: 'strip', x01: [0.64, 0.97] }] },
+        ],
+        edges: [[1.6, 'attack'], [3.4, 'idle'], [6.4, 'attack'], [8.2, 'idle']],
+      },
+      // viewP2 (boss-scorpion.js:1707-1806): the 18 s wall crawl; two Stinger Lasers, each from 0.1 s
+      // before its red line (5.95, 10.55: the open claws and the act come first) to its beam 1.5 s later
+      // (7.45, 12.05), sweeping 0.04 -> 0.34 and 0.96 -> 0.66. The claw spread at 8.7 (the Scorplings'
+      // drop) is the view's own beat, not a weapon.
+      p2: {
+        T: 36, loop: 18, phase: 2, mega: false,
+        timeline: [
+          { weapon: 'stinger_laser', a: 5.85, i: 7.45, markers: [{ k: 'line', x01: [0.04, 0.34] }] },
+          { weapon: 'stinger_laser', a: 10.45, i: 12.05, markers: [{ k: 'line', x01: [0.96, 0.66] }] },
+        ],
+        edges: [[5.85, 'idle'], [8.35, 'move'], [8.7, 'idle'], [9.9, 'move'], [10.45, 'idle'], [12.95, 'move']],
+      },
+      // viewP3 (boss-scorpion.js:1852-1940): the Ceiling Drop: the red circle under the home spot (x 0.5)
+      // 1.5 s before it lands (10.0 -> 11.5; the drop at -2.0 -> -0.5 is the loop before's, which the
+      // view's first 1.9 s recover from), and a Shard Volley from the roof at 6.3 (atk over 1.4 s; its
+      // strip 0.62-0.97 from 6.5, the shards landing at 8.0).
+      p3: {
+        T: 24, loop: 12, phase: 3, mega: false,
+        timeline: [
+          { weapon: 'ceiling_drop', a: -2.0, i: -0.5, markers: [{ k: 'circle', x01: 0.5 }] },
+          { weapon: 'shard_volley', a: 6.3, i: 8.0, markers: [{ k: 'strip', x01: [0.62, 0.97] }] },
+          { weapon: 'ceiling_drop', a: 10.0, i: 11.5, markers: [{ k: 'circle', x01: 0.5 }] },
+        ],
+        edges: [[1.6, 'move'], [6.3, 'attack'], [7.7, 'move'], [8.6, 'idle'], [11.0, 'fly'], [11.5, 'idle']],
+      },
+      // viewMega (boss-scorpion.js:2021-2110): the Twin Stinger Beams, from 0.1 s before their two red
+      // lines (1.0) to the beams 1.5 s later (2.5), sweeping 0.05 -> 0.36 and 0.36 -> 0.05; the Claw
+      // Mortar, the claws rising from 5.4, the first shell landing at 7.35 (its circles 0.88 and 0.95).
+      mega: {
+        T: 12, loop: 12, phase: null, mega: true,
+        timeline: [
+          { weapon: 'twin_stinger_beams', a: 0.9, i: 2.5, markers: [{ k: 'line', x01: [0.05, 0.36] }, { k: 'line', x01: [0.36, 0.05] }] },
+          { weapon: 'claw_mortar', a: 5.4, i: 7.35, markers: [{ k: 'circle', x01: 0.88 }, { k: 'circle', x01: 0.95 }] },
+        ],
+        edges: [],
+      },
+    },
+  },
 };
 
 // ---- Checkpoint inputs (RL-6) ------------------------------------------------------------
 const sha1 = (buf) => createHash('sha1').update(buf).digest('hex');
-const pinned = new Map();
+const pinned = new Map();   // '<checkpoint>/<file>' -> sha1
 for (const line of readFileSync(join(P0, 'checkpoints.txt'), 'utf8').split('\n')) {
-  const m = line.match(/^P2 ([0-9a-f]{40})  shared\/(\S+)$/);
-  if (m) pinned.set(m[2], m[1]);
+  const m = line.match(/^(P\d+) ([0-9a-f]{40})  shared\/(\S+)$/);
+  if (m) pinned.set(`${m[1]}/${m[3]}`, m[2]);
 }
-function checkpointFile(name) {
-  const buf = readFileSync(join(CKPT, name));
-  if (!pinned.has(name)) throw new Error(`pose-probe: checkpoints.txt pins no P2 sha1 for shared/${name}`);
-  if (sha1(buf) !== pinned.get(name)) throw new Error(`pose-probe: ckpt/P2/shared/${name} is not the checkpointed file (sha1 ${sha1(buf)}, pinned ${pinned.get(name)})`);
+function checkpointFile(name, ckpt = 'P2') {
+  const buf = readFileSync(join(P0, 'ckpt', ckpt, 'shared', name));
+  const pin = pinned.get(`${ckpt}/${name}`);
+  if (!pin) throw new Error(`pose-probe: checkpoints.txt pins no ${ckpt} sha1 for shared/${name}`);
+  if (sha1(buf) !== pin) throw new Error(`pose-probe: ckpt/${ckpt}/shared/${name} is not the checkpointed file (sha1 ${sha1(buf)}, pinned ${pin})`);
   return buf;
 }
 
@@ -157,21 +228,24 @@ for (const id of ids) if (!BOSSES[id]) throw new Error(`pose-probe: no probe for
 if (!existsSync(CHROME)) { console.error(`pose-probe: no Chrome at ${CHROME}`); process.exit(3); }
 
 // The scratch copy of each module differs from the checkpoint by one line: it
-// lends the page the rig's frame function, the identity pose and the
-// projections, so the body frame is placed by the module's own frm(). It is
-// served from memory and never written anywhere.
-const ANCHOR = '  (window.WB_BOSSES = window.WB_BOSSES || {}).cratermaw = def;\n';
-const scratch = {};
+// lends the page the rig's own functions (Cratermaw: the frame function, the
+// identity pose and the projections, so the body frame is placed by the
+// module's own frm(); the Scorpion: its camera, projection and frame
+// helpers). It is served from memory and never written anywhere.
+const scratch = {}, extras = {};
 for (const id of ids) {
+  const { anchor, inject } = BOSSES[id];
   const src = checkpointFile(BOSSES[id].file).toString('utf8');
-  if (src.split(ANCHOR).length !== 2) throw new Error(`pose-probe: boss-${id}.js no longer ends with its registration line`);
-  scratch[id] = src.replace(ANCHOR, ANCHOR + '  globalThis.__WB_PROBE_RIG = { frm, pose, PX, PY };\n');
+  if (src.split(anchor).length !== 2) throw new Error(`pose-probe: boss-${id}.js no longer ends with its registration line`);
+  scratch[id] = src.replace(anchor, anchor + inject);
+  for (const x of BOSSES[id].extras) extras[x.file] = { buf: checkpointFile(x.file, x.ckpt), ckpt: x.ckpt };
 }
 const camData = checkpointFile('wb-cam-data.json');
 
 // ---- A page server on a free port: the scratch modules and the game's public/wb ---------
 const TYPES = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.html': 'text/html' };
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>pose probe</title></head><body>
+${Object.keys(extras).map((f) => `<script src="/extra/${f}"></script>`).join('\n')}
 ${ids.map((id) => `<script src="/boss/${id}.js"></script>`).join('\n')}
 <script type="module">
 import { groundY01 } from '/public/wb/arena-ground.js';
@@ -183,6 +257,7 @@ const server = createServer((req, res) => {
   let body = null, type = 'text/plain';
   if (url === '/' || url === '/probe.html') { body = PAGE; type = TYPES['.html']; }
   else if (url.startsWith('/boss/') && scratch[url.slice(6, -3)]) { body = scratch[url.slice(6, -3)]; type = TYPES['.js']; }
+  else if (url.startsWith('/extra/') && extras[url.slice(7)]) { body = extras[url.slice(7)].buf; type = TYPES['.js']; }
   else if (/^\/public\/(wb\/[a-z-]+|game-core)\.js$/.test(url)) {
     const f = join(ROOT, url.slice(1));
     if (existsSync(f)) { body = readFileSync(f); type = TYPES[extname(f)]; }
@@ -349,22 +424,117 @@ window.__probeOne = (id, arena, view, t) => {
   if (got.length !== 1) throw new Error(view + ' t ' + t + ': ' + got.length + ' probe entries, not 1');
   const s = got[0].s;
   return { x01: s.x / ${FW}, act: s.act, burrow: s.burrow };
+};
+// The Crystal Scorpion's view poses (C9b), normalised and derived: rows of {tau, mega, a, d: [M, S, L]}
+// (the mega form: [its own]). Every part frame is the C9/C10 contract of ruling C9-F4, written out in
+// public/wb/boss-script.js: the body from the body frame's origin along its forward axis, the tail from
+// its root to the stinger's point (the first tail), each claw from its shoulder to the fixed finger's tip,
+// scale the camera's perspective factor at the joint.
+window.__probeScorpion = (arena, view, T, n, loop) => {
+  const FW = ${FW}, FH = ${FH}, WW = 12000, WH = 5520, U = Math.min(WH * 0.08, WW * 0.0368);
+  const B = window.WB_BOSSES.scorpion, R = globalThis.__WB_PROBE_RIG_SCORPION, G = window.__groundY01;
+  const deep = (v) => (Array.isArray(v) ? v.map(deep) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : typeof v === 'number' ? Math.round(v * 1e6) / 1e6 : v);
+  const o = { reduced: false, labels: false, ground: (x01) => G(arena, x01) };
+  const Gw = (x) => G(arena, Math.min(1, Math.max(0, x / WW))) * WH;
+  const wcam = R.makeCam(WW * 0.5, Gw(WW * 0.5), U * R.BK);
+  // a point the view draws, moved to the world frame: the same frame fractions, the same depth (C9-F1)
+  const toWorld = (vcam, p) => { const q = R.P2(vcam, p); return R.unproject(wcam, (q[0] / FW) * WW, (q[1] / FH) * WH, p[2]); };
+  const KEEP = ['act', 'phase', 'size', 'gaitHz', 'atk', 'rear', 'open', 'haze', 'back', 'aimK', 'charge', 'spread', 'plateOpen', 'crouch', 'shadowH', 'guard'];
+  const POINTS = ['aim', 'shadowAt'];
+  // A field the probe does not know would go unchecked: it stops the run instead. cam and rootAt are the
+  // view's camera and root path (normalised into root), hp and reduced the drawing page's.
+  const KNOWN = new Set([...KEEP, ...POINTS, 'aim2', 't', 'cam', 'rootAt', 'root', 'hp', 'reduced']);
+  const art = (s) => {
+    for (const k of Object.keys(s)) if (!KNOWN.has(k)) throw new Error(view + ': the pose has a field the probe does not know: ' + k);
+    const vc = s.cam, r = typeof s.rootAt === 'function' ? s.rootAt(s.t) : s.root;
+    const a = { t: s.t, root: { o: toWorld(vc, r.o), F: r.F.slice(), U: r.U.slice() } };
+    for (const k of KEEP) if (s[k] !== undefined) a[k] = Array.isArray(s[k]) ? s[k].slice() : s[k];
+    for (const k of POINTS) if (s[k] !== undefined) a[k] = toWorld(vc, s[k]);
+    if (s.aim2 !== undefined) a.aim2 = s.aim2.map((p) => toWorld(vc, p));
+    return a;
+  };
+  const scr = document.createElement('canvas'); scr.width = 8; scr.height = 8;
+  // The pose a, drawn at the world frame through the module's own draw / drawMega, at a size.
+  const derive = (a, mega, size) => {
+    const s = Object.assign({}, a, { cam: wcam, u: U, hp: 1, reduced: false });
+    if (size) s.size = size;
+    const keep = window.WB_POSE_PROBE; window.WB_POSE_PROBE = null;
+    let info;
+    try { info = (mega ? B.drawMega : B.draw)(scr.getContext('2d'), s); } finally { window.WB_POSE_PROBE = keep; }
+    const P = (p) => R.P2(wcam, p);
+    const part = (j, b) => { const oj = P(j), ob = P(b); return [oj[0] / WW, oj[1] / WH, Math.atan2(ob[1] - oj[1], ob[0] - oj[0]), R.fOf(wcam, j)]; };
+    const Bf = info.B, body = part(Bf.o, R.fPt(Bf, 1, 0, 0));
+    const claw = (sd) => part(R.fPt(Bf, 0.95, -0.03, (sd ? -1 : 1) * 0.3), info.claws[sd].tip);
+    const H = (mega ? 2 : 1) * B.heightPx(s), c = info.core;
+    return [body[0], body[1], R.vdot(R.vnorm(info.root.c), wcam.V) >= 0 ? 1 : -1, false,
+      ...body, ...part(info.tails[0].segs[0].o, info.tails[0].tip), ...claw(0), ...claw(1), c.x / WW, c.y / WH, c.r / WH, H / 2 / WH];
+  };
+  const out = [];
+  const cv = document.createElement('canvas');
+  for (let i = 0; i < n; i++) {
+    const t = T + i / ${FPS} + 0.001;
+    cv.width = FW; cv.height = FH;
+    const got = [];
+    window.WB_POSE_PROBE = got;
+    try { B.scene(cv.getContext('2d'), FW, FH, t, view, o); } finally { window.WB_POSE_PROBE = null; }
+    if (got.length !== 1) throw new Error(view + ' t ' + t + ': ' + got.length + ' probe entries, not 1');
+    const e = got[0];
+    if (e.id !== 'scorpion') throw new Error(view + ' t ' + t + ': an entry of ' + e.id);
+    const a = art(e.s);
+    const d = e.mega ? [derive(a, true, null)] : ['M', 'S', 'L'].map((z) => derive(a, false, z));
+    out.push({ tau: ((t % loop) + loop) % loop, mega: !!e.mega, a: deep(a), d: d.map(deep) });
+  }
+  return out;
 };`;
 await ev(IN_PAGE);
 
 mkdirSync(OUT, { recursive: true });
 const n = 12 * FPS;
 const DERIVED = ['x01', 'y01', 'facing', 'hidden', ...['body', 'armR', 'armL'].flatMap((p) => ['x01', 'y01', 'rot', 'scale'].map((k) => `${p}.${k}`)), 'weak.x01', 'weak.y01', 'weak.r01'];
+const timelineOf = (V) => V.timeline.map((r) => ({ ...r }));
+// The timeline's moments agree with the poses: the first frame after every beat's edge shows the act
+// that beat starts with (a frame exactly on an edge can fall either side of it, the scene's tau being
+// (T + i / 30) % loop in floating point).
+function checkEdges(id, view, V, samples) {
+  for (const [edge, act] of V.edges) {
+    const s = samples.find((x) => x.tau > edge + 1e-9);
+    if (!s || s.tau - edge > 1 / FPS + 1e-9 || s.a.act !== act) throw new Error(`${id} ${view}: just after ${edge} s the act is ${s && s.a.act}, not ${act}`);
+  }
+}
+// A boss drawn at every size (the Scorpion): rows [tau, ...art (null where the pose has no such field),
+// ...derived at each of derivedSizes]; r01 depends on the size alone, so the view's own (M) is kept once too.
+const DERIVED_DRAWN = ['x01', 'y01', 'facing', 'hidden', ...['body', 'tail', 'clawL', 'clawR'].flatMap((p) => ['x01', 'y01', 'rot', 'scale'].map((k) => `${p}.${k}`)), 'weak.x01', 'weak.y01', 'weak.r01', 'r01'];
+async function probeDrawn(id, def, fixture) {
+  for (const [view, V] of Object.entries(def.views)) {
+    const samples = await ev(`window.__probeScorpion(${JSON.stringify(def.arena)}, ${JSON.stringify(view)}, ${V.T}, ${V.loop * FPS}, ${V.loop})`);
+    if (samples.some((x) => x.mega !== V.mega)) throw new Error(`${id} ${view}: an entry of the wrong form`);
+    checkEdges(id, view, V, samples);
+    const r01 = samples[0].d[0][DERIVED_DRAWN.length - 1];
+    if (samples.some((x) => x.d[0][DERIVED_DRAWN.length - 1] !== r01)) throw new Error(`${id} ${view}: r01 changes within the view`);
+    const artCols = [...new Set(samples.flatMap((x) => Object.keys(x.a)))];
+    const rows = samples.map((x) => [x.tau, ...artCols.map((k) => (x.a[k] === undefined ? null : x.a[k])), ...x.d.flat()]);
+    fixture.views[view] = { loop: V.loop, T: V.T, phase: V.phase, mega: V.mega, timeline: timelineOf(V), r01, artCols, derivedCols: DERIVED_DRAWN, derivedSizes: V.mega ? ['M'] : ['M', 'S', 'L'], rows };
+    console.log(`  ${id} ${view}: ${samples.length} poses`);
+  }
+  fixture.sizes = { rule: 'each size drawn: derivedSizes lists the sizes whose derived columns follow the art columns in each row, in that order (the mega form: its own)' };
+  fixture.source.extras = def.extras.map((x) => ({ file: `.superpowers/sdd3/wb-preview/.qa/p0/ckpt/${x.ckpt}/shared/${x.file}`, sha1: pinned.get(`${x.ckpt}/${x.file}`) }));
+}
 for (const id of ids) {
   const def = BOSSES[id];
   const fixture = {
     about: `The approved ${id} module's own poses (Plan C task C9; rulings C9-F1, C9-F4, C9-F5, C9-F6, RL-6), written by tools/worldboss/pose-probe.mjs. Do not edit: run the probe.`,
     boss: id,
-    source: { file: `.superpowers/sdd3/wb-preview/.qa/p0/ckpt/P2/shared/${def.file}`, sha1: pinned.get(def.file) },
+    source: { file: `.superpowers/sdd3/wb-preview/.qa/p0/ckpt/P2/shared/${def.file}`, sha1: pinned.get(`P2/${def.file}`) },
     frame: [FW, FH], world: [12000, 5520], fps: FPS,
     sizes: null,
     views: {},
   };
+  if (def.sizes === 'drawn') {
+    await probeDrawn(id, def, fixture);
+    writeFileSync(join(OUT, `${id}.json`), JSON.stringify(fixture) + '\n');
+    console.log(`wrote test/fixtures/wb-pose-probe/${id}.json`);
+    continue;
+  }
   let sizeErr = 0;
   for (const [view, V] of Object.entries(def.views)) {
     const r = await ev(`window.__probe(${JSON.stringify(id)}, ${JSON.stringify(def.arena)}, ${JSON.stringify(view)}, ${V.T}, ${n})`);

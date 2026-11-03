@@ -10,21 +10,30 @@
 // records that reproduce each view. This suite reads only committed files
 // (RL-6) and runs headless, with no browser and no server.
 //
-// Bosses moved so far: Cratermaw (C9a). C9b-C9e add the Scorpion, the Hydra,
-// Stormwing and the Warden to the boss-specific checks.
+// Bosses moved so far: Cratermaw (C9a) and the Crystal Scorpion (C9b). C9c-C9e
+// add the Hydra, Stormwing and the Warden to the boss-specific checks.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as SCRIPT from '../public/wb/boss-script.js';
 import * as STUB from './fixtures/wb-script-stub.mjs';
-import { ENTRANCE_MS, MERGE_MS, WB_FX, WB_FW, WB_H, BOSSES } from '../public/wb/wb-const.js';
-import { WEAPONS } from '../server/worldboss/bosses.js';
+import { ENTRANCE_MS, MERGE_MS, TRANSITION_MS, WB_FX, WB_FW, WB_H, BOSSES } from '../public/wb/wb-const.js';
+import { WEAPONS, ATTACK_GAP_MS, attackInterval } from '../server/worldboss/bosses.js';
 
 const { createScript, applyRecord, poseAt, weakSpotAt, artPoseAt, reach, MOVES, PARTS } = SCRIPT;
 let failed = 0;
 const t = (name, fn) => { try { fn(); console.log('  ok -- ' + name); } catch (e) { failed++; console.error('FAIL ' + name + ': ' + e.message); } };
 const note = (m) => console.log('  note -- ' + m);
 
-const MOVED = ['cratermaw'];
+const MOVED = ['cratermaw', 'scorpion'];
+// How each boss's weak circle grows as the art opens it (the boss script's
+// header): Cratermaw's core with its louvres (vent), the Scorpion's glow with
+// its plate (plateOpen).
+const c01 = (v) => Math.min(1, Math.max(0, v || 0));
+const WEAK_GROW = { cratermaw: (a) => (7.2 + 1.8 * c01(a.vent)) / 7.2, scorpion: (a) => (2.2 + 1.6 * c01(a.plateOpen)) / 2.2 };
+// every number in a field, in one order (an object's keys sorted)
+const flat = (v) => (Array.isArray(v) ? v.flatMap(flat) : v && typeof v === 'object' ? Object.keys(v).sort().flatMap((k) => flat(v[k])) : [v]);
+// a module-shaped pose without its functions (the Scorpion's rootAt), for deepEqual
+const plain = (a) => Object.fromEntries(Object.entries(a).filter(([, v]) => typeof v !== 'function'));
 const fixture = (b) => JSON.parse(readFileSync(new URL(`./fixtures/wb-pose-probe/${b}.json`, import.meta.url), 'utf8'));
 const CAM = JSON.parse(readFileSync(new URL('./fixtures/wb-pose-probe/cam-data.json', import.meta.url), 'utf8'));
 const X = (x01) => WB_FX + x01 * WB_FW;
@@ -35,17 +44,21 @@ const angle = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
 
 // ---- The records that reproduce a view (the probe's timeline) -------------------------------
 // The view's loop starts at T0 = startAt + T s, so the script's animation
-// clock is the scene's own t. Before it: p1 one loop of the trundle with no
-// record; p2 and p3 their phase 14 s earlier (its 2 s transition, then p2 one
-// loop held and p3 its stand); mega the merge, 6 s before.
+// clock is the scene's own t. Before it: p1 one loop with no record; p2 and
+// p3 their phase one loop and the 2 s transition earlier (Cratermaw's p2 one
+// loop held and p3 its stand; the Scorpion's p2 one 18 s loop, and p3 its
+// climb to the crown and the loop before's drop, in the timeline); mega the
+// merge, 6 s before.
 function viewRecords(view, V, size) {
   const T0 = START + V.T * 1000;
   const recs = [{ kind: 'size', size, at: OPEN }];
-  if (view === 'p2' || view === 'p3') recs.push({ kind: 'phase', phase: V.phase, at: T0 - 14000 });
+  if (view === 'p2' || view === 'p3') recs.push({ kind: 'phase', phase: V.phase, at: T0 - TRANSITION_MS - V.loop * 1000 });
   if (view === 'mega') recs.push({ kind: 'mega', at: T0 - MERGE_MS });
   let id = 0;
   for (const r of V.timeline) {
-    const markers = r.markers.map((m) => (m.k === 'strip' ? { k: 'strip', x0: X(m.x01[0]), x1: X(m.x01[1]) } : m.k === 'beam' ? { k: 'beam', x: X(m.x01), w: 600 } : { k: 'circle', x: X(m.x01), r: 500 }));
+    const markers = r.markers.map((m) => (m.k === 'strip' ? { k: 'strip', x0: X(m.x01[0]), x1: X(m.x01[1]) }
+      : m.k === 'line' ? { k: 'line', x0: X(m.x01[0]), y0: 0, x1: X(m.x01[1]), y1: 0, w: 0 }
+        : m.k === 'beam' ? { k: 'beam', x: X(m.x01), w: 600 } : { k: 'circle', x: X(m.x01), r: 500 }));
     const a = { id: ++id, weapon: r.weapon, t0: T0 + r.a * 1000, markerAt: T0 + r.a * 1000, impactAt: T0 + r.i * 1000, markers, seed: 1, targets: ['aa'] };
     if (r.lock != null) {
       a.track = [{ h: 'aa', lockAt: T0 + r.lock * 1000 }];
@@ -57,35 +70,45 @@ function viewRecords(view, V, size) {
 }
 const scriptOf = (boss, recs) => { const s = createScript({ bossId: boss, seed: 7, openAt: OPEN }); for (const r of recs) applyRecord(s, r); return s; };
 
-// a fixture row as {tau, a: art fields, d: derived}
+// a fixture row as {tau, a: art fields, d: derived (at M), dBy: {[size]: derived}}: a boss
+// drawn at every size (V.derivedSizes, the Scorpion) has a block per size; else only M's
 function rows(V) {
-  const nA = V.artCols.length;
+  const nA = V.artCols.length, nD = V.derivedCols.length;
   return V.rows.map((r) => {
     const a = {};
     V.artCols.forEach((c, j) => { if (r[1 + j] !== null) a[c] = r[1 + j]; });
-    const d = {};
-    V.derivedCols.forEach((c, j) => { d[c] = r[1 + nA + j]; });
-    return { tau: r[0], a, d };
+    const dBy = {};
+    (V.derivedSizes || ['M']).forEach((z, b) => {
+      const d = {};
+      V.derivedCols.forEach((c, j) => { d[c] = r[1 + nA + b * nD + j]; });
+      dBy[z] = d;
+    });
+    return { tau: r[0], a, d: dBy.M, dBy };
   });
 }
 
 // ---- 1. the approved poses -------------------------------------------------------------------
 t('script poses are the approved poses', () => {
-  const bad = [];
+  const bad = [], nBy = {};
   let n = 0;
   for (const boss of MOVED) {
     const F = fixture(boss);
+    nBy[boss] = 0;
     for (const [view, V] of Object.entries(F.views)) {
       const R = rows(V);
       for (const size of V.mega ? ['M'] : ['S', 'M', 'L']) {
         const { T0, recs } = viewRecords(view, V, size);
         const s = scriptOf(boss, recs);
         const k = V.mega ? 1 : SIZE_MUL[size] / SIZE_MUL.M;
-        for (const { tau, a, d } of R) {
+        // drawn at this size by the probe (the Scorpion), or M's rescaled about the ground point
+        // (Cratermaw: the probe checked that rule against the module itself)
+        const drawn = !V.mega && (V.derivedSizes || []).includes(size);
+        for (const { tau, a, d: dM, dBy } of R) {
           const tMs = T0 + tau * 1000;
           const at = `${boss} ${view} ${size} tau ${tau.toFixed(4)}`;
           const p = poseAt(s, tMs), w = weakSpotAt(s, tMs), A = artPoseAt(s, tMs);
-          n++;
+          const d = drawn ? dBy[size] : dM;
+          n++; nBy[boss]++;
           const hidden = d.hidden;
           // the pose the module draws (C9-F3), field by field; a burrowed pose's ground point is
           // where the tracking marker led it, which follows a live tank no record can carry
@@ -95,20 +118,33 @@ t('script poses are the approved poses', () => {
             const want = c === 'size' ? size : a[c], got = A[c];
             if (want === undefined) { if (got !== undefined) bad.push(`${at}: art ${c} is ${JSON.stringify(got)}, the module has none`); continue; }
             if (got === undefined) { bad.push(`${at}: art ${c} missing (the module's ${JSON.stringify(want)})`); continue; }
-            if (typeof want === 'string') { if (got !== want) bad.push(`${at}: art ${c} ${got}, not ${want}`); continue; }
-            const ws = Array.isArray(want) ? want : [want], gs = Array.isArray(got) ? got : [got];
-            if (ws.some((v, j) => !(Math.abs(v - gs[j]) <= 1e-4))) bad.push(`${at}: art ${c} ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+            if (typeof want === 'string' || typeof want === 'boolean') { if (got !== want) bad.push(`${at}: art ${c} ${got}, not ${want}`); continue; }
+            const ws = flat(want), gs = flat(got);
+            if (ws.length !== gs.length || ws.some((v, j) => !(Math.abs(v - gs[j]) <= 1e-4))) bad.push(`${at}: art ${c} ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
           }
-          for (const c of Object.keys(A)) if (!V.artCols.includes(c) && !['mega', 'size', 'phase'].includes(c)) bad.push(`${at}: art ${c} the module never has in ${view}`);
-          // the derived pose, S and L being M's offsets from the ground point rescaled (the probe checked
-          // that rule against the module itself)
+          // the Scorpion's root path (its gait reads it at other moments): at the pose's own moment, its root
+          if (typeof A.rootAt === 'function') {
+            const r = A.rootAt(A.t);
+            if (!flat(r).every((v, j) => Math.abs(v - flat(A.root)[j]) <= 1e-9)) bad.push(`${at}: rootAt(t) ${JSON.stringify(r)}, not root ${JSON.stringify(A.root)}`);
+          }
+          for (const c of Object.keys(A)) if (!V.artCols.includes(c) && !['mega', 'size', 'phase', 'rootAt'].includes(c)) bad.push(`${at}: art ${c} the module never has in ${view}`);
           const by = a.groundY01 - (a.alt || 0) * U01;
-          const px = (v) => a.x01 + k * (v - a.x01), py = (v) => by + k * (v - by);
+          const px = (v) => (drawn || V.mega ? v : a.x01 + k * (v - a.x01)), py = (v) => (drawn || V.mega ? v : by + k * (v - by));
           if (p.act !== a.act) bad.push(`${at}: act ${p.act}, not ${a.act}`);
           if (p.facing !== d.facing) bad.push(`${at}: facing ${p.facing}, not ${d.facing}`);
+          // the hit volumes' pose key (the boss script's header), from the art pose held to the
+          // module's above (unrounded: the fixture's 6 decimals would put a burrow of 1e-7 at none):
+          // the Scorpion's surface from its root's up (wall- past 60 degrees from the world's, roof-
+          // from 120), Cratermaw's 'burrow' while sunk at all
+          const up = boss === 'scorpion' ? A.root.U[1] / Math.hypot(...A.root.U) : 1;
+          const surface = A.act === 'fly' || up >= 0.5 ? '' : up <= -0.5 ? 'roof-' : 'wall-';
+          const key = (V.mega ? 'mega-' : '') + surface + ((A.burrow || 0) > 0 ? 'burrow' : A.act) + (d.facing < 0 ? '-l' : '-r');
+          if (p.key !== key) bad.push(`${at}: key ${p.key}, not ${key}`);
           if (p.hidden !== d.hidden) bad.push(`${at}: hidden ${p.hidden}, not ${d.hidden}`);
-          if (p.plane !== 'play') bad.push(`${at}: plane ${p.plane}`);
+          const plane = a.back ? 'behind' : 'play';      // the module draws a boss on the cave behind the play terrain
+          if (p.plane !== plane) bad.push(`${at}: plane ${p.plane}, not ${plane}`);
           if (p.mega !== !!V.mega) bad.push(`${at}: mega ${p.mega}`);
+          if (p.size !== size) bad.push(`${at}: size ${p.size}, not the fight's ${size}`);
           if (!(Math.abs(p.r01 - V.r01 * k) <= 0.001)) bad.push(`${at}: r01 ${p.r01}, not ${V.r01 * k}`);
           if (!hidden) {
             if (!(Math.abs(p.x01 - px(d.x01)) <= 0.001 && Math.abs(p.y01 - py(d.y01)) <= 0.001)) bad.push(`${at}: body ${p.x01},${p.y01}, not ${px(d.x01)},${py(d.y01)}`);
@@ -119,8 +155,7 @@ t('script poses are the approved poses', () => {
                 bad.push(`${at}: ${part} ${JSON.stringify(g)}, not ${JSON.stringify(want)}`);
               }
             }
-            const vent = Math.min(1, Math.max(0, a.vent || 0));
-            const wr = d['weak.r01'] * k * (7.2 + 1.8 * vent) / 7.2;
+            const wr = d['weak.r01'] * (drawn ? 1 : k) * WEAK_GROW[boss](a);
             if (!(Math.abs(w.x01 - px(d['weak.x01'])) <= 0.001 && Math.abs(w.y01 - py(d['weak.y01'])) <= 0.001 && Math.abs(w.r01 - wr) <= 0.001)) {
               bad.push(`${at}: weak spot ${JSON.stringify(w)}, not ${px(d['weak.x01'])},${py(d['weak.y01'])} r ${wr}`);
             }
@@ -131,7 +166,8 @@ t('script poses are the approved poses', () => {
     }
   }
   assert.equal(bad.length, 0, `${bad.length}+ of ${n} poses differ from the approved module's:\n      ${bad.slice(0, 12).join('\n      ')}`);
-  assert.ok(n >= 360 * 10, `only ${n} poses compared`);
+  // every view of every boss at every size (the mega form at its own): 12 s at 30 frames a second each
+  for (const boss of MOVED) assert.ok(nBy[boss] >= 360 * 10, `only ${nBy[boss]} of the ${boss}'s poses compared`);
 });
 
 // ---- 2. reach ----------------------------------------------------------------------------------
@@ -205,6 +241,21 @@ t('gen bumps when the boss will move', () => {
   assert.equal(createScript({ bossId: 'cratermaw', seed: 1, openAt: OPEN }, snap).records.gen, 6);
   assert.throws(() => applyRecord(s, { kind: 'teleport', at: 0 }), RangeError);
   assert.throws(() => applyRecord(s, { kind: 'phase', phase: 4, at: 0 }), RangeError);
+  // the Scorpion: its Ceiling Drop moves it; its Shard Volley, Stinger Laser, Twin Stinger Beams and
+  // Claw Mortar are thrown from where it is (the tail or the claws only), as Regolith Spit is
+  const c = createScript({ bossId: 'scorpion', seed: 1, openAt: OPEN });
+  const gc = () => c.records.gen;
+  const line = { k: 'line', x0: X(0.1), y0: 0, x1: X(0.3), y1: 0, w: 0 };
+  applyRecord(c, atk(1, 'shard_volley', START + 1000, { markers: [{ k: 'strip', x0: X(0.1), x1: X(0.25) }] })); assert.equal(gc(), 0, 'a Shard Volley moves nothing');
+  applyRecord(c, { kind: 'phase', phase: 2, at: START + 9000 }); assert.equal(gc(), 1, 'a phase');
+  applyRecord(c, atk(2, 'stinger_laser', START + 12000, { markers: [line] })); assert.equal(gc(), 1, 'a Stinger Laser moves nothing');
+  applyRecord(c, atk(3, 'minion_scorpling', START + 13000)); assert.equal(gc(), 1, 'a Scorpling\'s bolt');
+  applyRecord(c, { kind: 'phase', phase: 3, at: START + 20000 }); assert.equal(gc(), 2, 'a phase');
+  applyRecord(c, atk(4, 'ceiling_drop', START + 25000, { markers: [{ k: 'circle', x: X(0.3), r: 1000 }] })); assert.equal(gc(), 3, 'a Ceiling Drop moves it');
+  applyRecord(c, { kind: 'mega', at: START + 30000 }); assert.equal(gc(), 4, 'the merge');
+  applyRecord(c, atk(5, 'twin_stinger_beams', START + 40000, { markers: [line, line] })); assert.equal(gc(), 4, 'the Twin Stinger Beams move nothing');
+  applyRecord(c, atk(6, 'claw_mortar', START + 45000)); assert.equal(gc(), 4, 'a Claw Mortar moves nothing');
+  for (const w of ['shard_volley', 'stinger_laser', 'twin_stinger_beams', 'claw_mortar']) assert.ok(!MOVES[w], `${w} is thrown, not in MOVES`);
 });
 
 // ---- 5. a tracking attack's lock ---------------------------------------------------------------
@@ -269,36 +320,88 @@ function fightRecords() {
   const g = a('crown_grinder', S + 112000, [strip(0.8)]);
   out.push({ kind: 'atk', a: { ...g, cancel: 1 }, arrive: S + 112600 });
   out.push({ kind: 'end', end: { kind: 'defeat', at: S + 118000 } });
-  // in the order they reach a client
+  return clientOrder(out);
+}
+// records in the order they reach a client
+function clientOrder(out) {
   const arrive = (r) => (r.arrive !== undefined ? r.arrive : r.kind === 'atk' ? r.a.t0 : r.kind === 'end' ? r.end.at : r.at);
   return out.map((r, i) => ({ r, i, at: arrive(r) })).sort((p, q) => p.at - q.at || p.i - q.i).map((x) => ({ rec: (({ arrive: _, ...rest }) => rest)(x.r), at: x.at }));
 }
 
+// The Scorpion's: its Shard Volleys in phase 1, its Stinger Lasers from the
+// wall and the roof, the phase-3 change while it is on the roof, Ceiling Drops
+// from the climb, from the floor across the whole roof, beyond the roof's
+// reach and after a long hang, a laser between drops, the merge, the mega
+// form's weapons and a drop it never makes, a cancel, the end.
+const line = (x01, dir) => ({ k: 'line', x0: X(x01) - dir * 1200, y0: 0, x1: X(x01) + dir * 1200, y1: 0, w: 0 });
+function scorpionRecords() {
+  const S = START, out = [];
+  let id = 0;
+  const a = (weapon, t0, markers) => {
+    const rec = { id: ++id, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: id, targets: ['aa'] };
+    out.push({ kind: 'atk', a: rec });
+    return rec;
+  };
+  const circle = (x01, r = 1000) => ({ k: 'circle', x: X(x01), r });
+  const strip = (x01) => ({ k: 'strip', x0: X(x01) - 1000, x1: X(x01) + 1000 });
+  out.push({ kind: 'size', size: 'S', at: OPEN });
+  a('shard_volley', S + 2000, [strip(0.2)]);
+  a('shard_volley', S + 9000, [strip(0.8)]);
+  out.push({ kind: 'size', size: 'M', at: S + 12000 });
+  a('shard_volley', S + 15000, [strip(0.85)]);
+  out.push({ kind: 'phase', phase: 2, at: S + 20000 });
+  a('stinger_laser', S + 24000, [line(0.15, 1)]);                         // climbing the wall
+  out.push({ kind: 'atk', a: { id: 900, weapon: 'minion_scorpling', t0: S + 27000, markerAt: S + 27000, impactAt: S + 27800, markers: [strip(0.3)], seed: 1, targets: ['aa'] } });
+  a('stinger_laser', S + 28500, [line(0.8, -1)]);                         // from the roof
+  out.push({ kind: 'phase', phase: 3, at: S + 31000 });                    // on the roof: it lets go
+  a('ceiling_drop', S + 45000, [circle(0.245)]);                          // from the roof, back along it
+  a('ceiling_drop', S + 50000, [circle(0.875)]);                          // from the floor, across the whole roof
+  a('ceiling_drop', S + 54500, [circle(0.0833)]);                         // beyond the roof's reach
+  out.push({ kind: 'size', size: 'L', at: S + 57000 });
+  a('ceiling_drop', S + 66000, [circle(0.68)]);                           // after a long hang at the crown
+  a('stinger_laser', S + 70000, [line(0.6, -1)]);                         // the far lane's substitute
+  out.push({ kind: 'mega', at: S + 76000 });
+  a('twin_stinger_beams', S + 84000, [line(0.2, 1), line(0.25, -1)]);
+  a('claw_mortar', S + 89000, [circle(0.88, 700), circle(0.95, 700)]);
+  a('ceiling_drop', S + 93000, [circle(0.32)]);                           // spec 3.0: the mega form stays on the stage
+  a('shard_volley', S + 97000, [strip(0.2)]);
+  const g = a('claw_mortar', S + 101000, [circle(0.1, 700)]);
+  out.push({ kind: 'atk', a: { ...g, cancel: 1 }, arrive: S + 101600 });
+  out.push({ kind: 'end', end: { kind: 'defeat', at: S + 106000 } });
+  return clientOrder(out);
+}
+const FIGHT = { cratermaw: fightRecords, scorpion: scorpionRecords };
+
 // ---- 6. purity --------------------------------------------------------------------------------
 t('the same records give the same pose', () => {
-  const F = fightRecords();
-  const one = scriptOf('cratermaw', F.map((x) => x.rec)), two = scriptOf('cratermaw', F.map((x) => x.rec));
-  const R = one.records;
-  const snap = createScript({ bossId: 'cratermaw', seed: 7, openAt: OPEN }, { phases: R.phases, size: R.size, attacks: R.attacks, megaAt: R.megaAt, end: R.end });
-  assert.equal(snap.records.gen, R.gen, 'a snap counts the same generations');
-  for (let i = 0; i < 200; i++) {
-    const tm = OPEN + i * 613.7;
-    const p = poseAt(one, tm);
-    assert.deepEqual(poseAt(two, tm), p, `at ${tm}`);
-    assert.deepEqual(poseAt(snap, tm), p, `the snap's at ${tm}`);
-    assert.deepEqual(weakSpotAt(two, tm), weakSpotAt(one, tm));
-    assert.deepEqual(artPoseAt(two, tm), artPoseAt(one, tm));
+  for (const boss of MOVED) {
+    const F = FIGHT[boss]();
+    const one = scriptOf(boss, F.map((x) => x.rec)), two = scriptOf(boss, F.map((x) => x.rec));
+    const R = one.records;
+    const snap = createScript({ bossId: boss, seed: 7, openAt: OPEN }, { phases: R.phases, size: R.size, attacks: R.attacks, megaAt: R.megaAt, end: R.end });
+    assert.equal(snap.records.gen, R.gen, `${boss}: a snap counts the same generations`);
+    for (let i = 0; i < 200; i++) {
+      const tm = OPEN + i * 613.7;
+      const p = poseAt(one, tm);
+      assert.deepEqual(poseAt(two, tm), p, `${boss} at ${tm}`);
+      assert.deepEqual(poseAt(snap, tm), p, `${boss}: the snap's at ${tm}`);
+      assert.deepEqual(weakSpotAt(two, tm), weakSpotAt(one, tm));
+      const A = artPoseAt(one, tm), B = artPoseAt(two, tm);
+      assert.deepEqual(plain(B), plain(A));
+      // the Scorpion's root path, around the moment as its gait reads it
+      if (A.rootAt) for (const dt of [-0.5, -0.1, 0, 0.2, 0.4]) assert.deepEqual(B.rootAt(A.t + dt), A.rootAt(A.t + dt));
+    }
   }
   // nothing in the module reads a clock or draws a random number
   const src = readFileSync(new URL('../public/wb/boss-script.js', import.meta.url), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
-  assert.ok(!/Math\.random|Date\.|performance\.|document\.|window\./.test(src), 'the boss script reads a clock, a random number or the page');
+  assert.ok(!/Math\.random|\bDate\b|performance\.|document\.|window\./.test(src), 'the boss script reads a clock, a random number or the page');
 });
 
 // ---- 7. the weak spot's exposure ----------------------------------------------------------------
 // Cratermaw: the louvres open after every eruption in phase 3 and the core is
 // exposed for 3 s (spec 3.1; the art opens them 0.5 s after the eruption, k
-// 2.0, and closes them at k 5.2). The Scorpion's plate (C9b) and the Warden's
-// Totality (C9e) join with their bosses.
+// 2.0, and closes them at k 5.2). The Scorpion's plate after each Ceiling Drop
+// (C9b, below); the Warden's Totality (C9e) joins with its boss.
 t('the weak spot opens when the art says', () => {
   const t0 = START + 30000;
   const first = { id: 1, weapon: 'undermine', t0, markerAt: t0, impactAt: t0 + 4000, markers: [{ k: 'circle', x: X(0.2), r: 700 }], seed: 1, targets: ['aa'], track: [{ h: 'aa', lockAt: t0 + 2500 }] };
@@ -316,29 +419,54 @@ t('the weak spot opens when the art says', () => {
   // no other attack exposes it
   const p1 = scriptOf('cratermaw', fightRecords().map((x) => x.rec).filter((x) => x.kind !== 'phase' && !(x.kind === 'atk' && x.a.weapon === 'undermine')));
   for (let tm = OPEN; tm < START + 120000; tm += 100) assert.equal(weakSpotAt(p1, tm).exposed, false, `exposed at ${tm} with no Undermine`);
+
+  // The Scorpion (spec 3.2): "after each Ceiling Drop the plate swings open and the core is
+  // exposed". The art swings it open 0.2 s after the landing (lt 11.7-12.0) and shuts it 2.1 s
+  // later (1.6-1.9 of the next loop): exposed while it is open at all, "double damage while the
+  // plate is open", its glow (and so the circle) growing to 3.8 / 2.2 of the core open.
+  const sc = scriptOf('scorpion', scorpionRecords().map((x) => x.rec));
+  const drops = sc.records.attacks.filter((a) => a.weapon === 'ceiling_drop' && sc.records.megaAt > a.impactAt);
+  assert.equal(drops.length, 4);
+  for (const d of drops) {
+    const shut = [];
+    for (let tm = d.t0 - 500; tm < d.impactAt + 3000; tm += 10) if (weakSpotAt(sc, tm).exposed) shut.push(tm);
+    const from = shut[0] - d.impactAt, to = shut[shut.length - 1] - d.impactAt;
+    assert.ok(shut.length === Math.round((to - from) / 10) + 1, `the drop at ${d.t0 - START}: exposed in more than one stretch`);
+    assert.ok(from >= 200 && from <= 220 && to >= 2380 && to <= 2400, `the drop at ${d.t0 - START}: exposed ${from}..${to} ms after the landing, not from the plate swinging open (0.2 s) to its shutting (2.4 s)`);
+    // crouched on the landing spot, shut (+150) and open (+700): the circle grows as the glow does
+    const grow = weakSpotAt(sc, d.impactAt + 700).r01 / weakSpotAt(sc, d.impactAt + 150).r01;
+    assert.ok(Math.abs(grow / (3.8 / 2.2) - 1) < 0.005, `the open plate grows the circle ${grow.toFixed(4)} times, not as the glow grows`);
+  }
+  // never in phases 1 and 2, nor with the mega form's armour (its plate stays shut)
+  for (let tm = OPEN; tm < START + 108000; tm += 100) {
+    if (drops.some((d) => tm >= d.impactAt && tm <= d.impactAt + 2400)) continue;
+    assert.equal(weakSpotAt(sc, tm).exposed, false, `the Scorpion's core exposed at ${tm - START} with no Ceiling Drop`);
+  }
 });
 
 // ---- 8. the stub's shape ---------------------------------------------------------------------
 t('the server\'s stub has the same shape', () => {
-  const recs = fightRecords().map((x) => x.rec);
-  const real = scriptOf('cratermaw', recs);
-  const stub = STUB.createScript({ bossId: 'cratermaw', seed: 7, openAt: OPEN });
-  for (const r of recs) STUB.applyRecord(stub, r);
   const keys = (o) => Object.keys(o).sort();
-  for (const tm of [OPEN, START + 5000, START + 31000, START + 56000, START + 90000]) {
-    const p = poseAt(real, tm), q = STUB.poseAt(stub, tm);
-    assert.deepEqual(keys(p), keys(q), 'poseAt');
-    for (const part of PARTS.cratermaw) assert.deepEqual(keys(p.parts[part]), keys(q.parts.body), `parts.${part}`);
-    assert.deepEqual(keys(p.parts), [...PARTS.cratermaw].sort(), 'a transform for every part');
-    assert.deepEqual(keys(weakSpotAt(real, tm)), keys(STUB.weakSpotAt(stub, tm)), 'weakSpotAt');
-    for (const k of ['x01', 'y01', 'r01']) assert.equal(typeof p[k], 'number');
-    assert.ok([1, -1].includes(p.facing) && typeof p.act === 'string' && typeof p.key === 'string' && ['play', 'behind'].includes(p.plane) && typeof p.hidden === 'boolean');
+  for (const boss of MOVED) {
+    const recs = FIGHT[boss]().map((x) => x.rec);
+    const real = scriptOf(boss, recs);
+    const stub = STUB.createScript({ bossId: boss, seed: 7, openAt: OPEN });
+    for (const r of recs) STUB.applyRecord(stub, r);
+    for (const tm of [OPEN, START + 5000, START + 26000, START + 31000, START + 45500, START + 56000, START + 90000]) {
+      const p = poseAt(real, tm), q = STUB.poseAt(stub, tm);
+      assert.deepEqual(keys(p), keys(q), `${boss} poseAt`);
+      for (const part of PARTS[boss]) assert.deepEqual(keys(p.parts[part]), keys(q.parts.body), `${boss} parts.${part}`);
+      assert.deepEqual(keys(p.parts), [...PARTS[boss]].sort(), `${boss}: a transform for every part`);
+      assert.deepEqual(keys(weakSpotAt(real, tm)), keys(STUB.weakSpotAt(stub, tm)), `${boss} weakSpotAt`);
+      for (const k of ['x01', 'y01', 'r01']) assert.equal(typeof p[k], 'number');
+      assert.ok([1, -1].includes(p.facing) && typeof p.act === 'string' && typeof p.key === 'string' && ['play', 'behind'].includes(p.plane) && typeof p.hidden === 'boolean');
+    }
+    assert.deepEqual(keys(reach(boss, 1, 'S', false)), keys(STUB.reach(boss, 1, 'S', false)), `${boss} reach`);
   }
-  assert.deepEqual(keys(reach('cratermaw', 1, 'S', false)), keys(STUB.reach('cratermaw', 1, 'S', false)), 'reach');
   assert.deepEqual(keys(PARTS), keys(STUB.PARTS), 'PARTS names every boss');
   for (const w of Object.keys(STUB.MOVES)) assert.equal(MOVES[w], true, `the stub moves the boss for ${w}`);
   // the bosses not moved yet cannot fight on made-up poses
-  for (const b of Object.keys(BOSSES)) if (!MOVED.includes(b)) assert.throws(() => createScript({ bossId: b, seed: 1, openAt: OPEN }), /C9b-C9e/);
+  for (const b of Object.keys(BOSSES)) if (!MOVED.includes(b)) assert.throws(() => createScript({ bossId: b, seed: 1, openAt: OPEN }), /C9c-C9e/);
   assert.throws(() => createScript({ bossId: 'nobody', seed: 1, openAt: OPEN }), RangeError);
 });
 
@@ -347,17 +475,19 @@ t('the server\'s stub has the same shape', () => {
 // it is about (its t0, a lock's lockAt, a phase's or the merge's at). A
 // cancel (R17) carries no moment, so it changes no pose at all (test 12).
 t('a pose shown never changes before its record\'s moment', () => {
-  const F = fightRecords();
-  const s = createScript({ bossId: 'cratermaw', seed: 7, openAt: OPEN });
-  const times = [];
-  for (let tm = OPEN; tm < START + 120000; tm += 100) times.push(tm);
-  let before = times.map((tm) => poseAt(s, tm));
-  for (const { rec } of F) {
-    applyRecord(s, rec);
-    const from = rec.kind === 'atk' ? (rec.a.cancel ? Infinity : rec.a.lockAt !== undefined ? rec.a.lockAt : rec.a.t0) : rec.kind === 'end' ? rec.end.at : rec.at;
-    const after = times.map((tm) => poseAt(s, tm));
-    times.forEach((tm, i) => { if (tm < from) assert.deepEqual(after[i], before[i], `${rec.kind} ${rec.a ? rec.a.weapon : ''} changed the pose at ${tm - from} ms`); });
-    before = after;
+  for (const boss of MOVED) {
+    const F = FIGHT[boss]();
+    const s = createScript({ bossId: boss, seed: 7, openAt: OPEN });
+    const times = [];
+    for (let tm = OPEN; tm < START + 120000; tm += 100) times.push(tm);
+    let before = times.map((tm) => poseAt(s, tm));
+    for (const { rec } of F) {
+      applyRecord(s, rec);
+      const from = rec.kind === 'atk' ? (rec.a.cancel ? Infinity : rec.a.lockAt !== undefined ? rec.a.lockAt : rec.a.t0) : rec.kind === 'end' ? rec.end.at : rec.at;
+      const after = times.map((tm) => poseAt(s, tm));
+      times.forEach((tm, i) => { if (tm < from) assert.deepEqual(after[i], before[i], `${boss}: ${rec.kind} ${rec.a ? rec.a.weapon : ''} changed the pose at ${tm - from} ms`); });
+      before = after;
+    }
   }
 });
 
@@ -368,6 +498,12 @@ t('a pose shown never changes before its record\'s moment', () => {
 // of the frame a second, time-scaled) and the eruption hop's rise (about 20
 // tank heights a second). The body's own snaps the art has (the crouch's
 // squash let go at lift-off, the slam's at landing) are not jumps.
+// The Scorpion's body: its root runs along the cave, so the body centre is
+// held to it instead (a size step grows the body about its root, by design):
+// the fastest approved move is the Ceiling Drop's fall, which ends at about
+// 0.011 of the frame's height in 2 ms (it keeps its own speed, the boss
+// script's header), and the fastest derived one the way to the hang along
+// the roof, time-scaled.
 t('the boss never jumps', () => {
   const s = scriptOf('cratermaw', fightRecords().map((x) => x.rec));
   const M = s.records.megaAt;
@@ -384,12 +520,69 @@ t('the boss never jumps', () => {
   }
   assert.ok(worstX < 0.01, `the ground point moves ${worstX.toFixed(4)} of the frame in 2 ms at ${atX - START} ms after the clock started`);
   assert.ok(worstAlt < 0.1, `the height changes ${worstAlt.toFixed(3)} tank heights in 2 ms at ${atAlt - START} ms after the clock started`);
+
+  const c = scriptOf('scorpion', scorpionRecords().map((x) => x.rec));
+  const MC = c.records.megaAt, steps = c.records.size.map((z) => z.at);
+  let prev = null, wx = 0, wy = 0, ax = 0, ay = 0;
+  for (let tm = OPEN; tm < START + 110000; tm += 2) {
+    const p = poseAt(c, tm);
+    if ((tm >= MC && tm <= MC + MERGE_MS) || steps.some((z) => z > tm - 2 && z <= tm)) { prev = null; continue; }
+    if (prev) {
+      const dx = Math.abs(p.x01 - prev.x01), dy = Math.abs(p.y01 - prev.y01);
+      if (dx > wx) { wx = dx; ax = tm; }
+      if (dy > wy) { wy = dy; ay = tm; }
+    }
+    prev = p;
+  }
+  assert.ok(wx < 0.01, `the Scorpion moves ${wx.toFixed(4)} of the frame across in 2 ms at ${ax - START} ms after the clock started`);
+  assert.ok(wy < 0.015, `the Scorpion moves ${wy.toFixed(4)} of the frame up or down in 2 ms at ${ay - START} ms after the clock started`);
+
+  // The server's own phase-3 cadence (bosses.js attackInterval at the
+  // Scorpion's level, for one player and at the crowd's floor, never sooner
+  // than ATTACK_GAP_MS after the last landing): the art drops once a 12 s
+  // loop, the server every 3.6-5.2 s, so each drop finds the body on the
+  // floor or the climb and squeezes its way to the hang (the boss script's
+  // header). Every drop still lands with the body on its circle, and the body
+  // and its parts move without a jump: the squeezed way reaches about 0.013
+  // of the frame in 2 ms at the quickest cadence (a cut onto the roof would
+  // be some 0.2).
+  const TUNING = JSON.parse(readFileSync(new URL('../server/worldboss/tuning.json', import.meta.url), 'utf8'));
+  const DROP = WEAPONS.ceiling_drop.leadMs;
+  for (const n of [1, 16]) {
+    const gap = Math.max(attackInterval(3, BOSSES.scorpion.level, n, TUNING), DROP + ATTACK_GAP_MS);
+    const recs = [{ kind: 'phase', phase: 3, at: START }];
+    [0.3, 0.7, 0.15, 0.85, 0.5, 0.25, 0.6, 0.0833, 0.9167, 0.45].forEach((x, i) => {
+      const t0 = START + TRANSITION_MS + 3000 + i * gap;
+      recs.push({ kind: 'atk', a: { id: i + 1, weapon: 'ceiling_drop', t0, markerAt: t0, impactAt: t0 + DROP, markers: [{ k: 'circle', x: X(x), r: 1000 }], seed: i, targets: ['aa'] } });
+    });
+    const q = scriptOf('scorpion', recs);
+    for (const { a } of recs.slice(1)) {
+      const p = poseAt(q, a.impactAt + 1), x = (a.markers[0].x - WB_FX) / WB_FW;
+      assert.ok(artPoseAt(q, a.impactAt + 1).act !== 'fly' && Math.abs(p.x01 - x) < 0.03 && p.plane === 'play',
+        `${n} player(s), a drop every ${gap} ms: the drop at ${a.t0 - START} ms lands without the body (x01 ${p.x01.toFixed(4)}, not ${x.toFixed(4)}; ${p.plane})`);
+    }
+    let was = null, worst = 0, at = 0;
+    for (let tm = START + TRANSITION_MS; tm < recs[recs.length - 1].a.impactAt + 3000; tm += 2) {
+      const p = poseAt(q, tm);
+      if (was) {
+        for (const part of ['body', ...PARTS.scorpion]) {
+          const g = part === 'body' ? p : p.parts[part], h = part === 'body' ? was : was.parts[part];
+          const d = Math.max(Math.abs(g.x01 - h.x01), Math.abs(g.y01 - h.y01));
+          if (d > worst) { worst = d; at = tm; }
+        }
+      }
+      was = p;
+    }
+    assert.ok(worst < 0.015, `${n} player(s), a drop every ${gap} ms: the Scorpion moves ${worst.toFixed(4)} of the frame in 2 ms at ${at - START} ms after the clock started`);
+  }
 });
 
 // ---- 11. the mega form stays on the centre stage (spec 3.0) ----------------------------------
 // "No flying, burrowing or climbing": a Moon Slam or an Undermine drawn from
 // its phase's weapons lands with the body standing; its rams keep it on the
 // stage (x 0.31-0.69).
+// The Scorpion's TWINSTING: its Ceiling Drop never climbs (it lands without
+// the body), it stays on the play plane and turns on the home spot.
 t('the mega form stays on the centre stage', () => {
   const s = scriptOf('cratermaw', fightRecords().map((x) => x.rec));
   const M = s.records.megaAt, E = s.records.end.at;
@@ -402,6 +595,17 @@ t('the mega form stays on the centre stage', () => {
     assert.ok(a.x01 >= 0.31 && a.x01 <= 0.69, `it leaves the centre stage: x01 ${a.x01} at ${tm - M} ms`);
   }
   assert.ok(acts.has('special'), 'its Crown Grinder never rammed');
+
+  const c = scriptOf('scorpion', scorpionRecords().map((x) => x.rec));
+  const MC = c.records.megaAt, EC = c.records.end.at, seen = new Set();
+  for (let tm = MC; tm <= EC; tm += 20) {
+    const a = artPoseAt(c, tm), p = poseAt(c, tm);
+    seen.add(a.act);
+    assert.ok(p.mega && a.size === 'S' && p.size === 'L', `TWINSTING is drawn at size S twice over (${a.size}), its hit volumes the fight's size (${p.size})`);
+    assert.ok(a.act !== 'fly' && p.plane === 'play' && !p.hidden && Math.abs(a.root.o[0]) < 1e-9 && Math.abs(a.root.o[2]) < 1e-9, `TWINSTING climbs or falls at ${tm - MC} ms: ${JSON.stringify({ act: a.act, root: a.root.o })}`);
+    assert.ok(p.x01 >= 0.31 && p.x01 <= 0.69, `TWINSTING leaves the centre stage: x01 ${p.x01} at ${tm - MC} ms`);
+  }
+  assert.ok(seen.has('attack'), 'its Shard Volley never whipped its tails');
 });
 
 // ---- 12. an R17 cancel rewrites nothing (C9a fix round 1) ---------------------------------------
@@ -413,12 +617,14 @@ t('the mega form stays on the centre stage', () => {
 // its end as laid from t0. Played as a client plays it, every 2 ms, each
 // record applied when it arrives: the cancel changes no pose, shown or still
 // to come, and the boss never jumps (the merge's 6 s are the fusion cinema's).
+// The Scorpion's Ceiling Drop lands within 1.5 s, so only the end cancels it.
 t('an R17 cancel changes no pose, shown or still to come', () => {
   const UM = WEAPONS.undermine, SP = WEAPONS.regolith_spit;
   const t0 = START + 30000, s0 = START + 2000;
   const under = { id: 1, weapon: 'undermine', t0, markerAt: t0, impactAt: t0 + UM.leadMs, markers: [{ k: 'circle', x: X(0.2), r: 700 }], seed: 1, targets: ['aa'], track: [{ h: 'aa', lockAt: t0 + UM.track.followMs }] };
   const lock = { ...under, lockAt: t0 + UM.track.followMs, markers: [{ k: 'circle', x: X(0.25), r: 700 }] };
   const spit = { id: 2, weapon: 'regolith_spit', t0: s0, markerAt: s0, impactAt: s0 + SP.leadMs, markers: [{ k: 'circle', x: X(0.1), r: 450 }], seed: 2, targets: ['aa'] };
+  const drop = { id: 3, weapon: 'ceiling_drop', t0, markerAt: t0, impactAt: t0 + WEAPONS.ceiling_drop.leadMs, markers: [{ k: 'circle', x: X(0.3), r: 1000 }], seed: 3, targets: ['aa'] };
   const p3 = { rec: { kind: 'phase', phase: 3, at: START + 20000 }, at: START + 20000 };
   const cases = [
     // the merge waits 2 s for another attack: the boss is burrowed when the cancel comes (the review's run)
@@ -430,9 +636,13 @@ t('an R17 cancel changes no pose, shown or still to come', () => {
     // a spit's arms keep throwing while the merge waits
     { name: 'a merge in a Regolith Spit\'s first 0.2 s', burrowed: null, recs: [{ rec: { kind: 'atk', a: spit }, at: s0 },
       { rec: { kind: 'atk', a: { ...spit, cancel: 1 } }, at: s0 + 100 }, { rec: { kind: 'mega', at: s0 + 2100 }, at: s0 + 2100 }] },
+    // the Scorpion (C9b): the end in a Ceiling Drop's fall freezes it in the air, the cancel changing nothing
+    { name: 'the end in the Scorpion\'s Ceiling Drop', boss: 'scorpion', burrowed: null, recs: [p3, { rec: { kind: 'atk', a: drop }, at: t0 },
+      { rec: { kind: 'atk', a: { ...drop, cancel: 1 } }, at: t0 + 1200 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 1200 } }, at: t0 + 1200 }] },
   ];
   for (const C of cases) {
-    const s = createScript({ bossId: 'cratermaw', seed: 7, openAt: OPEN });
+    const boss = C.boss || 'cratermaw';
+    const s = createScript({ bossId: boss, seed: 7, openAt: OPEN });
     const first = C.recs.find((r) => r.rec.kind === 'atk').at, until = first + 12000;
     const times = [];
     for (let tm = OPEN; tm < until; tm += 10) times.push(tm);
@@ -453,7 +663,9 @@ t('an R17 cancel changes no pose, shown or still to come', () => {
       if (M !== null && tm >= M && tm <= M + MERGE_MS) { last = null; continue; }
       const a = artPoseAt(s, tm), p = poseAt(s, tm);
       if (last) {
-        const dx = Math.abs(a.x01 - last.a.x01), dy = Math.abs(p.y01 - last.p.y01), dAlt = Math.abs((a.alt || 0) - (last.a.alt || 0));
+        // Cratermaw's ground point; the Scorpion's body (its root runs along the cave)
+        const gx = (q) => (boss === 'cratermaw' ? q.a.x01 : q.p.x01);
+        const dx = Math.abs(gx({ a, p }) - gx(last)), dy = Math.abs(p.y01 - last.p.y01), dAlt = Math.abs((a.alt || 0) - (last.a.alt || 0));
         if (dx > worstX || dy > worstY || dAlt > worstAlt) at = tm;
         worstX = Math.max(worstX, dx); worstY = Math.max(worstY, dy); worstAlt = Math.max(worstAlt, dAlt);
       }
