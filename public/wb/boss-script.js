@@ -110,7 +110,9 @@
 // so its impact still lands on impactAt. Attacks thrown from where the boss
 // stands (Regolith Spit, the Orbital Drill: not in MOVES, RL-40) play their
 // arm beat over whatever the body is doing and never move the body; only
-// the arms move, and no new pose generation re-tests shells against them.
+// the arms move, and no new pose generation re-tests shells against them. A
+// phase change neither waits for nor cuts such a beat: it plays on over the
+// transition to its end (the framework's lastOverlay).
 // A cancelled attack (R17: the merge cancels every attack landing more than
 // 2 s out, the end every attack still to land) does no damage and changes
 // no pose: its record carries no moment of its own, so the beat it cancels
@@ -155,7 +157,8 @@
 // stance after one. The Scorpion's: a Ceiling Drop's circle away from the
 // home spot (its hang along the roof, its way there along the cave, the
 // landing and the loop after it there), its phase changes off the floor
-// (it lets go and falls), and its thrown attacks over a walk, a turn or the
+// (it lets go and falls), and its thrown attacks over a walk, a turn, a
+// phase change's transition (a fall from the wall or the roof too) or the
 // mega form (a Shard Volley whips the tail whichever way it faces; a
 // Stinger Laser aims both of TWINSTING's tails), and phase 3's Stinger
 // Laser (the reach rule's, for a far lane: spec 3.0 "from the roof, where
@@ -348,6 +351,57 @@ export function poseAt(script, tMs) {
 
 export function weakSpotAt(script, tMs) {
   return IMPL[script.bossId].weak(artPoseAt(script, tMs));
+}
+
+// ---- the plan's framework, shared by every boss ---------------------------------------------
+// Each boss lays its records out as runs, in time order, each until the next
+// starts, and its thrown attacks as overlays over them ({g0, gi, kind, gEnd,
+// ...}: they move limbs only, never the body).
+
+// The records as the plan's events, in time order; at one moment the merge,
+// a phase, then attacks that move the body (MOVES), then the rest, each in
+// the order read. An attack is its first record that is not a cancel (R17: a
+// cancel has no moment and its beat plays on as laid, ruling C9-F7); an
+// attack whose weapon is not in the boss's weapons (a minion's bolt) is left
+// out. extra(the records of one attack) adds fields to its event.
+function recordEvents(R, weapons, extra) {
+  const ev = [];
+  let seq = 0;
+  for (const p of R.phases) ev.push({ at: p.at, ord: 2, seq: seq++, kind: 'phase', phase: p.phase });
+  if (R.megaAt !== null) ev.push({ at: R.megaAt, ord: 1, seq: seq++, kind: 'mega' });
+  const byId = new Map();
+  for (const a of R.attacks) { if (!byId.has(a.id)) byId.set(a.id, []); byId.get(a.id).push(a); }
+  for (const vs of byId.values()) {
+    const a = vs.find((v) => !v.cancel) || vs[0];
+    if (!weapons[a.weapon]) continue;
+    ev.push(Object.assign({ at: a.t0, ord: MOVES[a.weapon] ? 3 : 4, seq: seq++, kind: 'atk', a }, extra ? extra(vs) : null));
+  }
+  ev.sort((p, q) => p.at - q.at || p.ord - q.ord || p.seq - q.seq);
+  return ev;
+}
+// a new run starts at g0: drop every run that would start at or after it
+function cut(runs, g0) { while (runs.length > 1 && runs[runs.length - 1].g0 >= g0) runs.pop(); }
+// the run playing at t
+function runAt(runs, t) {
+  let lo = 0, hi = runs.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (runs[m].g0 <= t) lo = m; else hi = m - 1; }
+  return runs[lo];
+}
+// The thrown attacks over a run: those laid while it played and, over a
+// phase change's move and the run after it, those laid in the run the move
+// took over. A phase change neither waits for a thrown attack nor cancels it
+// (the server lands it on impactAt whatever the phase), so its beat plays on
+// over the move to its end (C9-F2: the beat plays to impactAt and its
+// recovery) and the limbs never snap back to rest. A body attack or the merge
+// takes the limbs with the body. ovFrom(runs, g0), read before the move's
+// cut, is where the move and the run after it take overlays from.
+function ovFrom(runs, g0) { const r = runAt(runs, g0); return r.ov0 !== undefined ? r.ov0 : r.g0; }
+// the overlay of a kind laid last at or before t over this run, or null
+function lastOverlay(overlays, run, t, kind) {
+  const from = run.ov0 !== undefined ? run.ov0 : run.g0;
+  let found = null;
+  for (const o of overlays) if (o.kind === kind && o.g0 >= from && o.g0 <= t) found = o;
+  return found;
 }
 
 // ======================================================================================
@@ -602,7 +656,8 @@ IMPL.cratermaw = (() => {
   //   beat   {g0, gi, a0, ai, segs, gEnd}      a Drill Charge or a Moon Slam
   //   under  {g0, gi, ..., gEnd}               an Undermine
   // and the thrown attacks' arm beats, {g0, gi, kind, sigma, gEnd}, which play
-  // over a loop or a stand that was already running when they began. Every
+  // over a loop or a stand that was already running when they began, and on
+  // over a phase change's move and the run after it (lastOverlay). Every
   // run keeps prev, the act (and slamEnd) it took over from, for bossFrom's
   // blend of the arms.
   function plan(script) {
@@ -613,21 +668,8 @@ IMPL.cratermaw = (() => {
     runs.push({ type: 'stand', g0: -Infinity, view: 'p1', mega: false, x: ENTRY.p1.x, face: ENTRY.p1.face, prev: { act: 'idle' } });
     runs.push({ type: 'loop', g0: startAt, view: 'p1', mega: false, x: ENTRY.p1.x, face: ENTRY.p1.face, i: LOOPS.p1.start, prev: { act: 'idle' } });
     const endAt = R.end ? R.end.at : Infinity;
-    // The events in time order; at one moment the end, the merge, a phase,
-    // then attacks that move the body, then the rest, each in the order read.
-    const ev = [];
-    let seq = 0;
-    for (const p of R.phases) ev.push({ at: p.at, ord: 2, seq: seq++, kind: 'phase', phase: p.phase });
-    if (R.megaAt !== null) ev.push({ at: R.megaAt, ord: 1, seq: seq++, kind: 'mega' });
-    const byId = new Map();
-    for (const a of R.attacks) { if (!byId.has(a.id)) byId.set(a.id, []); byId.get(a.id).push(a); }
-    for (const vs of byId.values()) {
-      // a cancel (R17) has no moment: its beat plays on as laid (the header)
-      const a = vs.find((v) => !v.cancel) || vs[0];
-      if (!WEAPONS[a.weapon]) continue;                    // not Cratermaw's (a minion's bolt)
-      ev.push({ at: a.t0, ord: MOVES[a.weapon] ? 3 : 4, seq: seq++, kind: 'atk', a, lock: vs.find((v) => !v.cancel && finite(v.lockAt)) || null });
-    }
-    ev.sort((p, q) => p.at - q.at || p.ord - q.ord || p.seq - q.seq);
+    // the events (the framework's recordEvents), an Undermine with its lock
+    const ev = recordEvents(R, WEAPONS, (vs) => ({ lock: vs.find((v) => !v.cancel && finite(v.lockAt)) || null }));
     let busy = -Infinity, view = 'p1', mega = false, megaT0 = null;
     const lastEnd = { spit: -Infinity, orbital: -Infinity };
     for (const e of ev) {
@@ -647,13 +689,13 @@ IMPL.cratermaw = (() => {
         const next = 'p' + e.phase;
         if (mega || next === view) continue;               // the mega form keeps its own loop
         const g0 = Math.max(e.at, busy), st = stateAt(ctx, g0), g1 = g0 + TRANSITION_MS;
-        const to = ENTRY[next];
+        const to = ENTRY[next], ov0 = ovFrom(runs, g0);    // a spit laid before it plays on over it
         cut(runs, g0);
-        runs.push({ type: 'move', g0, g1, view: next, mega, x0: st.x, x1: to.x, f0: st.face, f1: to.face, prev: st.prev });
+        runs.push({ type: 'move', g0, g1, view: next, mega, x0: st.x, x1: to.x, f0: st.face, f1: to.face, prev: st.prev, ov0 });
         const prev = { act: to.x !== st.x ? 'move' : 'idle' };
         runs.push(LOOPS[next]
-          ? { type: 'loop', g0: g1, view: next, mega, x: to.x, face: to.face, i: LOOPS[next].start, prev }
-          : { type: 'stand', g0: g1, view: next, mega, x: to.x, face: to.face, prev });
+          ? { type: 'loop', g0: g1, view: next, mega, x: to.x, face: to.face, i: LOOPS[next].start, prev, ov0 }
+          : { type: 'stand', g0: g1, view: next, mega, x: to.x, face: to.face, prev, ov0 });
         busy = g1; view = next;
         continue;
       }
@@ -689,8 +731,6 @@ IMPL.cratermaw = (() => {
     }
     return ctx;
   }
-  // a new run starts at g0: drop every run that would start at or after it
-  function cut(runs, g0) { while (runs.length > 1 && runs[runs.length - 1].g0 >= g0) runs.pop(); }
 
   // A body beat: its segments laid in art time from a0, after a turn when the
   // boss does not face where it goes (the views' own turns, 0.7 s in p1 and
@@ -737,11 +777,6 @@ IMPL.cratermaw = (() => {
   }
 
   // ---- evaluation -----------------------------------------------------------------------------
-  const runAt = (runs, t) => {
-    let lo = 0, hi = runs.length - 1;
-    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (runs[m].g0 <= t) lo = m; else hi = m - 1; }
-    return runs[lo];
-  };
   // where a new run starts from: the pose at g0 of the run it cuts
   function stateAt(ctx, g0) {
     const e = evalRun(ctx, runAt(ctx.runs, g0), g0);
@@ -784,8 +819,7 @@ IMPL.cratermaw = (() => {
   // The thrown attack of a kind playing at t over this run, or the last one
   // that ended in it: {o, el (art seconds in), on}.
   function overlayAt(ctx, run, t, kind) {
-    let found = null;
-    for (const o of ctx.overlays) if (o.kind === kind && o.g0 >= run.g0 && o.g0 <= t) found = o;
+    const found = lastOverlay(ctx.overlays, run, t, kind);
     if (!found) return null;
     const art = kind === 'spit' ? SPIT_IMPACT : ORB_IMPACT;
     const el = t <= found.gi ? found.sigma * (t - found.g0) / 1000 : art + (t - found.gi) / 1000;
@@ -804,16 +838,11 @@ IMPL.cratermaw = (() => {
   function evalRun(ctx, run, t) {
     if (run.type === 'beat') return beatAt(run, t);
     if (run.type === 'under') return { s: underAt(run, t) };
-    if (run.type === 'move') {
-      // a phase change: one eased move and turn to the next view's stance
-      const el = (t - run.g0) / 1000, k = c01((t - run.g0) / (run.g1 - run.g0));
-      const s = fromSeg({ act: run.x1 !== run.x0 ? 'move' : 'idle', x0: run.x0, x1: run.x1, f0: run.f0, f1: run.f1 }, k, el);
-      blend(s, el, run.prev);
-      return { s };
-    }
-    // a loop or a stand, with the thrown attacks' arms over it
+    // a loop, a stand or a phase change's move (one eased move and turn to the
+    // next view's stance, one segment), with the thrown attacks' arms over it
     let seg, prev;
     if (run.type === 'loop') ({ seg, prev } = loopAt(run, t));
+    else if (run.type === 'move') { seg = { act: run.x1 !== run.x0 ? 'move' : 'idle', x0: run.x0, x1: run.x1, f0: run.f0, f1: run.f1, a: run.g0, b: run.g1 }; prev = run.prev; }
     else { seg = { act: 'idle', x0: run.x, f0: run.face, a: run.g0, b: Infinity }; prev = run.prev; }
     const el = (t - seg.a) / 1000, k = isFinite(seg.b) ? c01((t - seg.a) / (seg.b - seg.a)) : 0;
     const s = Object.assign(fromSeg(seg, k, el), run.s0 || {});
@@ -1482,7 +1511,8 @@ IMPL.scorpion = (() => {
   //   loop   {g0, view, tau0, seq?}          the view's loop from art time tau0 (phase 3: from a landing)
   //   move   {g0, g1, view, path, fall}      a phase change's transition
   //   drop   {g0, gi, a0, sigma, path, ...}  a Ceiling Drop: the way to the hang, the hang, the fall
-  // and the thrown attacks' beats over a loop that was already running when they began.
+  // and the thrown attacks' beats over a loop that was already running when they began, and on
+  // over a phase change's move and the loop after it (lastOverlay).
   function plan(script) {
     const R = script.records;
     const startAt = script.openAt + ENTRANCE_MS;
@@ -1491,21 +1521,8 @@ IMPL.scorpion = (() => {
     const ctx = { runs, overlays, startAt, endAt, seqs: new Map([[HOME.join(','), HOME_SEQ]]) };
     runs.push({ type: 'stand', g0: -Infinity, view: 'p1', root: STANCE.p1() });
     runs.push({ type: 'loop', g0: startAt, view: 'p1', tau0: 0 });
-    // The events in time order; at one moment the end, the merge, a phase,
-    // then attacks that move the body, then the rest, each in the order read.
-    const ev = [];
-    let seq = 0;
-    for (const p of R.phases) ev.push({ at: p.at, ord: 2, seq: seq++, kind: 'phase', phase: p.phase });
-    if (R.megaAt !== null) ev.push({ at: R.megaAt, ord: 1, seq: seq++, kind: 'mega' });
-    const byId = new Map();
-    for (const a of R.attacks) { if (!byId.has(a.id)) byId.set(a.id, []); byId.get(a.id).push(a); }
-    for (const vs of byId.values()) {
-      // a cancel (R17) has no moment: its beat plays on as laid (the header)
-      const a = vs.find((v) => !v.cancel) || vs[0];
-      if (!WEAPONS[a.weapon]) continue;                    // not the Scorpion's (a Scorpling's bolt)
-      ev.push({ at: a.t0, ord: MOVES[a.weapon] ? 3 : 4, seq: seq++, kind: 'atk', a });
-    }
-    ev.sort((p, q) => p.at - q.at || p.ord - q.ord || p.seq - q.seq);
+    // the events (the framework's recordEvents; a Scorpling's bolt is left out)
+    const ev = recordEvents(R, WEAPONS);
     let busy = -Infinity, view = 'p1', mega = false;
     const lastEnd = { volley: -Infinity, laser: -Infinity, beams: -Infinity, mortar: -Infinity };
     for (const e of ev) {
@@ -1524,10 +1541,10 @@ IMPL.scorpion = (() => {
         const next = 'p' + e.phase;
         if (mega || next === view) continue;               // the mega form keeps its own loop
         const g0 = Math.max(e.at, busy), g1 = g0 + TRANSITION_MS;
-        const st = stateAt(ctx, g0);
+        const st = stateAt(ctx, g0), ov0 = ovFrom(runs, g0);   // a thrown beat laid before it plays on over it
         cut(runs, g0);
-        runs.push(moveRun(st, next, g0, g1));
-        runs.push(next === 'p3' ? { type: 'loop', g0: g1, view: 'p3', tau0: P3_START, seq: HOME_SEQ } : { type: 'loop', g0: g1, view: next, tau0: 0 });
+        runs.push(Object.assign(moveRun(st, next, g0, g1), { ov0 }));
+        runs.push(next === 'p3' ? { type: 'loop', g0: g1, view: 'p3', tau0: P3_START, seq: HOME_SEQ, ov0 } : { type: 'loop', g0: g1, view: next, tau0: 0, ov0 });
         busy = g1; view = next;
         continue;
       }
@@ -1561,13 +1578,6 @@ IMPL.scorpion = (() => {
     }
     return ctx;
   }
-  // a new run starts at g0: drop every run that would start at or after it
-  function cut(runs, g0) { while (runs.length > 1 && runs[runs.length - 1].g0 >= g0) runs.pop(); }
-  const runAt = (runs, t) => {
-    let lo = 0, hi = runs.length - 1;
-    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (runs[m].g0 <= t) lo = m; else hi = m - 1; }
-    return runs[lo];
-  };
   // where a new run starts from: the root at g0 of the run it cuts, and in
   // phase 3's loop how far along it is
   function stateAt(ctx, g0) {
@@ -1644,11 +1654,18 @@ IMPL.scorpion = (() => {
 
   // ---- evaluation: {r: the root, s: the pose's own fields, gaitHz} --------------------------------
   function overlayAt(ctx, run, t, kind) {
-    let found = null;
-    for (const o of ctx.overlays) if (o.kind === kind && o.g0 >= run.g0 && o.g0 <= t) found = o;
+    const found = lastOverlay(ctx.overlays, run, t, kind);
     if (!found) return null;
     const el = t <= found.gi ? found.sigma * (t - found.g0) / 1000 : found.B.span + (t - found.gi) / 1000;
     return found.B.on(el) ? found.B.fields(el, found) : null;
+  }
+  // the thrown attacks' fields over a loop's or a move's own; a body falling
+  // from the wall or the roof stays in the air (its act, and so its key)
+  function thrownOver(ctx, run, t, s) {
+    const fly = s.act === 'fly';
+    for (const kind of THROWN) { const f = overlayAt(ctx, run, t, kind); if (f) Object.assign(s, f); }
+    if (fly) s.act = 'fly';
+    return s;
   }
   function evalRun(ctx, run, t) {
     if (run.type === 'stand') return { r: run.root, s: { act: 'idle' }, gaitHz: VIEW[run.view].gaitHz };
@@ -1656,7 +1673,7 @@ IMPL.scorpion = (() => {
       const k = 2 * c01((t - run.g0) / (run.g1 - run.g0)), r = run.path(k);
       const s = { act: run.fall ? (k < 1.5 ? 'idle' : 'fly') : run.moving ? 'move' : 'idle', haze: hazeAt(r.o), back: zBack(r.o) };
       if (run.fall && k >= 1.5) Object.assign(s, { back: false, shadowAt: [r.o[0], run.land[1], r.o[2]], shadowH: Math.max(0, r.o[1] - run.land[1]) });
-      return { r, s, gaitHz: VIEW[run.view].gaitHz };
+      return { r, s: thrownOver(ctx, run, t, s), gaitHz: VIEW[run.view].gaitHz };
     }
     if (run.type === 'drop') {
       if (t >= run.gi) {
@@ -1682,8 +1699,7 @@ IMPL.scorpion = (() => {
       const V = VIEW[run.view], lt = wrap(run.tau0 + (t - run.g0) / 1000, V.P);
       r = V.root(lt); s = V.idle(lt, r);
     }
-    for (const kind of THROWN) { const f = overlayAt(ctx, run, t, kind); if (f) Object.assign(s, f); }
-    return { r, s, gaitHz: VIEW[run.view].gaitHz };
+    return { r, s: thrownOver(ctx, run, t, s), gaitHz: VIEW[run.view].gaitHz };
   }
 
   // ---- the boss's answers -----------------------------------------------------------------------

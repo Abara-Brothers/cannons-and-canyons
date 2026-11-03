@@ -676,4 +676,107 @@ t('an R17 cancel changes no pose, shown or still to come', () => {
   }
 });
 
+// ---- 13. a phase change never cuts a thrown attack's beat (C9-F2) -------------------------------
+// The server neither waits for a thrown attack nor cancels it at a phase
+// change (fight.js nextPhase): it lands on impactAt whatever the phase. So
+// its beat plays on over the transition and the loop after it, to impactAt
+// and its recovery, and the limbs never snap back to rest. Each case's
+// attack, alone (the uncut beat), with the phase change alone, and with both:
+// with both, the beat's own fields are the uncut beat's from t0 to its end
+// (the aim held until impactAt), and every 2 ms step of a limb part's frame
+// angle is within the uncut beat's step plus the transition's own at that
+// moment (a cut snapped the Scorpion's tail 0.22 rad and Cratermaw's arms
+// 0.17 rad in 2 ms). A Stinger Laser from the roof with phase 3 at once:
+// the body lets go and falls while the laser plays on, still in the air
+// (act and hit volume key 'fly'), and the laser plays on after the landing.
+t('a phase change never cuts a thrown attack\'s beat', () => {
+  const p2 = { kind: 'phase', phase: 2, at: START + 20000 };
+  const one = (id, weapon, t0, markers) => ({ kind: 'atk', a: { id, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: id, targets: ['aa'] } });
+  const strip = (x01) => ({ k: 'strip', x0: X(x01) - 1000, x1: X(x01) + 1000 });
+  const circle = (x01) => ({ k: 'circle', x: X(x01), r: 450 });
+  const cases = [
+    { name: 'a phase-2 Stinger Laser, phase 3 1 s in', boss: 'scorpion', base: [p2], atk: one(1, 'stinger_laser', START + 24000, [line(0.15, 1)]), phase: 3, dt: 1000, fields: ['act', 'aim', 'aimK', 'charge', 'open'] },
+    { name: 'a phase-1 Shard Volley, phase 2 0.9 s in', boss: 'scorpion', base: [], atk: one(1, 'shard_volley', START + 2000, [strip(0.2)]), phase: 2, dt: 900, fields: ['act', 'atk'] },
+    { name: 'a Stinger Laser from the roof, phase 3 0.1 s in', boss: 'scorpion', base: [p2], atk: one(1, 'stinger_laser', START + 28500, [line(0.8, -1)]), phase: 3, dt: 100, fields: ['aim', 'aimK', 'charge', 'open'], falls: true },
+    { name: 'Cratermaw\'s Regolith Spit, phase 2 0.7 s in', boss: 'cratermaw', base: [], atk: one(1, 'regolith_spit', START + 2000, [circle(0.2), circle(0.3), circle(0.4)]), phase: 2, dt: 700, fields: ['act', 'atk'] },
+  ];
+  for (const C of cases) {
+    const a = C.atk.a, ph = { kind: 'phase', phase: C.phase, at: a.t0 + C.dt };
+    const un = scriptOf(C.boss, [...C.base, C.atk]), only = scriptOf(C.boss, [...C.base, ph]), cut = scriptOf(C.boss, [...C.base, C.atk, ph]);
+    // the uncut beat's end: its last moment with a field of its own
+    let end = a.t0;
+    for (let tm = a.t0; tm < a.t0 + 6000; tm += 2) if (C.fields.some((f) => f !== 'act' && artPoseAt(un, tm)[f] !== undefined)) end = tm;
+    assert.ok(end > ph.at + 100, `${C.name}: the uncut beat ends ${end - a.t0} ms after t0, before the phase change cuts in`);
+    let fell = 0;
+    for (let tm = a.t0; tm <= end; tm += 2) {
+      const c = artPoseAt(cut, tm), u = artPoseAt(un, tm);
+      for (const f of C.fields) assert.deepEqual(c[f], u[f], `${C.name}: ${f} at ${tm - a.t0} ms after t0 is not the uncut beat's`);
+      if (C.falls && c.act === 'fly') {
+        fell++;
+        assert.ok(c.aim && poseAt(cut, tm).key.startsWith('fly-'), `${C.name}: falling at ${tm - a.t0} ms without the laser, or not in the air (${poseAt(cut, tm).key})`);
+      }
+    }
+    if (C.fields.includes('aim')) assert.equal(artPoseAt(cut, a.impactAt).aimK, 1, `${C.name}: the aim is not held at impactAt`);
+    if (C.falls) {
+      assert.ok(fell > 100, `${C.name}: the laser never plays over the fall (${fell} steps)`);
+      assert.ok(end > ph.at + TRANSITION_MS + 100, `${C.name}: the laser ends before the loop after the transition`);
+    }
+    // Every 2 ms step of a limb part's frame angle: within the uncut beat's
+    // step plus the transition's own at that moment. Left out are the art's
+    // own snaps, whose drawn size turns with the pose: the steps where the
+    // beat's fields switch on and off (a Stinger Laser's claws opening at t0
+    // and letting go at its end; the fields above are the uncut beat's, so
+    // these moments are too), and those where the uncut beat or the
+    // transition snaps by itself, over 0.05 rad (the claws spreading for a
+    // fall and closing on the landing), but never the phase change's moment,
+    // where a cut beat snaps. A step beyond the two may be the beat and the
+    // transition together, such as the tail held on the laser's line while
+    // the body half-rolls in its fall (about 0.07 rad in 2 ms): it is a snap
+    // when one 0.1 ms of it turns the part over 0.02 rad (a cut moves the
+    // whole step at once, a swing about a twentieth of it).
+    const limbs = PARTS[C.boss].filter((n) => n !== 'body');
+    const edge = (tm) => (tm >= a.t0 && tm <= a.t0 + 2) || tm === end + 2;
+    let pc = null, pu = null, po = null, worst = 0, at = 0, part = '', snaps = 0, swings = 0, fine = 0;
+    for (let tm = a.t0 - 100; tm <= end + 600; tm += 2) {
+      const c = poseAt(cut, tm), u = poseAt(un, tm), o = poseAt(only, tm);
+      if (pc && edge(tm)) snaps += limbs.length;
+      else if (pc) for (const name of limbs) {
+        const d = (q, w) => angle(q.parts[name].rot, w.parts[name].rot);
+        const dc = d(c, pc), du = d(u, pu), dO = d(o, po);
+        if (Math.max(du, dO) > 0.05) {
+          assert.ok(Math.abs(tm - ph.at) > 4, `${C.name}: the art snaps the ${name} at the phase change's moment, where the check is blind`);
+          snaps++;
+          continue;
+        }
+        const over = dc - du - dO;
+        if (over > 0.02) {
+          let m = 0;
+          for (let k = 1; k <= 20; k++) m = Math.max(m, angle(poseAt(cut, tm - 2 + k * 0.1).parts[name].rot, poseAt(cut, tm - 2 + (k - 1) * 0.1).parts[name].rot));
+          assert.ok(m <= 0.02, `${C.name}: the ${name} snaps ${m.toFixed(4)} rad in 0.1 ms at ${tm - a.t0} ms after t0 (${over.toFixed(4)} rad in 2 ms beyond the uncut beat and the transition)`);
+          swings++; fine = Math.max(fine, m);
+          continue;
+        }
+        if (over > worst) { worst = over; at = tm; part = name; }
+      }
+      pc = c; pu = u; po = o;
+    }
+    note(`${C.name}: a limb's 2 ms step at most ${worst.toFixed(4)} rad over the uncut beat's and the transition's own (${snaps} steps of the art's own snaps left out; ${swings} swings, at most ${fine.toFixed(4)} rad in 0.1 ms)`);
+  }
+});
+
+// ---- 14. at one moment, an attack that moves the body goes first (the framework's recordEvents) --
+// A Drill Charge and a Regolith Spit read at the same moment, the spit first:
+// the drill takes the body (and the arms) and the spit, thrown only while
+// the body is free, is not laid; so the poses are the drill's alone, from a
+// trundle (the drill's beat blends its arms from the trundle's, not a spit's).
+t('at one moment an attack that moves the body goes first', () => {
+  const t0 = START + 800;
+  const rec = (id, weapon, markers) => ({ kind: 'atk', a: { id, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: id, targets: ['aa'] } });
+  const drill = rec(2, 'drill_charge', [{ k: 'strip', x0: X(0.2) - 1100, x1: X(0.2) + 1100 }]);
+  const spit = rec(1, 'regolith_spit', [0.6, 0.7, 0.8].map((x) => ({ k: 'circle', x: X(x), r: 450 })));
+  const alone = scriptOf('cratermaw', [drill]), both = scriptOf('cratermaw', [spit, drill]);
+  assert.equal(artPoseAt(alone, t0 - 1).act, 'move', 'not trundling when the records come');
+  for (let tm = t0 - 100; tm < t0 + 6000; tm += 10) assert.deepEqual(plain(artPoseAt(both, tm)), plain(artPoseAt(alone, tm)), `the pose ${tm - t0} ms after the two records is not the drill's alone`);
+});
+
 process.exit(failed ? 1 : 0);
