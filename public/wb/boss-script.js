@@ -198,19 +198,34 @@
 // side heads' darts and missiles, the middle head's EMP charge, the eight
 // side heads' Laser Grid), never carrying the body anywhere; phase 1's darts
 // also turn the whole upper body toward their side, and the Laser Grid
-// settles the Overlord's sway (so both are in MOVES). They play over the
-// body as Regolith Spit does. Its bobs and breathing run on the fight's
-// clock, through the views' loop wraps (the approved demo loops restart
-// them); the Overlord's breathing crown on the time since its loop began.
+// settles the Overlord's sway. All four turn a head's part frame, so all
+// four are in MOVES. They play over the body as Regolith Spit does. Its bobs
+// and breathing run on the fight's clock, through the views' loop wraps (the
+// approved demo loops restart them); the Overlord's breathing crown on the
+// time since its loop began. The Overlord throws its phase's weapons too
+// (spec 3.0: 60% of its draws once merged, attacks.js draw()), with its own
+// three magenta-spined heads (3, 4, 5: the parts headL, headM, headR).
+// A Laser Grid that comes while the last one settles (the server's own
+// cadence: a mega form has 15 or more players, so the next starts 3.1-3.24 s
+// after the last, and the beat runs 3.6 s) takes over from it there: the
+// last one's sweep has ended, and the new one ramps its heads' charge and
+// the sway's settling from where the last one has them, so nothing snaps
+// and its beams fire from charged heads.
 // DERIVED: phase 1's darts at strips on both sides (both side heads fire,
 // no turn) or at several on one; phase 2's darts from the near head as the
 // run faces (the art fires the left one facing right); the missiles from
 // each side head with a circle on its side (the art's volley of two
-// whatever the count); and the phase changes: an eased blend of the two
-// views' poses with their cables; off the cable it runs back along it to the
-// spire and climbs down onto the coil; into phase 3 its heads settle on
-// their necks, blast off them where they stand at 1.2 s and fly to the
-// swarm's start by 2 s.
+// whatever the count); the Overlord's phase weapons: its darts from heads 3
+// and 5, each at the first strip on its side, lunging and aimed as phase
+// 1's (applyAim with its rig and camera; the salvo's timing as phase 2's,
+// no turn), its missiles opening the jaws of 3 and 5 by side and pitching
+// them to the art's launch pitch (-0.35), its EMP Pulse charging head 4 and
+// pitching it 0.2 up (the art's middle head, on its neck, no thrusters);
+// the Laser Grid's take-over above; and the phase changes: an eased blend of
+// the two views' poses with their cables; off the cable it runs back along
+// it to the spire and climbs down onto the coil; into phase 3 its heads
+// settle on their necks, blast off them where they stand at 1.2 s and fly to
+// the swarm's start by 2 s.
 //
 // ---- Bosses moved so far ----------------------------------------------------------------------
 // Cratermaw (C9a), the Crystal Scorpion (C9b) and the Neon Hydra (C9c).
@@ -234,15 +249,18 @@ const deepFreeze = (v) => {
 // minimum, the art adding none for Cratermaw: its Regolith Spit and Orbital
 // Drill are thrown from where it stands; nor for the Scorpion: its Ceiling
 // Drop is in the minimum, and its other weapons are thrown). The Hydra's art
-// adds two (C9c): its Neon Darts turn its whole upper body toward their side
-// in phase 1 (the coil twists, the collar and the heads swing round), and the
-// Laser Grid settles the Overlord's slow sway; its EMP Pulse (the minimum)
-// pitches the middle head, and its Glitch Missiles are thrown from where the
-// heads fly. C9d-C9e add any their art shows.
+// adds three (C9c): its Neon Darts turn its whole upper body toward their
+// side in phase 1 (the coil twists, the collar and the heads swing round) and
+// lunge a head; the Laser Grid settles the Overlord's slow sway; its Glitch
+// Missiles pitch the side heads up to launch (their part frames turn on
+// screen by 1.8 to 2.7 rad, measured; test 4 holds each Hydra weapon to the
+// measure). Its EMP
+// Pulse (the minimum) pitches the middle head. C9d-C9e add any their art
+// shows.
 export const MOVES = Object.freeze({
   drill_charge: true, moon_slam: true, undermine: true, crown_grinder: true,
   ceiling_drop: true, emp_pulse: true, carpet_bomb: true,
-  neon_darts: true, laser_grid: true,
+  neon_darts: true, laser_grid: true, glitch_missiles: true,
 });
 
 // The parts that move on their own (spec 5.8; ruling C9-F4). Cratermaw's, the
@@ -1963,8 +1981,9 @@ IMPL.hydra = (() => {
       ? { ax, ay: y, bx: xEnd, by: y - (rise || 0), sag: Math.abs(xEnd - ax) * 0.075 }
       : { ax: xEnd, ay: y - (rise || 0), bx: ax, by: y, sag: Math.abs(xEnd - ax) * 0.075 };
   }
-  // a point on the roof under a screen x (groundW :2561)
-  const groundW = (x) => [(x - CAMV.x) / CAMV.k, (CAMV.G - gyV(x)) / CAMV.k, 0];
+  // a point on the roof under a screen x (groundW :2561), in the units of the camera C (the views'
+  // CAMV; the Overlord's own, DERIVED: the art aims no head of its)
+  const groundW = (x, C) => [(x - C.x) / C.k, (C.G - gyV(x)) / C.k, 0];
   // applyAim (:2602-2616): a lunging head turns and pitches to point at its target on the roof
   function applyAim(P, CF, ovs) {
     const R0 = rig(Object.assign({}, P, { heads: ovs.map((o) => ({ dx: o.dx, dy: o.dy, off: o.off, wx: o.wx, wy: o.wy, wz: o.wz, whd: o.whd })) }), CF);
@@ -1972,7 +1991,7 @@ IMPL.hydra = (() => {
     return ovs.map((o, i) => {
       const H = R0.heads[i];
       if (!o.lunge || o.aimX == null || o.off) return o;
-      const tg = groundW(o.aimX), D = sub3(tg, H.xf.o);
+      const tg = groundW(o.aimX, P.cam), D = sub3(tg, H.xf.o);
       const hW = Math.atan2(D[2], D[0]), pW = Math.atan2(-D[1], Math.hypot(D[0], D[2]));
       const dh = wrapA(hW + yaw - H.hd.hd), dp = clamp(pW - H.hd.pitch, -0.4, 0.9);
       const Dl = yawV(norm3(D), Math.cos(-yaw), Math.sin(-yaw));
@@ -2072,8 +2091,8 @@ IMPL.hydra = (() => {
     // the EMP Pulse (viewP3): the charge from its strip to the pulse 1.5 s later, the jaw after it
     emp: { span: 1.5, len: 2.1 },
     // the Laser Grid (viewMega): from 0.4 s before its red lines to the beams 1.5 s after them, the sweep
-    // (1.6 s) and the crown's settling (0.5 s)
-    grid: { span: 1.9, len: 4.0 },
+    // (1.6 s, ending at sweep) and the crown's settling (0.5 s)
+    grid: { span: 1.9, len: 4.0, sweep: 3.5 },
   };
   // where along the frame a marker is (a strip's middle)
   const markX = (m) => x01Of(m.x0 !== undefined ? (m.x0 + m.x1) / 2 : m.x);
@@ -2082,27 +2101,34 @@ IMPL.hydra = (() => {
   // strip's side, at its first strip there, turning the body 0.3 toward a single side and not at all
   // for both; phase 2's fire the near head as the run faces (the left head facing right, as approved;
   // the right one looking back), at the first strip; the missiles fire each side head with a circle on
-  // its side, the art's volley of two whatever the count.
+  // its side, the art's volley of two whatever the count. The Overlord throws its phase's weapons with
+  // its own heads 3, 4 and 5 (the header's DERIVED list): the darts as phase 1's with no turn, at phase
+  // 2's salvo timing; the missiles and the EMP Pulse as phase 3's, its heads on their necks.
   function layBeat(ctx, a, kind, view) {
-    const xs = a.markers.map(markX), extra = {};
+    const xs = a.markers.map(markX), extra = {}, mega = view === 'mega';
+    const L = xs.filter((x) => x < SIDE_X), R = xs.filter((x) => x >= SIDE_X);
     let B;
     if (kind === 'darts') {
       if (view === 'p1') {
-        const L = xs.filter((x) => x < SIDE_X), R = xs.filter((x) => x >= SIDE_X);
         B = BEATS.darts1;
         extra.aims = [...(L.length ? [[0, L[0] * VW]] : []), ...(R.length ? [[2, R[0] * VW]] : [])];
         extra.v = L.length && R.length ? 0 : R.length ? 0.3 : -0.3;
       } else if (view === 'p2') {
         B = BEATS.darts2;
         extra.aims = [[baseAt(ctx, runAt(ctx.runs, a.t0), a.t0).yaw >= 0 ? 0 : 2, xs[0] * VW]];
+      } else if (mega) {
+        B = BEATS.darts2;
+        extra.aims = [...(L.length ? [[3, L[0] * VW]] : []), ...(R.length ? [[5, R[0] * VW]] : [])];
       } else return null;
     } else if (kind === 'missiles') {
-      if (view !== 'p3') return null;
+      if (view !== 'p3' && !mega) return null;
       B = BEATS.missiles;
-      extra.heads = [...(xs.some((x) => x < SIDE_X) ? [0] : []), ...(xs.some((x) => x >= SIDE_X) ? [2] : [])];
+      extra.heads = [...(L.length ? [mega ? 3 : 0] : []), ...(R.length ? [mega ? 5 : 2] : [])];
+      extra.neck = mega;
     } else if (kind === 'emp') {
-      if (view !== 'p3') return null;
+      if (view !== 'p3' && !mega) return null;
       B = BEATS.emp;
+      extra.head = mega ? 4 : 1;
     } else {
       if (view !== 'mega') return null;
       B = BEATS.grid;
@@ -2130,7 +2156,7 @@ IMPL.hydra = (() => {
     // the events (the framework's recordEvents; a spark snake's zap is left out)
     const ev = recordEvents(R, WEAPONS);
     let busy = -Infinity, view = 'p1', mega = false;
-    const lastEnd = { darts: -Infinity, missiles: -Infinity, emp: -Infinity, grid: -Infinity };
+    const last = { darts: null, missiles: null, emp: null, grid: null };   // each kind's last beat laid
     for (const e of ev) {
       if (e.at > endAt) break;
       if (e.kind === 'mega') {
@@ -2154,15 +2180,33 @@ IMPL.hydra = (() => {
         busy = g1; view = next;
         continue;
       }
-      // thrown from where the heads are, while the body is free, one of a kind at a time (the first wins)
-      const a = e.a, kind = WEAPONS[a.weapon];
-      if (a.t0 < busy || !(a.impactAt > a.t0) || a.t0 < lastEnd[kind]) continue;
+      // thrown from where the heads are, while the body is free, one of a kind at a time (the first
+      // wins), but a Laser Grid takes over in the last one's settle, once its sweep has ended (the
+      // header): the new one ramps from where the last one has its heads and the sway (carry)
+      const a = e.a, kind = WEAPONS[a.weapon], prev = last[kind];
+      if (a.t0 < busy || !(a.impactAt > a.t0)) continue;
+      let carry = null;
+      if (prev && a.t0 < prev.gEnd) {
+        if (kind !== 'grid' || a.t0 < prev.gi + (prev.B.sweep - prev.B.span) * 1000) continue;
+        carry = gridAt(prev, elOf(prev, a.t0));
+      }
       const o = layBeat(ctx, a, kind, view);
       if (!o) continue;
+      if (carry) o.carry = carry;
       overlays.push(o);
-      lastEnd[kind] = o.gEnd;
+      last[kind] = o;
     }
     return ctx;
+  }
+  // a beat's art time at t: time-scaled into [g0, gi], then the recovery at the art's own speed
+  const elOf = (o, t) => (t <= o.gi ? o.sigma * (t - o.g0) / 1000 : o.B.span + (t - o.gi) / 1000);
+  // The Laser Grid's two curves at its art time el (buildMega :3071-3079): e, its heads' charge, and
+  // damp, the sway's settling. One that takes over from the last one's settle starts both where that
+  // one has them (carry) and ramps them up as the art does from rest; its fall is the art's.
+  function gridAt(o, el) {
+    const c = o.carry;
+    if (!c) return { e: env(el, 0.4, 3.8, 0.6, 0.4), damp: env(el, 0, 4.0, 0.5, 0.6) };
+    return { e: Math.min(lerp(c.e, 1, c01((el - 0.4) / 0.6)), c01((3.8 - el) / 0.4)), damp: Math.min(lerp(c.damp, 1, c01(el / 0.5)), c01((4.0 - el) / 0.6)) };
   }
 
   // ---- evaluation ---------------------------------------------------------------------------------
@@ -2217,7 +2261,7 @@ IMPL.hydra = (() => {
     for (const kind of THROWN) {
       const o = lastOverlay(ctx.overlays, run, t, kind);
       if (!o) continue;
-      const el = t <= o.gi ? o.sigma * (t - o.g0) / 1000 : o.B.span + (t - o.gi) / 1000;
+      const el = elOf(o, t);
       if (!(el >= 0 && el <= o.B.len)) continue;
       if (kind === 'darts') {
         // yawTrack (:2709) and salvoHeadOv (:2588-2600)
@@ -2231,25 +2275,31 @@ IMPL.hydra = (() => {
           ov.lunge = e; ov.aimX = x; aim = true;
         }
       } else if (kind === 'missiles') {
-        // the side heads' jaws and pitch (buildP3 :2904-2906)
+        // the side heads' jaws and pitch (buildP3 :2904-2906); the Overlord's on their necks, pitched
+        // to the same launch pitch through their own (DERIVED)
         for (const h of o.heads) {
           const ov = heads[h];
-          let jaw = ov.jaw || 0, wp = ov.wp || 0;
-          for (const L of o.B.launches) { const e = env(el, L - 0.45, L + 0.35, 0.3, 0.3); jaw = Math.max(jaw, e); wp = lerp(wp, -0.35, e); }
-          ov.jaw = jaw; ov.wp = wp; ov.charge = jaw;
+          let jaw = ov.jaw || 0, wp = ov.wp || 0, dp = ov.dp || 0;
+          const up = o.neck ? -0.35 - OVER.heads[h].pitch : 0;
+          for (const L of o.B.launches) { const e = env(el, L - 0.45, L + 0.35, 0.3, 0.3); jaw = Math.max(jaw, e); wp = lerp(wp, -0.35, e); dp = lerp(dp, up, e); }
+          if (o.neck) { ov.dp = dp; ov.charge = Math.max(ov.charge || 0, jaw); } else { ov.wp = wp; ov.charge = jaw; }
+          ov.jaw = jaw;
         }
       } else if (kind === 'emp') {
-        // the middle head (chargeAt and its release, buildP3 :2894, 2900)
-        const c = env(el, 0, 1.65, 1.5, 0.15), ov = heads[1];
-        ov.wp = 0.25 - 0.2 * c; ov.thrust = 1 + 0.4 * c; ov.charge = c; ov.jaw = Math.max(c, env(el, 1.5, 2.1, 0.05, 0.4));
+        // the middle head (chargeAt and its release, buildP3 :2894, 2900); the Overlord's, head 4, on its
+        // neck: the same charge and pitch up, no thrusters (DERIVED)
+        const c = env(el, 0, 1.65, 1.5, 0.15), ov = heads[o.head];
+        if (o.head === 1) { ov.wp = 0.25 - 0.2 * c; ov.thrust = 1 + 0.4 * c; } else ov.dp = (ov.dp || 0) - 0.2 * c;
+        ov.charge = c; ov.jaw = Math.max(c, env(el, 1.5, 2.1, 0.05, 0.4));
       } else {
-        // the eight side heads and the middle one (buildMega :3071-3076), the sway settled (:3079)
-        const e = env(el, 0.4, 3.8, 0.6, 0.4);
+        // the eight side heads and the middle one (buildMega :3071-3076), the sway settled (:3079); a
+        // charge another beat has higher (the Overlord's darts, missiles or EMP) is kept
+        const { e, damp: d } = gridAt(o, el);
         if (e > 0) {
-          for (const hi of SIDES_MEGA) { const ov = heads[hi]; ov.jaw = Math.max(ov.jaw || 0, e); ov.charge = e; ov.dp = (ov.dp || 0) + 0.4 * e; }
-          heads[4].charge = e * 0.6; heads[4].jaw = e * 0.4;
+          for (const hi of SIDES_MEGA) { const ov = heads[hi]; ov.jaw = Math.max(ov.jaw || 0, e); ov.charge = Math.max(ov.charge || 0, e); ov.dp = (ov.dp || 0) + 0.4 * e; }
+          heads[4].charge = Math.max(heads[4].charge || 0, e * 0.6); heads[4].jaw = Math.max(heads[4].jaw || 0, e * 0.4);
         }
-        damp = Math.max(damp, env(el, 0, 4.0, 0.5, 0.6));
+        damp = Math.max(damp, d);
       }
     }
     return { yaw, damp, heads, aim };
@@ -2257,8 +2307,10 @@ IMPL.hydra = (() => {
   // the scene's body pose P at the approved frame (view px), as its views build it
   function assemble(B, tSec, O) {
     if (B.view === 'mega') {
-      return { x: BX, G: GV, k: MEGA.kOv, t: tSec, yaw: B.yaw * (1 - O.damp * 0.8), look: 0, phase: 3, act: 'idle', hp: 1, reduced: false, blend: 0, cab: null, heads: O.heads,
+      const M = { x: BX, G: GV, k: MEGA.kOv, t: tSec, yaw: B.yaw * (1 - O.damp * 0.8), look: 0, phase: 3, act: 'idle', hp: 1, reduced: false, blend: 0, cab: null, heads: O.heads,
         rig: true, cables: MEGA.cables, neon: 1.25, cam: MEGA.cam, spire: MEGA.spire, cableFade: false };
+      if (O.aim) M.heads = applyAim(M, OVER, O.heads);
+      return M;
     }
     const P = battleP(tSec, { yaw: B.yaw + O.yaw, blend: B.blend, neon: B.neon });
     if (B.xh != null) P.cab = Object.assign({}, CAB_R, { xh: B.xh, dir: 1, L: BODY_L, lam: LAM, slide: 0 });

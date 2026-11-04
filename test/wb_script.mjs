@@ -262,9 +262,8 @@ t('gen bumps when the boss will move', () => {
   applyRecord(c, atk(6, 'claw_mortar', START + 45000)); assert.equal(gc(), 4, 'a Claw Mortar moves nothing');
   for (const w of ['shard_volley', 'stinger_laser', 'twin_stinger_beams', 'claw_mortar']) assert.ok(!MOVES[w], `${w} is thrown, not in MOVES`);
   // the Hydra (C9c): its Neon Darts turn its whole upper body toward their side in phase 1 (the coil
-  // twists, the collar and the heads swing) and the Laser Grid settles the Overlord's sway, so both
-  // move it; the EMP Pulse pitches the middle head (RL-40); the Glitch Missiles are thrown from where
-  // the heads fly (their jaws and pitch only), as Regolith Spit is
+  // twists, the collar and the heads swing) and the Laser Grid settles the Overlord's sway; the EMP
+  // Pulse pitches the middle head (RL-40) and the Glitch Missiles the side heads: all four move it
   const h = createScript({ bossId: 'hydra', seed: 1, openAt: OPEN });
   const gh = () => h.records.gen;
   const strip = (x01) => [{ k: 'strip', x0: X(x01) - 900, x1: X(x01) + 900 }];
@@ -272,12 +271,38 @@ t('gen bumps when the boss will move', () => {
   applyRecord(h, { kind: 'phase', phase: 2, at: START + 9000 }); assert.equal(gh(), 2, 'a phase');
   applyRecord(h, atk(2, 'minion_spark_snake', START + 13000)); assert.equal(gh(), 2, 'a spark snake\'s zap');
   applyRecord(h, { kind: 'phase', phase: 3, at: START + 20000 }); assert.equal(gh(), 3, 'a phase');
-  applyRecord(h, atk(3, 'glitch_missiles', START + 25000)); assert.equal(gh(), 3, 'Glitch Missiles move nothing');
-  applyRecord(h, atk(4, 'emp_pulse', START + 30000, { markers: strip(0.5) })); assert.equal(gh(), 4, 'the EMP Pulse pitches the middle head');
-  applyRecord(h, { kind: 'mega', at: START + 40000 }); assert.equal(gh(), 5, 'the merge');
-  applyRecord(h, atk(5, 'laser_grid', START + 50000, { markers: [line] })); assert.equal(gh(), 6, 'the Laser Grid settles the sway');
-  for (const w of ['neon_darts', 'laser_grid']) assert.equal(MOVES[w], true, `${w} moves the Hydra's body, in MOVES`);
-  assert.ok(!MOVES.glitch_missiles, 'glitch_missiles is thrown, not in MOVES');
+  applyRecord(h, atk(3, 'glitch_missiles', START + 25000)); assert.equal(gh(), 4, 'Glitch Missiles pitch the side heads');
+  applyRecord(h, atk(4, 'emp_pulse', START + 30000, { markers: strip(0.5) })); assert.equal(gh(), 5, 'the EMP Pulse pitches the middle head');
+  applyRecord(h, { kind: 'mega', at: START + 40000 }); assert.equal(gh(), 6, 'the merge');
+  applyRecord(h, atk(5, 'laser_grid', START + 50000, { markers: [line] })); assert.equal(gh(), 7, 'the Laser Grid settles the sway');
+  // MOVES measured, not declared (Plan S: every record that moves the boss or a part; spec 5.8: a
+  // shell never passes through the art): each Hydra weapon in each form the server throws it in (the
+  // Overlord its phase's too, spec 3.0), its beat against the same records without it. A weapon whose
+  // beat moves the body or turns a part's frame is in MOVES. (Cratermaw's and the Scorpion's thrown
+  // limbs are C9a's and C9b's rule, left to the controller's ruling for every boss.)
+  const hm = (w, recs, markers) => {
+    const t0 = START + 30000, a = atk(99, w, t0, { markers });
+    const without = scriptOf('hydra', recs), withIt = scriptOf('hydra', [...recs, a]);
+    let most = 0;
+    for (let tm = t0; tm <= a.a.impactAt + 3000; tm += 10) {
+      const p = poseAt(withIt, tm), q = poseAt(without, tm);
+      most = Math.max(most, Math.abs(p.x01 - q.x01), Math.abs(p.y01 - q.y01));
+      for (const part of PARTS.hydra) most = Math.max(most, Math.abs(p.parts[part].x01 - q.parts[part].x01), Math.abs(p.parts[part].y01 - q.parts[part].y01), angle(p.parts[part].rot, q.parts[part].rot));
+    }
+    return most;
+  };
+  const ph = (n) => ({ kind: 'phase', phase: n, at: START }), merge = { kind: 'mega', at: START + 10000 };
+  const circles = [{ k: 'circle', x: X(0.15), r: 800 }, { k: 'circle', x: X(0.8), r: 800 }];
+  for (const [w, recs, markers, form] of [
+    ['neon_darts', [], strip(0.75), 'phase 1'], ['neon_darts', [ph(2)], strip(0.8), 'phase 2'], ['neon_darts', [merge], strip(0.2), 'the Overlord in phase 1'],
+    ['glitch_missiles', [ph(3)], circles, 'phase 3'], ['glitch_missiles', [ph(3), merge], circles, 'the Overlord in phase 3'],
+    ['emp_pulse', [ph(3)], strip(0.5), 'phase 3'], ['emp_pulse', [ph(3), merge], strip(0.5), 'the Overlord in phase 3'],
+    ['laser_grid', [merge], [line], 'the Overlord'],
+  ]) {
+    const m = hm(w, recs, markers);
+    assert.ok(m > 0.01, `${w} in ${form} plays no beat (its parts move ${m.toFixed(4)})`);
+    assert.equal(MOVES[w], true, `${w} in ${form} moves the Hydra's parts (${m.toFixed(3)} of the frame or rad), so it must be in MOVES`);
+  }
 });
 
 // ---- 5. a tracking attack's lock ---------------------------------------------------------------
@@ -396,8 +421,10 @@ function scorpionRecords() {
 // step between), darts from the cable run going out and coming back and at a
 // far lane, the phase-3 change while it is on the cable with a dart's beat
 // still playing (its heads blast off and fly to the swarm), Glitch Missiles
-// at one side and at both, EMP Pulses, the merge, Laser Grids, a dart the
-// mega form never throws, a cancel, the end.
+// at one side and at both, EMP Pulses, the merge, Laser Grids (two at the
+// server's own cadence, the second taking over in the first one's settle),
+// the Overlord's phase-3 weapons (spec 3.0: Glitch Missiles and an EMP Pulse,
+// each over a grid's settle), a cancel, the end.
 function hydraRecords() {
   const S = START, out = [];
   let id = 0;
@@ -427,8 +454,10 @@ function hydraRecords() {
   a('emp_pulse', S + 61000, [strip(0.4, 3000)]);
   out.push({ kind: 'mega', at: S + 66000 });
   a('laser_grid', S + 75000, [line(0.58, 1), line(0.42, -1)]);
-  a('neon_darts', S + 80000, [strip(0.2)]);                               // not the mega form's
+  a('laser_grid', S + 78150, [line(0.66, 1), line(0.34, -1)]);           // 3,150 ms on: in the first one's settle
+  a('glitch_missiles', S + 81300, [circle(0.2), circle(0.8)]);            // the Overlord's phase weapons, over the settle
   a('laser_grid', S + 84000, [line(0.7, 1), line(0.3, -1)]);
+  a('emp_pulse', S + 87100, [strip(0.5, 3000)]);                          // the server's soonest: over the grid's settle
   const g = a('laser_grid', S + 92000, [line(0.6, 1)]);
   out.push({ kind: 'atk', a: { ...g, cancel: 1 }, arrive: S + 92600 });
   out.push({ kind: 'end', end: { kind: 'defeat', at: S + 96000 } });
@@ -660,12 +689,15 @@ t('the boss never jumps', () => {
   // the size steps left out. Its approved moves are slow (the swarm's orbits at about 0.08 of the
   // frame a second), so a step of 0.005 of the frame in 2 ms is a jump. Positions only: the art's own
   // phase-3 heads turn to face the way they fly through a branch cut (atan2) twice a loop each, a turn
-  // of the head's frame the probe records as approved (for G1, under the 3D motion rule).
+  // of the head's frame the probe records as approved (for G1, under the 3D motion rule). Every head's
+  // jaw and charge too: no beat's glow snaps on or off (the fastest the art has is the EMP jaw opening
+  // again over 0.05 s after the pulse, 0.04 in 2 ms; a beat that overwrote another's charge where the
+  // two overlap, the Overlord's missiles or EMP over a grid's settle, dropped it at once).
   const hy = scriptOf('hydra', hydraRecords().map((x) => x.rec));
   const MH = hy.records.megaAt, zs = hy.records.size.map((z) => z.at);
-  let hp = null, hw = 0, hat = 0, hpart = '';
+  let hp = null, ha = null, hw = 0, hat = 0, hpart = '', hg = 0, hgAt = 0, hgWhat = '';
   for (let tm = OPEN; tm < START + 100000; tm += 2) {
-    const p = poseAt(hy, tm);
+    const p = poseAt(hy, tm), A = artPoseAt(hy, tm).pose;
     if ((tm >= MH && tm <= MH + MERGE_MS) || zs.some((z) => z > tm - 2 && z <= tm)) { hp = null; continue; }
     if (hp) {
       for (const part of ['body', ...PARTS.hydra]) {
@@ -673,11 +705,55 @@ t('the boss never jumps', () => {
         const d = Math.max(Math.abs(g.x01 - q.x01), Math.abs(g.y01 - q.y01));
         if (d > hw) { hw = d; hat = tm; hpart = part; }
       }
+      if (A.heads.length === ha.heads.length) {
+        A.heads.forEach((h, i) => { for (const f of ['jaw', 'charge']) { const d = Math.abs(h[f] - ha.heads[i][f]); if (d > hg) { hg = d; hgAt = tm; hgWhat = `head ${i}'s ${f}`; } } });
+      }
     }
-    hp = p;
+    hp = p; ha = A;
   }
   assert.ok(hw < 0.005, `the Hydra's ${hpart} moves ${hw.toFixed(4)} of the frame in 2 ms at ${hat - START} ms after the clock started`);
-  note(`the Hydra's body and heads move at most ${hw.toFixed(5)} of the frame in 2 ms (the ${hpart}, ${hat - START} ms)`);
+  assert.ok(hg < 0.05, `the Hydra's ${hgWhat} changes ${hg.toFixed(4)} in 2 ms at ${hgAt - START} ms after the clock started`);
+  note(`the Hydra's body and heads move at most ${hw.toFixed(5)} of the frame in 2 ms (the ${hpart}, ${hat - START} ms); a jaw or charge at most ${hg.toFixed(4)} (${hgWhat}, ${hgAt - START} ms)`);
+
+  // The Overlord's Laser Grids at the server's own cadence (bosses.js attackInterval at the Hydra's
+  // level in each phase, for the 15 or more players a mega form has, never sooner than ATTACK_GAP_MS
+  // after the last landing): 3.1-3.24 s apart in phase 3, the beat 3.6 s long. Each grid takes over
+  // in the last one's settle (the boss script's header): its beams fire from fully charged heads with
+  // the sway settled, and nothing snaps, the heads' charge and the sway included (a dropped grid's
+  // heads had no charge at its beams; a take-over from rest would drop the charge 0.4-0.75 at once).
+  const GRID = WEAPONS.laser_grid.leadMs, gaps = new Set();
+  for (const ph of [1, 2, 3]) for (const n of [15, 16]) gaps.add(Math.max(attackInterval(ph, BOSSES.hydra.level, n, TUNING), GRID + ATTACK_GAP_MS));
+  for (const gap of gaps) {
+    const recs = [{ kind: 'mega', at: START }];
+    for (let i = 0; i < 8; i++) {
+      const t0 = START + MERGE_MS + 2000 + i * gap, w = 0.08 + 0.02 * i;
+      recs.push({ kind: 'atk', a: { id: i + 1, weapon: 'laser_grid', t0, markerAt: t0, impactAt: t0 + GRID, markers: [line(0.5 + w, 1), line(0.5 - w, -1)], seed: i, targets: ['aa'] } });
+    }
+    const q = scriptOf('hydra', recs);
+    for (const { a } of recs.slice(1)) {
+      const A = artPoseAt(q, a.impactAt);
+      const low = [0, 1, 2, 3, 5, 6, 7, 8].filter((i) => !(A.pose.heads[i].charge >= 0.999));
+      assert.ok(!low.length, `grids ${gap} ms apart: the grid at ${a.t0 - START} ms fires from uncharged heads ${low} (head 0's charge ${A.pose.heads[0].charge})`);
+      const sway = 0.24 * Math.sin((2 * Math.PI * ((a.impactAt - START - MERGE_MS) / 1000)) / 12);
+      assert.ok(Math.abs(A.yaw - sway * 0.2) < 1e-9, `grids ${gap} ms apart: the sway is not settled at the beams of the grid at ${a.t0 - START} ms (${A.yaw} vs ${sway * 0.2})`);
+    }
+    let was = null, wasP = null, dC = 0, dY = 0, dR = 0, dX = 0, at = 0;
+    for (let tm = START + MERGE_MS + 1000; tm < recs[recs.length - 1].a.impactAt + 3000; tm += 2) {
+      const A = artPoseAt(q, tm), p = poseAt(q, tm);
+      if (was) {
+        for (let i = 0; i < 9; i++) { const d = Math.abs(A.pose.heads[i].charge - was.pose.heads[i].charge); if (d > dC) { dC = d; at = tm; } }
+        dY = Math.max(dY, Math.abs(A.yaw - was.yaw));
+        for (const part of ['body', ...PARTS.hydra]) {
+          const g = part === 'body' ? p : p.parts[part], h = part === 'body' ? wasP : wasP.parts[part];
+          dX = Math.max(dX, Math.abs(g.x01 - h.x01), Math.abs(g.y01 - h.y01));
+          if (part !== 'body') dR = Math.max(dR, angle(g.rot, h.rot));
+        }
+      }
+      was = A; wasP = p;
+    }
+    assert.ok(dC < 0.02 && dY < 0.005 && dR < 0.02 && dX < 0.005, `grids ${gap} ms apart: in 2 ms a head's charge changes ${dC.toFixed(4)} (at ${at - START} ms), the sway ${dY.toFixed(5)} rad, a head's frame ${dR.toFixed(4)} rad and a part ${dX.toFixed(5)} of the frame`);
+    note(`the Overlord's grids ${gap} ms apart: in 2 ms at most a charge step of ${dC.toFixed(4)}, a sway step of ${dY.toFixed(5)} rad, a head turn of ${dR.toFixed(4)} rad`);
+  }
 });
 
 // ---- 11. the mega form stays on the centre stage (spec 3.0) ----------------------------------
@@ -957,6 +1033,57 @@ t('the Hydra\'s beats are its art\'s, where the art shows one case', () => {
   const sway = (te) => 0.24 * Math.sin((2 * Math.PI * te) / 12);
   const free = artPoseAt(mg, START + 6000 + 2000).yaw, held = artPoseAt(mg, START + 6000 + 2500 + 1500 + 1000).yaw;
   assert.ok(Math.abs(free - sway(2)) < 1e-9 && Math.abs(held - sway(5) * 0.2) < 1e-9, `the sway is not free before the grid (${free} vs ${sway(2)}) or not settled to a fifth in it (${held} vs ${sway(5) * 0.2})`);
+
+  // The Overlord's phase weapons (spec 3.0: its phase's weapons are 60% of its draws once merged; the
+  // merge comes at 15 or more players in any phase), DERIVED: its darts from heads 3 and 5 by side,
+  // lunging and aimed (the head's part frame turned toward the strip), no turn of the body; its
+  // missiles open the jaws of 3 and 5 by side and pitch them up to launch; its EMP Pulse charges
+  // head 4 fully at the pulse and pitches it up. The named heads fire, the others do not, and no head
+  // or the body jumps over the beat (the 2 ms rule of test 10).
+  const m1 = { kind: 'mega', at: START }, m3 = [p3, { kind: 'mega', at: START + 3000 }];
+  const tO = START + 12000;
+  const still = (recs) => { const s = scriptOf('hydra', recs); return (tm) => poseAt(s, tm); };
+  const leap = (s, from, to) => {
+    let was = null, w = 0;
+    for (let tm = from; tm < to; tm += 2) {
+      const p = poseAt(s, tm);
+      if (was) for (const part of ['body', ...PARTS.hydra]) { const g = part === 'body' ? p : p.parts[part], h = part === 'body' ? was : was.parts[part]; w = Math.max(w, Math.abs(g.x01 - h.x01), Math.abs(g.y01 - h.y01)); }
+      was = p;
+    }
+    return w;
+  };
+  const PART = { 3: 'headL', 4: 'headM', 5: 'headR' };
+  for (const [xs, heads] of [[[0.2], [3]], [[0.8], [5]], [[0.15, 0.85], [3, 5]]]) {
+    const recs = [m1, rec('neon_darts', tO, xs.map(strip))], s = scriptOf('hydra', recs), at1 = tO + WEAPONS.neon_darts.leadMs;
+    const A = artPoseAt(s, at1), p = poseAt(s, at1), q = still([m1])(at1);
+    for (const i of [3, 5]) {
+      assert.equal(fires(A.pose.heads[i]), heads.includes(i), `the Overlord's darts at ${xs}: head ${i} (${A.pose.heads.map((h) => h.jaw.toFixed(2))})`);
+      const turn = angle(p.parts[PART[i]].rot, q.parts[PART[i]].rot);
+      assert.ok(heads.includes(i) ? turn > 0.05 : turn < 1e-9, `the Overlord's darts at ${xs}: head ${i}'s frame turns ${turn.toFixed(4)} rad`);
+    }
+    for (const i of [0, 1, 2, 4, 6, 7, 8]) assert.ok(!fires(A.pose.heads[i]), `the Overlord's darts at ${xs}: head ${i} fires`);
+    assert.ok(Math.abs(A.yaw - artPoseAt(scriptOf('hydra', [m1]), at1).yaw) < 1e-12, `the Overlord's darts at ${xs} turn the body`);
+    const w = leap(s, tO - 200, at1 + 2000);
+    assert.ok(w < 0.005, `the Overlord's darts at ${xs}: a part moves ${w.toFixed(4)} of the frame in 2 ms`);
+  }
+  const sigM = 2.35 / 1.5;
+  for (const [xs, heads] of [[[0.1, 0.2], [3]], [[0.8], [5]], [[0.2, 0.9], [3, 5]]]) {
+    const s = scriptOf('hydra', [...m3, rec('glitch_missiles', tO, xs.map((x) => ({ k: 'circle', x: X(x), r: 800 })))]), at1 = tO + (0.45 / sigM) * 1000;
+    const A = artPoseAt(s, at1), B0 = artPoseAt(scriptOf('hydra', m3), at1);
+    for (const i of [3, 5]) {
+      assert.equal(fires(A.pose.heads[i]), heads.includes(i), `the Overlord's missiles at ${xs}: head ${i}`);
+      if (heads.includes(i)) assert.ok(A.pose.heads[i].dp < B0.pose.heads[i].dp - 0.4, `the Overlord's missiles at ${xs}: head ${i} not pitched up (${A.pose.heads[i].dp} vs ${B0.pose.heads[i].dp})`);
+    }
+    for (const i of [0, 1, 2, 4, 6, 7, 8]) assert.ok(!fires(A.pose.heads[i]), `the Overlord's missiles at ${xs}: head ${i} fires`);
+    const w = leap(s, tO - 200, tO + 3000);
+    assert.ok(w < 0.005, `the Overlord's missiles at ${xs}: a part moves ${w.toFixed(4)} of the frame in 2 ms`);
+  }
+  const sE = scriptOf('hydra', [...m3, rec('emp_pulse', tO, [strip(0.5)])]);
+  const E = artPoseAt(sE, tO + 1500).pose.heads[4], E0 = artPoseAt(scriptOf('hydra', m3), tO + 1500).pose.heads[4];
+  assert.ok(E.charge > 0.99 && Math.abs(E.dp - (E0.dp - 0.2 * E.charge)) < 1e-9 && E.thrust === 0 && !E.off, `the Overlord's EMP Pulse at the pulse: ${JSON.stringify(E)}`);
+  for (const i of [0, 1, 2, 3, 5, 6, 7, 8]) assert.ok(!(artPoseAt(sE, tO + 1500).pose.heads[i].charge > 0), `the Overlord's EMP Pulse charges head ${i}`);
+  const wE = leap(sE, tO - 200, tO + 3000);
+  assert.ok(wE < 0.005, `the Overlord's EMP Pulse: a part moves ${wE.toFixed(4)} of the frame in 2 ms`);
 });
 
 process.exit(failed ? 1 : 0);
