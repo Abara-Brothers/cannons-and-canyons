@@ -10,8 +10,8 @@
 // records that reproduce each view. This suite reads only committed files
 // (RL-6) and runs headless, with no browser and no server.
 //
-// Bosses moved so far: Cratermaw (C9a), the Crystal Scorpion (C9b) and the
-// Neon Hydra (C9c). C9d-C9e add Stormwing and the Warden to the boss-specific
+// Bosses moved so far: Cratermaw (C9a), the Crystal Scorpion (C9b), the Neon
+// Hydra (C9c) and Stormwing (C9d). C9e adds the Warden to the boss-specific
 // checks.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -25,12 +25,13 @@ let failed = 0;
 const t = (name, fn) => { try { fn(); console.log('  ok -- ' + name); } catch (e) { failed++; console.error('FAIL ' + name + ': ' + e.message); } };
 const note = (m) => console.log('  note -- ' + m);
 
-const MOVED = ['cratermaw', 'scorpion', 'hydra'];
+const MOVED = ['cratermaw', 'scorpion', 'hydra', 'stormwing'];
 // How each boss's weak circle grows as the art opens it (the boss script's
 // header): Cratermaw's core with its louvres (vent), the Scorpion's glow with
-// its plate (plateOpen); nothing opens the Hydra's (double damage always).
+// its plate (plateOpen); nothing opens the Hydra's or Stormwing's (double
+// damage always).
 const c01 = (v) => Math.min(1, Math.max(0, v || 0));
-const WEAK_GROW = { cratermaw: (a) => (7.2 + 1.8 * c01(a.vent)) / 7.2, scorpion: (a) => (2.2 + 1.6 * c01(a.plateOpen)) / 2.2, hydra: () => 1 };
+const WEAK_GROW = { cratermaw: (a) => (7.2 + 1.8 * c01(a.vent)) / 7.2, scorpion: (a) => (2.2 + 1.6 * c01(a.plateOpen)) / 2.2, hydra: () => 1, stormwing: () => 1 };
 // every number in a field, in one order (an object's keys sorted)
 const flat = (v) => (Array.isArray(v) ? v.flatMap(flat) : v && typeof v === 'object' ? Object.keys(v).sort().flatMap((k) => flat(v[k])) : [v]);
 // a module-shaped pose without its functions (the Scorpion's rootAt), for deepEqual
@@ -42,6 +43,8 @@ const OPEN = 1000000, START = OPEN + ENTRANCE_MS;
 const SIZE_MUL = { S: 1, M: 1.15, L: 1.3 };
 const U01 = Math.min(WB_H * 0.08, WB_FW * 0.0368) / WB_H;     // one tank height, in frame heights
 const angle = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+// a Broadside's five circles at one target, as the server lays them (attacks.js markersFor: FAN_STEP 700)
+const fan = (x01) => [0, 1, 2, 3, 4].map((i) => ({ k: 'circle', x: X(x01) + (i - 2) * 700, r: 600 }));
 
 // ---- The records that reproduce a view (the probe's timeline) -------------------------------
 // The view's loop starts at T0 = startAt + T s, so the script's animation
@@ -59,7 +62,7 @@ function viewRecords(view, V, size) {
   for (const r of V.timeline) {
     const markers = r.markers.map((m) => (m.k === 'strip' ? { k: 'strip', x0: X(m.x01[0]), x1: X(m.x01[1]) }
       : m.k === 'line' ? { k: 'line', x0: X(m.x01[0]), y0: 0, x1: X(m.x01[1]), y1: 0, w: 0 }
-        : m.k === 'beam' ? { k: 'beam', x: X(m.x01), w: 600 } : { k: 'circle', x: X(m.x01), r: 500 }));
+        : m.k === 'beam' ? { k: 'beam', x: X(m.x01), w: 600 } : m.k === 'chain' ? { k: 'chain', h: 'aa' } : { k: 'circle', x: X(m.x01), r: 500 }));
     const a = { id: ++id, weapon: r.weapon, t0: T0 + r.a * 1000, markerAt: T0 + r.a * 1000, impactAt: T0 + r.i * 1000, markers, seed: 1, targets: ['aa'] };
     if (r.lock != null) {
       a.track = [{ h: 'aa', lockAt: T0 + r.lock * 1000 }];
@@ -117,7 +120,9 @@ t('script poses are the approved poses', () => {
           for (const c of V.artCols) {
             if (V.mega && (c === 'phase' || c === 'size')) continue;
             if (hidden && (c === 'x01' || c === 'groundY01')) continue;
-            const want = c === 'size' ? size : a[c], got = A[c];
+            // Stormwing's Broadside barrels: aimed at each size (the probe's aim0-4 at that size; the art
+            // row's are M's), as the boss's muzzles stand at that size
+            const want = c === 'size' ? size : boss === 'stormwing' && c === 'barrels' && a.barrels !== undefined ? [0, 1, 2, 3, 4].map((i) => d['aim' + i]) : a[c], got = A[c];
             if (want === undefined) { if (got !== undefined) bad.push(`${at}: art ${c} is ${JSON.stringify(got)}, the module has none`); continue; }
             if (got === undefined) { bad.push(`${at}: art ${c} missing (the module's ${JSON.stringify(want)})`); continue; }
             if (typeof want === 'string' || typeof want === 'boolean') { if (got !== want) bad.push(`${at}: art ${c} ${got}, not ${want}`); continue; }
@@ -199,7 +204,8 @@ t('reach is the measured reach', () => {
 // x01 is a fraction of the frame's width (12,000) and r01 of its height
 // (5,520): the body's half height across is r01 x 5520 / 12000. Enforced at
 // each view's own size (M) and the mega form; S and L are report-only (rulings
-// P2-1, C9-F5), as is the Stormwing p2 loop (C9d).
+// P2-1, C9-F5), as is the Stormwing p2 loop (C9d: its sky raid's ends, x01
+// 0.08 and 0.92, are approved past the frame, P2-1).
 t('every pose lies inside the approved frame', () => {
   const across = WB_H / WB_FW;
   const bad = [], reported = [];
@@ -214,12 +220,12 @@ t('every pose lies inside the approved frame', () => {
           const lo = p.x01 - p.r01 * across, hi = p.x01 + p.r01 * across;
           if (lo >= 0 && hi <= 1) continue;
           const m = `${boss} ${view} ${size} tau ${r[0].toFixed(3)}: ${lo.toFixed(4)}..${hi.toFixed(4)}`;
-          if (size === 'M' || V.mega) bad.push(m); else reported.push(m);
+          if ((size === 'M' || V.mega) && !(boss === 'stormwing' && view === 'p2')) bad.push(m); else reported.push(m);
         }
       }
     }
   }
-  if (reported.length) note(`${reported.length} S/L poses reach past the frame (report-only, P2-1): ${reported.slice(0, 3).join('; ')}`);
+  if (reported.length) note(`${reported.length} S/L (and Stormwing sky raid) poses reach past the frame (report-only, P2-1): ${reported.slice(0, 3).join('; ')}`);
   assert.equal(bad.length, 0, bad.slice(0, 8).join('\n      '));
 });
 
@@ -302,6 +308,49 @@ t('gen bumps when the boss will move', () => {
     const m = hm(w, recs, markers);
     assert.ok(m > 0.01, `${w} in ${form} plays no beat (its parts move ${m.toFixed(4)})`);
     assert.equal(MOVES[w], true, `${w} in ${form} moves the Hydra's parts (${m.toFixed(3)} of the frame or rad), so it must be in MOVES`);
+  }
+  // Stormwing (C9d): a Broadside or a Railstorm turns it to face its fan or its first circle and
+  // pitches it to fire, a Carpet Bomb flies its run, Chain Lightning throws its head up (its act
+  // special, the wings flared): each moves the body or turns a part's frame in some form the server
+  // throws it in (the sky raid's substitute Broadside and the mega form's Carpet Bomb bay play on the
+  // battery and the bay only), so all four are in MOVES, measured as the Hydra's are
+  const w = createScript({ bossId: 'stormwing', seed: 1, openAt: OPEN });
+  const gw = () => w.records.gen;
+  const stripC = (x01) => [{ k: 'strip', x0: X(x01) - 1600, x1: X(x01) + 1600 }], chainM = [{ k: 'chain', h: 'aa' }];
+  applyRecord(w, atk(1, 'broadside', START + 1000, { markers: fan(0.2) })); assert.equal(gw(), 1, 'a Broadside');
+  applyRecord(w, { kind: 'phase', phase: 2, at: START + 9000 }); assert.equal(gw(), 2, 'a phase');
+  applyRecord(w, atk(2, 'carpet_bomb', START + 14000, { markers: stripC(0.4) })); assert.equal(gw(), 3, 'a Carpet Bomb run');
+  applyRecord(w, atk(3, 'minion_wingling', START + 16000)); assert.equal(gw(), 3, 'a Wingling\'s bolt');
+  applyRecord(w, { kind: 'phase', phase: 3, at: START + 20000 }); assert.equal(gw(), 4, 'a phase');
+  applyRecord(w, atk(4, 'chain_lightning', START + 25000, { markers: chainM })); assert.equal(gw(), 5, 'Chain Lightning');
+  applyRecord(w, { kind: 'mega', at: START + 30000 }); assert.equal(gw(), 6, 'the merge');
+  applyRecord(w, atk(5, 'railstorm', START + 40000)); assert.equal(gw(), 7, 'a Railstorm');
+  const sw = (wp, recs, markers) => {
+    const t0 = START + 30000, a = atk(99, wp, t0, { markers });
+    const without = scriptOf('stormwing', recs), withIt = scriptOf('stormwing', [...recs, a]);
+    let most = 0, beat = false;
+    for (let tm = t0; tm <= a.a.impactAt + 3000; tm += 10) {
+      const p = poseAt(withIt, tm), q = poseAt(without, tm);
+      most = Math.max(most, Math.abs(p.x01 - q.x01), Math.abs(p.y01 - q.y01));
+      for (const part of PARTS.stormwing) most = Math.max(most, Math.abs(p.parts[part].x01 - q.parts[part].x01), Math.abs(p.parts[part].y01 - q.parts[part].y01), angle(p.parts[part].rot, q.parts[part].rot));
+      if (!beat) try { assert.deepEqual(plain(artPoseAt(withIt, tm)), plain(artPoseAt(without, tm))); } catch { beat = true; }
+    }
+    return { most, beat };
+  };
+  const mergeS = { kind: 'mega', at: START + 10000 }, most = {};
+  for (const [wp, recs, markers, form] of [
+    ['broadside', [], fan(0.2), 'phase 1'], ['broadside', [ph(2)], fan(-1.5), 'the sky raid (a far lane\'s substitute)'], ['broadside', [mergeS], fan(0.8), 'the mega form'],
+    ['carpet_bomb', [ph(2)], stripC(0.4), 'the sky raid'], ['carpet_bomb', [mergeS], stripC(0.4), 'the mega form'],
+    ['chain_lightning', [ph(3)], chainM, 'phase 3'], ['chain_lightning', [mergeS], chainM, 'the mega form'],
+    ['railstorm', [mergeS], [{ k: 'circle', x: X(0.8), r: 650 }], 'the mega form'],
+  ]) {
+    const { most: m, beat } = sw(wp, recs, markers);
+    assert.ok(beat, `${wp} in ${form} plays no beat`);
+    most[wp] = Math.max(most[wp] || 0, m);
+  }
+  for (const [wp, m] of Object.entries(most)) {
+    assert.ok(m > 0.01, `${wp} never moves Stormwing's body or turns a part (${m.toFixed(4)})`);
+    assert.equal(MOVES[wp], true, `${wp} moves Stormwing's body or turns a part (${m.toFixed(3)} of the frame or rad), so it must be in MOVES`);
   }
 });
 
@@ -463,7 +512,54 @@ function hydraRecords() {
   out.push({ kind: 'end', end: { kind: 'defeat', at: S + 96000 } });
   return clientOrder(out);
 }
-const FIGHT = { cratermaw: fightRecords, scorpion: scorpionRecords, hydra: hydraRecords };
+// Stormwing's: Broadsides in phase 1 facing their fan's side, from facing away (it turns first), at two
+// targets (the fan on the side it faces) and at a far lane, a size step between; the take-off into the
+// sky raid; Carpet Bomb runs across the loop (one at two strips), a Wingling's bolt, the far lane's
+// substitute Broadside over the flight; the landing into phase 3; Chain Lightnings standing, after a
+// size step and over the lift; the merge; Railstorms facing their side and from mid-turn (it turns
+// back), a Chain Lightning over the mega form, a cancel, the end.
+function stormwingRecords() {
+  const S = START, out = [];
+  let id = 0;
+  const a = (weapon, t0, markers, extra = {}) => {
+    const W = WEAPONS[weapon], rec = { id: ++id, weapon, t0, markerAt: t0, impactAt: t0 + W.leadMs, markers, seed: id, targets: ['aa'] };
+    out.push({ kind: 'atk', a: rec });
+    if (W.track) {
+      rec.track = [{ h: 'aa', lockAt: t0 + W.track.followMs }];
+      out.push({ kind: 'atk', a: { ...rec, lockAt: t0 + W.track.followMs, markers: extra.lockTo }, arrive: t0 + W.track.followMs });
+    }
+    return rec;
+  };
+  const strip = (x01) => ({ k: 'strip', x0: X(x01) - 1600, x1: X(x01) + 1600 });
+  const circle = (x01) => ({ k: 'circle', x: X(x01), r: 650 });
+  const chain = [{ k: 'chain', h: 'aa' }];
+  out.push({ kind: 'size', size: 'S', at: OPEN });
+  a('broadside', S + 2000, fan(0.15));                                   // facing its fan (the left)
+  a('broadside', S + 7500, fan(0.15));                                   // facing the right: it turns first
+  out.push({ kind: 'size', size: 'M', at: S + 12000 });
+  a('broadside', S + 14500, [...fan(0.8), ...fan(0.2)]);                  // two targets: the fan it faces
+  a('broadside', S + 18700, fan(-1.4));                                  // a far lane
+  out.push({ kind: 'phase', phase: 2, at: S + 24000 });                   // it takes off: the loop from 26 s
+  a('carpet_bomb', S + 29000, [strip(0.3)]);
+  out.push({ kind: 'atk', a: { id: 900, weapon: 'minion_wingling', t0: S + 31000, markerAt: S + 31000, impactAt: S + 31800, markers: [strip(0.4)], seed: 1, targets: ['aa'] } });
+  a('carpet_bomb', S + 33000, [strip(0.75)]);
+  a('broadside', S + 37000, fan(-1.5));                                  // the far lane's substitute
+  a('carpet_bomb', S + 41500, [strip(0.6), strip(0.2)]);                  // two strips: the run over the first
+  out.push({ kind: 'phase', phase: 3, at: S + 46000 });                   // it comes down: the loop from 48 s
+  a('chain_lightning', S + 51000, chain);
+  out.push({ kind: 'size', size: 'L', at: S + 55000 });
+  a('chain_lightning', S + 56500, chain);
+  a('chain_lightning', S + 59200, chain);                                 // over the lift for the next landing
+  out.push({ kind: 'mega', at: S + 64000 });                              // its loop from 70 s
+  a('railstorm', S + 72000, [circle(0.2), circle(0.1)], { lockTo: [circle(0.22), circle(0.12)] });
+  a('chain_lightning', S + 78000, chain);
+  a('railstorm', S + 83000, [circle(0.85)], { lockTo: [circle(0.83)] });  // mid-turn to the left: it turns back
+  const g = a('chain_lightning', S + 90000, chain);
+  out.push({ kind: 'atk', a: { ...g, cancel: 1 }, arrive: S + 90600 });
+  out.push({ kind: 'end', end: { kind: 'defeat', at: S + 96000 } });
+  return clientOrder(out);
+}
+const FIGHT = { cratermaw: fightRecords, scorpion: scorpionRecords, hydra: hydraRecords, stormwing: stormwingRecords };
 
 // ---- 6. purity --------------------------------------------------------------------------------
 t('the same records give the same pose', () => {
@@ -550,6 +646,20 @@ t('the weak spot opens when the art says', () => {
     if (tm >= START + 42300 && tm < START + 66000) { lo = Math.min(lo, w.x01); hi = Math.max(hi, w.x01); }
   }
   assert.ok(hi - lo > 0.02, `the weak spot never flies loose in phase 3 (x01 ${lo.toFixed(4)}..${hi.toFixed(4)})`);
+
+  // Stormwing (spec 3.4): the chest turbine through its chest, "visible on both flanks": double damage
+  // always and nothing that opens it more, so never exposed; its circle on the flank toward the viewer,
+  // in front of the hip (the turbine sits 15 frame units forward of it), wherever the boss flies
+  const st = scriptOf('stormwing', stormwingRecords().map((x) => x.rec));
+  const flanks = new Set();
+  for (let tm = OPEN; tm < START + 100000; tm += 50) {
+    const w = weakSpotAt(st, tm), p = poseAt(st, tm);
+    assert.equal(w.exposed, false, `Stormwing's turbine exposed at ${tm - START}`);
+    const d = Math.hypot((w.x01 - p.x01) * WB_FW, (w.y01 - p.y01) * WB_H);
+    assert.ok(d < p.r01 * WB_H && w.r01 > 0 && w.r01 < p.r01, `Stormwing's weak spot is ${d.toFixed(0)} units from its hip at ${tm - START} (r ${w.r01})`);
+    flanks.add(p.facing);
+  }
+  assert.equal(flanks.size, 2, 'its weak spot never shows on the other flank');
 });
 
 // ---- 8. the stub's shape ---------------------------------------------------------------------
@@ -574,7 +684,7 @@ t('the server\'s stub has the same shape', () => {
   assert.deepEqual(keys(PARTS), keys(STUB.PARTS), 'PARTS names every boss');
   for (const w of Object.keys(STUB.MOVES)) assert.equal(MOVES[w], true, `the stub moves the boss for ${w}`);
   // the bosses not moved yet cannot fight on made-up poses
-  for (const b of Object.keys(BOSSES)) if (!MOVED.includes(b)) assert.throws(() => createScript({ bossId: b, seed: 1, openAt: OPEN }), /C9d-C9e/);
+  for (const b of Object.keys(BOSSES)) if (!MOVED.includes(b)) assert.throws(() => createScript({ bossId: b, seed: 1, openAt: OPEN }), /C9e/);
   assert.throws(() => createScript({ bossId: 'nobody', seed: 1, openAt: OPEN }), RangeError);
 });
 
@@ -754,6 +864,65 @@ t('the boss never jumps', () => {
     assert.ok(dC < 0.02 && dY < 0.005 && dR < 0.02 && dX < 0.005, `grids ${gap} ms apart: in 2 ms a head's charge changes ${dC.toFixed(4)} (at ${at - START} ms), the sway ${dY.toFixed(5)} rad, a head's frame ${dR.toFixed(4)} rad and a part ${dX.toFixed(5)} of the frame`);
     note(`the Overlord's grids ${gap} ms apart: in 2 ms at most a charge step of ${dC.toFixed(4)}, a sway step of ${dY.toFixed(5)} rad, a head turn of ${dR.toFixed(4)} rad`);
   }
+
+  // Stormwing: its body (the hip) and its wings, positions only (a wing's projected bone swings fast
+  // where the wing points along the view, as the sky raid turns through its front and back views,
+  // C9-F4's frame), the merge's 6 s and the size steps left out; its height and yaw too. The art's own
+  // snaps are its act changes (Chain Lightning flares the wings at once, as the approved view does): a
+  // wing may step at most 0.01 there, 0.005 elsewhere (its flight loop time-scaled to a run reaches
+  // about 0.0035). The take-off into the sky raid and the landing change the wing beat's pace, which
+  // the phase change's move carries (a pop of the whole body, about 0.01, without it).
+  const sw = scriptOf('stormwing', stormwingRecords().map((x) => x.rec));
+  const MS = sw.records.megaAt, zw = sw.records.size.map((z) => z.at);
+  let sp = null, sa = null;
+  const worst = { body: [0, 0], wing: [0, 0], snap: [0, 0], alt: [0, 0], yaw: [0, 0] };
+  const up = (k, v, tm) => { if (v > worst[k][0]) worst[k] = [v, tm - START]; };
+  for (let tm = OPEN; tm < START + 100000; tm += 2) {
+    const p = poseAt(sw, tm), A = artPoseAt(sw, tm);
+    if ((tm >= MS && tm <= MS + MERGE_MS) || zw.some((z) => z > tm - 2 && z <= tm)) { sp = null; continue; }
+    if (sp) {
+      up('body', Math.max(Math.abs(p.x01 - sp.x01), Math.abs(p.y01 - sp.y01)), tm);
+      for (const part of ['wingL', 'wingR']) up(A.act === sa.act ? 'wing' : 'snap', Math.max(Math.abs(p.parts[part].x01 - sp.parts[part].x01), Math.abs(p.parts[part].y01 - sp.parts[part].y01)), tm);
+      up('alt', Math.abs(A.alt - sa.alt), tm);
+      up('yaw', angle(A.yaw, sa.yaw), tm);
+    }
+    sp = p; sa = A;
+  }
+  assert.ok(worst.body[0] < 0.005, `Stormwing's body moves ${worst.body[0].toFixed(5)} of the frame in 2 ms at ${worst.body[1]} ms after the clock started`);
+  assert.ok(worst.wing[0] < 0.005 && worst.snap[0] < 0.01, `a wing moves ${worst.wing[0].toFixed(5)} of the frame in 2 ms at ${worst.wing[1]} ms (${worst.snap[0].toFixed(5)} at an act change, ${worst.snap[1]} ms)`);
+  assert.ok(worst.alt[0] < 0.05 && worst.yaw[0] < 0.03, `Stormwing's height changes ${worst.alt[0].toFixed(4)} hover units (${worst.alt[1]} ms) or its yaw ${worst.yaw[0].toFixed(4)} rad (${worst.yaw[1]} ms) in 2 ms`);
+  note(`Stormwing in 2 ms: the body at most ${worst.body[0].toFixed(5)} of the frame (${worst.body[1]} ms), a wing ${worst.wing[0].toFixed(5)} (${worst.snap[0].toFixed(5)} at an act change), its height ${worst.alt[0].toFixed(4)} hover units, its yaw ${worst.yaw[0].toFixed(4)} rad`);
+
+  // The server's own cadence (bosses.js attackInterval at Stormwing's level, one player and the crowd's
+  // floor, never sooner than ATTACK_GAP_MS after the last landing), Carpet Bombs across the stage on
+  // the sky raid: each run is the art's run shifted along the loop to its strip, the loop's clock
+  // time-scaled to it (the boss script's header): every first bomb lands with the boss over its strip
+  // and the bay open, and the boss never jumps however fast the loop is played to reach it.
+  for (const n of [1, 16]) {
+    const gap = Math.max(attackInterval(2, BOSSES.stormwing.level, n, TUNING), WEAPONS.carpet_bomb.leadMs + ATTACK_GAP_MS);
+    const recs = [{ kind: 'phase', phase: 2, at: START }];
+    [0.25, 0.75, 0.2, 0.8, 0.5, 0.15, 0.85, 0.4, 0.6, 0.3, 0.1333, 0.8667].forEach((x, i) => {
+      const t0 = START + TRANSITION_MS + 3000 + i * gap;
+      recs.push({ kind: 'atk', a: { id: i + 1, weapon: 'carpet_bomb', t0, markerAt: t0, impactAt: t0 + WEAPONS.carpet_bomb.leadMs, markers: [{ k: 'strip', x0: X(x) - 1600, x1: X(x) + 1600 }], seed: i, targets: ['aa'] } });
+    });
+    const q = scriptOf('stormwing', recs);
+    for (const { a } of recs.slice(1)) {
+      const A = artPoseAt(q, a.impactAt), lo = (a.markers[0].x0 - WB_FX) / WB_FW, hi = (a.markers[0].x1 - WB_FX) / WB_FW;
+      assert.ok(A.x01 > lo && A.x01 < hi && A.bay > 0.99 && A.act === 'fly', `${n} player(s), a run every ${gap} ms: the first bomb of the run at ${a.t0 - START} ms lands with the boss at ${A.x01.toFixed(4)}, not over its strip ${lo.toFixed(4)}..${hi.toFixed(4)} (bay ${A.bay})`);
+    }
+    let was = null, wst = 0, at = 0;
+    for (let tm = START + TRANSITION_MS; tm < recs[recs.length - 1].a.impactAt + 3000; tm += 2) {
+      const p = poseAt(q, tm);
+      if (was) for (const part of ['body', 'wingL', 'wingR']) {
+        const g = part === 'body' ? p : p.parts[part], h = part === 'body' ? was : was.parts[part];
+        const d = Math.max(Math.abs(g.x01 - h.x01), Math.abs(g.y01 - h.y01));
+        if (d > wst) { wst = d; at = tm; }
+      }
+      was = p;
+    }
+    assert.ok(wst < 0.005, `${n} player(s), a run every ${gap} ms: Stormwing moves ${wst.toFixed(5)} of the frame in 2 ms at ${at - START} ms`);
+    note(`Stormwing's Carpet Bomb runs every ${gap} ms: at most ${wst.toFixed(5)} of the frame in 2 ms`);
+  }
 });
 
 // ---- 11. the mega form stays on the centre stage (spec 3.0) ----------------------------------
@@ -798,6 +967,17 @@ t('the mega form stays on the centre stage', () => {
     if (a.pose.heads[0].charge > 0.9 && a.pose.heads[8].charge > 0.9) charged++;
   }
   assert.ok(charged > 10, 'its Laser Grids never charged the side heads');
+
+  // TEMPEST STORMWING: hovering over the stage's middle (spec 3.0: no flying), turning there, its
+  // Railstorms aimed, its Chain Lightning flaring it
+  const sw = scriptOf('stormwing', stormwingRecords().map((x) => x.rec));
+  const MW = sw.records.megaAt, EW = sw.records.end.at, wActs = new Set();
+  for (let tm = MW; tm <= EW; tm += 20) {
+    const a = artPoseAt(sw, tm), p = poseAt(sw, tm);
+    wActs.add(a.act);
+    assert.ok(p.mega && a.x01 === 0.5 && a.alt === 0.55 && a.act !== 'fly' && a.size === undefined && p.key.startsWith('mega-'), `TEMPEST STORMWING leaves its stage at ${tm - MW} ms: ${JSON.stringify({ x01: a.x01, alt: a.alt, act: a.act, key: p.key })}`);
+  }
+  assert.ok(wActs.has('attack') && wActs.has('special') && wActs.has('move'), `the mega form's beats never played: ${[...wActs]}`);
 });
 
 // ---- 12. an R17 cancel rewrites nothing (C9a fix round 1) ---------------------------------------
@@ -818,6 +998,8 @@ t('an R17 cancel changes no pose, shown or still to come', () => {
   const spit = { id: 2, weapon: 'regolith_spit', t0: s0, markerAt: s0, impactAt: s0 + SP.leadMs, markers: [{ k: 'circle', x: X(0.1), r: 450 }], seed: 2, targets: ['aa'] };
   const drop = { id: 3, weapon: 'ceiling_drop', t0, markerAt: t0, impactAt: t0 + WEAPONS.ceiling_drop.leadMs, markers: [{ k: 'circle', x: X(0.3), r: 1000 }], seed: 3, targets: ['aa'] };
   const grid = { id: 4, weapon: 'laser_grid', t0, markerAt: t0, impactAt: t0 + WEAPONS.laser_grid.leadMs, markers: [line(0.58, 1), line(0.42, -1)], seed: 4, targets: ['aa'] };
+  const bomb = { id: 5, weapon: 'carpet_bomb', t0, markerAt: t0, impactAt: t0 + WEAPONS.carpet_bomb.leadMs, markers: [{ k: 'strip', x0: X(0.3) - 1600, x1: X(0.3) + 1600 }], seed: 5, targets: ['aa'] };
+  const rail = { id: 6, weapon: 'railstorm', t0, markerAt: t0, impactAt: t0 + WEAPONS.railstorm.leadMs, markers: [{ k: 'circle', x: X(0.85), r: 650 }], seed: 6, targets: ['aa'], track: [{ h: 'aa', lockAt: t0 + 1000 }] };
   const p3 = { rec: { kind: 'phase', phase: 3, at: START + 20000 }, at: START + 20000 };
   const cases = [
     // the merge waits 2 s for another attack: the boss is burrowed when the cancel comes (the review's run)
@@ -835,6 +1017,13 @@ t('an R17 cancel changes no pose, shown or still to come', () => {
     // the Hydra (C9c): the end in the Overlord's Laser Grid, its side heads charging; the Laser Grid is in MOVES
     { name: 'the end in the Hydra Overlord\'s Laser Grid', boss: 'hydra', burrowed: null, recs: [{ rec: { kind: 'mega', at: t0 - 9000 }, at: t0 - 9000 }, { rec: { kind: 'atk', a: grid }, at: t0 },
       { rec: { kind: 'atk', a: { ...grid, cancel: 1 } }, at: t0 + 1200 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 1200 } }, at: t0 + 1200 }] },
+    // Stormwing (C9d): the end in a Carpet Bomb run, its loop played fast to the strip: it freezes there,
+    // the cancel changing nothing; and the merge in a mega form's Railstorm (its turn to the right, 2 s
+    // before the merge cancels it: the run plays on)
+    { name: 'the end in Stormwing\'s Carpet Bomb run', boss: 'stormwing', burrowed: null, recs: [{ rec: { kind: 'phase', phase: 2, at: t0 - 9000 }, at: t0 - 9000 }, { rec: { kind: 'atk', a: bomb }, at: t0 },
+      { rec: { kind: 'atk', a: { ...bomb, cancel: 1 } }, at: t0 + 700 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 700 } }, at: t0 + 700 }] },
+    { name: 'the end in TEMPEST STORMWING\'s Railstorm', boss: 'stormwing', burrowed: null, recs: [{ rec: { kind: 'mega', at: t0 - 9000 }, at: t0 - 9000 }, { rec: { kind: 'atk', a: rail }, at: t0 },
+      { rec: { kind: 'atk', a: { ...rail, cancel: 1 } }, at: t0 + 500 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 500 } }, at: t0 + 500 }] },
   ];
   for (const C of cases) {
     const boss = C.boss || 'cratermaw';
@@ -1084,6 +1273,107 @@ t('the Hydra\'s beats are its art\'s, where the art shows one case', () => {
   for (const i of [0, 1, 2, 3, 5, 6, 7, 8]) assert.ok(!(artPoseAt(sE, tO + 1500).pose.heads[i].charge > 0), `the Overlord's EMP Pulse charges head ${i}`);
   const wE = leap(sE, tO - 200, tO + 3000);
   assert.ok(wE < 0.005, `the Overlord's EMP Pulse: a part moves ${wE.toFixed(4)} of the frame in 2 ms`);
+});
+
+// ---- 16. Stormwing's beats where the art shows one case (C9d, the DERIVED list) -------------------
+// Phase 1's Broadside (its loop facing the left 0-4 s, turning 4-5, facing the right 5-9, turning back
+// 9-10): it fires facing its fan, after a turn when it faced the other way or was mid-turn, at two
+// targets the fan on the side it faces, at a far lane too; barrel 0 at the farthest circle (the
+// circles' order in the record changes nothing). The mega form's Railstorm faces its first circle. Its
+// phase weapons once merged: phase 1's Broadside over its stance, the Carpet Bomb's bay with the body
+// on its stage, Chain Lightning. Chain Lightning over the Storm Crown's turn and its lift. The sky
+// raid's substitute Broadside over the flight, aimed, playing on over a phase change. The phase
+// changes' moves into the sky raid's start and the Storm Crown's. A weapon in a form the server never
+// throws it in changes nothing.
+t('Stormwing\'s beats are its art\'s, where the art shows one case', () => {
+  const rec = (weapon, t0, markers) => ({ kind: 'atk', a: { id: t0, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: 1, targets: ['aa'] } });
+  const YL = Math.PI - 0.32, YR = 0.32;
+  const beatOf = (s, t0, until) => {
+    let turned = false, at = null;
+    for (let tm = t0; tm < until; tm += 2) { const A = artPoseAt(s, tm); if (A.act === 'move') turned = true; if (A.act === 'attack' && at === null) at = tm; }
+    return { turned, at };
+  };
+  for (const [dt, markers, Y, turn, what] of [
+    [1000, fan(0.2), YL, false, 'facing its fan'], [1000, fan(0.8), YR, true, 'facing away'], [6000, fan(0.15), YL, true, 'facing away'],
+    [6000, fan(2.4), YR, false, 'a far lane, facing it'], [1000, fan(-1.6), YL, false, 'a far lane, facing it'],
+    [4500, fan(0.2), YL, true, 'mid-turn, turning back'], [4500, fan(0.85), YR, true, 'mid-turn, turning on'],
+    [1000, [...fan(0.8), ...fan(0.2)], YL, false, 'two targets, one on the side it faces'],
+  ]) {
+    const t0 = START + dt, s = scriptOf('stormwing', [rec('broadside', t0, markers)]), b = beatOf(s, t0, t0 + 1500);
+    assert.ok(b.at !== null && b.turned === turn, `a Broadside ${what} (${dt} ms in): ${b.at === null ? 'never fires' : turn ? 'never turns' : 'turns'}`);
+    const A = artPoseAt(s, b.at + 50);
+    assert.ok(A.yaw === Y && A.barrels.length === 5 && A.barrels.every((v, i) => i === 0 || v < A.barrels[i - 1]), `a Broadside ${what}: fires at yaw ${A.yaw} with ${JSON.stringify(A.barrels)}`);
+    const r = scriptOf('stormwing', [rec('broadside', t0, [...markers].reverse())]);
+    assert.deepEqual(artPoseAt(r, b.at + 50).barrels, A.barrels, `a Broadside ${what}: the circles' order in the record moves its aim`);
+    // nothing snaps where the beat takes over, from mid-turn too (the turn's swing and hop blended in
+    // from the one it was in) or where the loop picks up again: in 2 ms the ground point moves under
+    // 0.002 of the frame, the height under 0.01 hover units, the yaw under 0.03 rad, the swing under 0.02
+    let was = null;
+    for (let tm = t0 - 100; tm < t0 + 2500; tm += 2) {
+      const q = artPoseAt(s, tm);
+      if (was) {
+        const d = { x01: Math.abs(q.x01 - was.x01), alt: Math.abs(q.alt - was.alt), yaw: angle(q.yaw, was.yaw), swing: Math.max(...['headYaw', 'tailYaw', 'roll', 'spread'].map((f) => Math.abs(q[f] - was[f]))) };
+        assert.ok(d.x01 < 0.002 && d.alt < 0.01 && d.yaw < 0.03 && d.swing < 0.02, `a Broadside ${what}: a snap ${tm - t0} ms after the record: ${JSON.stringify(d)}`);
+      }
+      was = q;
+    }
+  }
+  // from mid-turn the turn is the angle left at the views' own rate: shorter than a whole one
+  const whole = beatOf(scriptOf('stormwing', [rec('broadside', START + 1000, fan(0.8))]), START + 1000, START + 2500).at - (START + 1000);
+  const part = beatOf(scriptOf('stormwing', [rec('broadside', START + 4700, fan(0.8))]), START + 4700, START + 6200).at - (START + 4700);
+  assert.ok(part < whole, `from mid-turn the Broadside turns as long as from the other side (${part} vs ${whole} ms)`);
+  // the mega form (its loop from START + 6 s: facing the left 0-5.4 s)
+  const mg = { kind: 'mega', at: START }, mt = START + MERGE_MS + 2000;
+  for (const [x, Y, turn] of [[0.8, YR, true], [0.2, YL, false]]) {
+    const s = scriptOf('stormwing', [mg, rec('railstorm', mt, [{ k: 'circle', x: X(x), r: 650 }])]), b = beatOf(s, mt, mt + 2500);
+    const A = artPoseAt(s, b.at + 200);
+    assert.ok(b.turned === turn && A.yaw === Y && A.podAim > 0.3 && A.charge > 0, `a Railstorm at ${x}: ${JSON.stringify({ turned: b.turned, yaw: A.yaw, podAim: A.podAim })}`);
+  }
+  const m1 = scriptOf('stormwing', [mg, rec('broadside', mt, fan(0.85))]), b1 = beatOf(m1, mt, mt + 1500), A1 = artPoseAt(m1, b1.at + 50);
+  assert.ok(b1.turned && A1.yaw === YR && A1.barrels.length === 5 && A1.podAim === 0.3 && A1.x01 === 0.5 && A1.alt === 0.55, `the mega form's Broadside: ${JSON.stringify(A1)}`);
+  const m2 = scriptOf('stormwing', [{ kind: 'phase', phase: 2, at: START - 1 }, mg, rec('carpet_bomb', mt, [{ k: 'strip', x0: X(0.3) - 1600, x1: X(0.3) + 1600 }])]);
+  const A2 = artPoseAt(m2, mt + WEAPONS.carpet_bomb.leadMs);
+  assert.ok(A2.bay > 0.99 && A2.x01 === 0.5 && A2.alt === 0.55 && A2.act === 'idle', `the mega form's Carpet Bomb: ${JSON.stringify(A2)}`);
+  for (let tm = mt; tm < mt + 3000; tm += 10) assert.equal(artPoseAt(m2, tm).x01, 0.5, 'the mega form flies a Carpet Bomb run');
+  const m3 = scriptOf('stormwing', [mg, rec('chain_lightning', mt, [{ k: 'chain', h: 'aa' }])]), A3 = artPoseAt(m3, mt + 1500);
+  assert.ok(A3.act === 'special' && A3.charge === 1, `the mega form's Chain Lightning: ${JSON.stringify(A3)}`);
+  // Chain Lightning over the Storm Crown's turn (its loop from START + 2 s: 6.0-6.8) and its lift (11-12)
+  const p3 = { kind: 'phase', phase: 3, at: START };
+  for (const lt of [5.5, 10.6]) {
+    const t0 = START + 2000 + lt * 1000, s = scriptOf('stormwing', [p3, rec('chain_lightning', t0, [{ k: 'chain', h: 'aa' }])]), A = artPoseAt(s, t0 + 1500);
+    assert.ok(A.act === 'special' && A.charge === 1, `Chain Lightning ${lt} s into the Storm Crown's loop: ${JSON.stringify({ act: A.act, charge: A.charge })}`);
+  }
+  // the sky raid's substitute Broadside (its loop from START + 2 s), over the flight; on over phase 3
+  const p2 = { kind: 'phase', phase: 2, at: START }, ts = START + 7000, sub = rec('broadside', ts, fan(-1.5));
+  const un = scriptOf('stormwing', [p2, sub]), cut = scriptOf('stormwing', [p2, sub, { kind: 'phase', phase: 3, at: ts + 700 }]);
+  let seen = 0;
+  for (let tm = ts; tm < ts + 2000; tm += 2) {
+    const A = artPoseAt(un, tm), C = artPoseAt(cut, tm);
+    for (const f of ['charge', 'barrels', 'recoil']) assert.deepEqual(C[f], A[f], `the substitute Broadside's ${f} at ${tm - ts} ms is not the uncut beat's`);
+    if (A.barrels) { seen++; assert.ok(A.act === 'fly' && A.barrels.every((v) => Math.abs(v) <= Math.PI / 2), `the substitute Broadside over the flight: ${JSON.stringify({ act: A.act, barrels: A.barrels })}`); }
+  }
+  assert.ok(seen > 100 && artPoseAt(cut, ts + 1000).act === 'move', `the substitute Broadside never plays (${seen}), or phase 3 never cuts in`);
+  // a Carpet Bomb right after the take-off, the take-off held back by a Broadside it waited for (the
+  // server attacks again as soon as its own 2 s transition ends): flown when the loop can reach the run
+  // no faster than a whole loop in the record's warning, else it lands without the body (the loop flies
+  // on as it would have); never a jump either way
+  for (const [x, flown] of [[0.2, true], [0.85, false]]) {
+    const recs = [rec('broadside', START + 1000, fan(0.8)), { kind: 'phase', phase: 2, at: START + 1400 }, rec('carpet_bomb', START + 3400, [{ k: 'strip', x0: X(x) - 1600, x1: X(x) + 1600 }])];
+    const s = scriptOf('stormwing', recs), none = scriptOf('stormwing', recs.slice(0, 2)), A = artPoseAt(s, START + 4900);
+    assert.equal(A.bay > 0.99, flown, `a Carpet Bomb at ${x} after a held-back take-off: ${flown ? 'not flown' : 'flown too fast'} (bay ${A.bay})`);
+    if (!flown) for (let tm = START + 3400; tm < START + 8000; tm += 25) assert.deepEqual(plain(artPoseAt(s, tm)), plain(artPoseAt(none, tm)), `the Carpet Bomb not flown changes the pose at ${tm - START}`);
+    let was = null;
+    for (let tm = START + 3000; tm < START + 8000; tm += 2) { const p = poseAt(s, tm); if (was) assert.ok(Math.abs(p.x01 - was.x01) < 0.005 && Math.abs(p.y01 - was.y01) < 0.005, `a Carpet Bomb at ${x} after a held-back take-off: a jump at ${tm - START}`); was = p; }
+  }
+  // the phase changes: into the sky raid's start (its left end) and the Storm Crown's (hovering over the citadel)
+  const into2 = artPoseAt(scriptOf('stormwing', [p2]), START + TRANSITION_MS), into3 = artPoseAt(scriptOf('stormwing', [p3]), START + TRANSITION_MS);
+  assert.ok(Math.abs(into2.x01 - 0.08) < 1e-9 && into2.act === 'fly' && into2.wing === undefined, `into the sky raid: ${JSON.stringify(into2)}`);
+  assert.ok(into3.x01 === 0.5 && Math.abs(into3.alt - 1.5) < 1e-9 && into3.act === 'move', `into the Storm Crown: ${JSON.stringify(into3)}`);
+  // a weapon in a form the server never throws it in changes nothing
+  for (const [recs, w, markers] of [[[], 'chain_lightning', [{ k: 'chain', h: 'aa' }]], [[], 'railstorm', [{ k: 'circle', x: X(0.3), r: 650 }]], [[p2], 'chain_lightning', [{ k: 'chain', h: 'aa' }]], [[p3], 'broadside', fan(0.2)], [[p3], 'carpet_bomb', [{ k: 'strip', x0: X(0.3) - 1600, x1: X(0.3) + 1600 }]]]) {
+    const t0 = START + 9000, a = scriptOf('stormwing', recs), b = scriptOf('stormwing', [...recs, rec(w, t0, markers)]);
+    for (let tm = t0; tm < t0 + 4000; tm += 25) assert.deepEqual(plain(artPoseAt(b, tm)), plain(artPoseAt(a, tm)), `${w} after ${JSON.stringify(recs.map((r) => r.phase))} changes the pose`);
+  }
 });
 
 process.exit(failed ? 1 : 0);

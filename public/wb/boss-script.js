@@ -48,12 +48,16 @@
 //             frame's origin (the chassis centre) as drawn; the Hydra's
 //             collar (the rig's R.C, the rise's end where the necks join:
 //             half the hydra's height above its roof when coiled, at the
-//             head of the body on the cable run).
+//             head of the body on the cable run); Stormwing's hip, its body
+//             frame's origin (the rig's Mb3: 50 + alt frame units above its
+//             ground point, the bob included), as drawn.
 //   r01       half the body height over the frame height: heightPx / 2 / h.
 //   facing    1 or -1: the side of the boss nearest the viewer (the rig's
 //             near flank; the Scorpion's +z, its left, gives 1), which flips
 //             as a turn passes the front view; the Hydra's the side its yaw
-//             turns it to (poseS's face: -1 for a yaw below 0).
+//             turns it to (poseS's face: -1 for a yaw below 0); Stormwing's
+//             +z flank (its left) gives 1, the flank its chest turbine (the
+//             weak spot) shows on.
 //   plane     'behind' while the art draws the boss behind the play terrain
 //             (the Scorpion on the cave's wall and roof, its s.back), else
 //             'play'. Hit where it is drawn: the parts are as projected.
@@ -71,6 +75,7 @@
 //             'idle' throughout) names its shape before the act: 'cable-'
 //             while its body is on the cable run (blend 0.5 or more),
 //             'swarm-' while its heads fly; the Overlord's is 'mega-' alone.
+//             Stormwing's is its act ('fly' all the sky raid long).
 //   parts     one frame per part (PARTS), the C9/C10 contract C10's qaPart
 //             inverts: origin = the part's joint projected as drawn (x01,
 //             y01); rot = the canvas angle (y down, atan2(dy, dx)) of the
@@ -99,6 +104,17 @@
 //                 braided necks' heads having no part of their own): joint
 //                 the head's origin (xf.o), on its neck or flying, bone one
 //                 head unit along its forward axis.
+//               Stormwing (its camera's perspective factor p at the joint,
+//                 times the pose's own depth scale s.scale, the sky raid's
+//                 0.78-1, which draws it smaller on the loop's far pass; the
+//                 size and the mega form's twice size S are the volumes')
+//                 body: joint the hip, bone up the body frame's own -y (one
+//                 frame unit); wingL / wingR (the rig's wing sgn +1 / -1, its
+//                 +z left / -z right; the mega form's outer sections and
+//                 sleeves ride in them): joint the shoulder (wingPlane's S3),
+//                 bone shoulder -> wrist (Wr3). Where a wing points along the
+//                 view (the sky raid's turns through its front and back) its
+//                 bone's projection is short and its rot swings fast.
 // artPoseAt gives the pose the module draws, in its own field names.
 // Cratermaw: x01 / groundY01 for the ground point (frame fractions) and alt
 // in tank heights; the drawing side adds x = x01 w, groundY = groundY01 h,
@@ -117,8 +133,12 @@
 // pose, the scene's body pose P at the world frame (12,000 x 5,520 px, size
 // M's scale or the Overlord's; its art below); the drawing side passes it to
 // draw / drawMega as s.pose with x, groundY, u and size (the module's
-// pass-through scales it there) and sets pose.hp on a copy. C10's pixel test
-// draws them.
+// pass-through scales it there) and sets pose.hp on a copy. Stormwing: its
+// views' draw state s, x01 / groundY01 for the ground point, alt in hover
+// units (as the module has it), vx in tank heights a second, the Broadside
+// barrels aimed at the world frame (below); the drawing side adds x = x01 w,
+// groundY = groundY01 h, vx x u, u, hp and reduced. C10's pixel test draws
+// them.
 //
 // ---- The choreography (ruling C9-F2) ----------------------------------------------------------
 // The approved views are fixed-time demo loops; the fight has records. The
@@ -227,10 +247,43 @@
 // settle on their necks, blast off them where they stand at 1.2 s and fly to
 // the swarm's start by 2 s.
 //
+// Stormwing (C9d): its loops are its views' (phase 1 hovering over the
+// citadel and turning to face each side, phase 2's 12 s sky raid round the
+// arena, phase 3 landing on the citadel each 12 s and turning, the mega form
+// hovering over the stage and turning), each attack beat held as a stand. Its
+// Broadside (phase 1, and the mega form's) and its Railstorm (the mega form's)
+// are facing beats: it turns to face its fan or its first circle and plays the
+// art's beat for that side, then picks its loop up where that beat ends. Its
+// Carpet Bomb flies a run on the sky raid's loop: the art's run shifted along
+// the loop to its strip, the loop's clock time-scaled from where the boss is
+// to the run's first impact on impactAt. The art bombs once a 12 s loop; the
+// server's phase 2 starts one every 3.5-5.0 s (its attackInterval at EXTREME)
+// with 1.5 s of warning, so the loop is played anywhere from standing still to
+// 8 times its speed to reach each run, most runs at 4.5-7.5 times (measured
+// with the server's sides alternating; test 10's cadence case): the record
+// wins (C9-F2). Chain Lightning throws its head up wherever it is. The
+// Broadside barrels are the module's own aim (P1.setup), solved at the world
+// frame from the boss at its world scale and its size (C9-F1: the views'
+// eased camera aims them from a smaller boss), at the fire moment's pose.
+// DERIVED: a Broadside or a Railstorm at the side it does not face, or from
+// mid-turn (a turn at the views' own rate for the angle left, its swing
+// blended in); at two targets, the fan on the side it faces (else the first);
+// at a far lane, its aim there; a Carpet Bomb at any strip (the run's shift
+// along the loop, the loop played fast to it; with several strips, a run over
+// the first); the sky raid's substitute Broadside (a far lane's, spec 3.0)
+// thrown over the flight, its act the flight's, aimed from the fire moment's
+// pose as the plan has it when the record is read, never past straight up or
+// down; the mega form's Broadside (phase 1's beat over its stance, laid where
+// its Railstorm for that side is), its Carpet Bomb (the bay opens over its
+// stance: it never flies, spec 3.0) and its Chain Lightning; Chain Lightning
+// over a turn or the lift; and the phase changes: an eased blend into the
+// sky raid's start (its left end, going right) or the Storm Crown's (hovering
+// over the citadel), the wing beat's pace carried from hovering to flight.
+//
 // ---- Bosses moved so far ----------------------------------------------------------------------
-// Cratermaw (C9a), the Crystal Scorpion (C9b) and the Neon Hydra (C9c).
-// Stormwing and the Warden are moved by C9d-C9e (ruling C9-F6); until then
-// createScript throws for them, so no fight can stand on a boss whose poses
+// Cratermaw (C9a), the Crystal Scorpion (C9b), the Neon Hydra (C9c) and
+// Stormwing (C9d). The Warden is moved by C9e (ruling C9-F6); until then
+// createScript throws for it, so no fight can stand on a boss whose poses
 // are not the approved ones.
 
 import { WB_FX, WB_FW, WB_H, ENTRANCE_MS, TRANSITION_MS, MERGE_MS, BOSSES } from './wb-const.js';
@@ -255,17 +308,23 @@ const deepFreeze = (v) => {
 // Missiles pitch the side heads up to launch (their part frames turn on
 // screen by 1.8 to 2.7 rad, measured; test 4 holds each Hydra weapon to the
 // measure). Its EMP
-// Pulse (the minimum) pitches the middle head. C9d-C9e add any their art
-// shows.
+// Pulse (the minimum) pitches the middle head. Stormwing's art adds three
+// (C9d; test 4 measures each): its Broadside turns it to face its fan and
+// pitches it to fire (the act's own pitch), its Railstorm turns the mega form
+// to face its first circle, and its Chain Lightning throws its head up with
+// the wings flared (the act special): each turns the body's or the wings'
+// frames. Its Carpet Bomb (the minimum) flies the run. C9e adds any the
+// Warden's art shows.
 export const MOVES = Object.freeze({
   drill_charge: true, moon_slam: true, undermine: true, crown_grinder: true,
   ceiling_drop: true, emp_pulse: true, carpet_bomb: true,
   neon_darts: true, laser_grid: true, glitch_missiles: true,
+  broadside: true, chain_lightning: true, railstorm: true,
 });
 
 // The parts that move on their own (spec 5.8; ruling C9-F4). Cratermaw's, the
-// Scorpion's and the Hydra's are placed below; the others are named by the
-// ruling's list and placed by C9d-C9e.
+// Scorpion's, the Hydra's and Stormwing's are placed below; the Warden's are
+// named by the ruling's list and placed by C9e.
 export const PARTS = deepFreeze({
   cratermaw: ['body', 'armR', 'armL'],
   scorpion: ['body', 'tail', 'clawL', 'clawR'],
@@ -321,7 +380,7 @@ const plans = new WeakMap();     // script -> {n, plan}
 
 export function createScript({ bossId, seed, openAt }, records = null) {
   if (!Object.prototype.hasOwnProperty.call(BOSSES, bossId)) throw new RangeError(`boss-script: unknown boss ${String(bossId)}`);
-  if (!IMPL[bossId]) throw new RangeError(`boss-script: the ${bossId}'s poses are not moved into the boss script yet (task C9d-C9e, ruling C9-F6)`);
+  if (!IMPL[bossId]) throw new RangeError(`boss-script: the ${bossId}'s poses are not moved into the boss script yet (task C9e, ruling C9-F6)`);
   if (!finite(openAt)) throw new TypeError(`boss-script: openAt is a time in ms, not ${String(openAt)}`);
   const script = {
     bossId, seed, openAt,
@@ -2393,6 +2452,616 @@ IMPL.hydra = (() => {
     const { R, idx } = placed(a), H = R.heads[idx[1]];
     const w = xfP(H.xf, [9.6, 10.7, 0]), cp = pj(R.C, w[0], w[1], w[2]);
     return { x01: cp.x / FW, y01: cp.y / FH, r01: (CORE_R * H.hs) / FH, exposed: false };
+  }
+  return { plan, art, derive, weak };
+})();
+
+// ======================================================================================
+// STORMWING (C9d): moved from boss-stormwing.js (P2 checkpoint, sha1
+// 522526ac39b46bd325e1218b626e3a59a421fffc; line numbers are that file's). Its
+// views pose the boss with a draw state s in the pixels of the approved frame,
+// 874 x 402 (x and groundY in pixels, alt in hover units: one is 1/2.6 of size
+// S's standing height); so does this, with the views' own pixel geometry, and
+// then hands the pose over in frame fractions (ruling C9-F1): x01 = x / w and
+// groundY01 = groundY / h exactly, alt as it is (a height in the view's own
+// tank heights), vx (the sky raid's speed, px a second) in tank heights a
+// second. The rig is moved only as far as it places the body frame, the wings,
+// the collar battery's muzzles, the bomb bay and the chest turbine: the hull,
+// the neck, the head, the legs, the tail, the light and the damage are the
+// drawing's.
+// ======================================================================================
+IMPL.stormwing = (() => {
+  const ARENA = BOSSES.stormwing.arena;
+  const x01Of = (x) => (x - WB_FX) / FW;
+
+  // ---- the module's helpers (:104-115, 130-135), as they are: its sm is the boss script's ease,
+  // and its eIn is the square (the boss script's is the cube) ----
+  const TAU = Math.PI * 2;
+  const sm = (k) => { k = c01(k); return k * k * (3 - 2 * k); };
+  const eInM = (k) => { k = c01(k); return k * k; };
+  const pt = (p, a, l) => [p[0] + Math.cos(a) * l, p[1] + Math.sin(a) * l];
+  const mT = (x, y) => [1, 0, 0, 1, x, y];
+  const mR = (a) => { const c = Math.cos(a), s = Math.sin(a); return [c, s, -s, c, 0, 0]; };
+  const mMul = (A, B) => [A[0] * B[0] + A[2] * B[1], A[1] * B[0] + A[3] * B[1], A[0] * B[2] + A[2] * B[3],
+    A[1] * B[2] + A[3] * B[3], A[0] * B[4] + A[2] * B[5] + A[4], A[1] * B[4] + A[3] * B[5] + A[5]];
+  const mAp = (M, x, y) => [M[0] * x + M[2] * y + M[4], M[1] * x + M[3] * y + M[5]];
+  const wrap = (t, P) => ((t % P) + P) % P;
+  const wrapA = (a) => a - TAU * Math.round(a / TAU);
+
+  // ---- the 3D core (:255-288; cam3 :489-507 without its light, which shades only). Frame space: x
+  // forward (the snout), y DOWN, z the boss's left flank; 100 = its standing height ----
+  const D3 = 520, ELEV = 0.15;
+  const nrm3 = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  function mm(A, B) {
+    return [
+      A[0] * B[0] + A[1] * B[4] + A[2] * B[8], A[0] * B[1] + A[1] * B[5] + A[2] * B[9], A[0] * B[2] + A[1] * B[6] + A[2] * B[10], A[0] * B[3] + A[1] * B[7] + A[2] * B[11] + A[3],
+      A[4] * B[0] + A[5] * B[4] + A[6] * B[8], A[4] * B[1] + A[5] * B[5] + A[6] * B[9], A[4] * B[2] + A[5] * B[6] + A[6] * B[10], A[4] * B[3] + A[5] * B[7] + A[6] * B[11] + A[7],
+      A[8] * B[0] + A[9] * B[4] + A[10] * B[8], A[8] * B[1] + A[9] * B[5] + A[10] * B[9], A[8] * B[2] + A[9] * B[6] + A[10] * B[10], A[8] * B[3] + A[9] * B[7] + A[10] * B[11] + A[11],
+    ];
+  }
+  const mmm = (...Ms) => Ms.reduce((A, B) => mm(A, B));
+  const mT3 = (x, y, z) => [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z || 0];
+  const mRx = (a) => { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, 0, c, -s, 0, 0, s, c, 0]; };
+  const mRy = (a) => { const c = Math.cos(a), s = Math.sin(a); return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0]; };
+  const mRz = (a) => { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0]; };
+  const ap3 = (M, p) => [M[0] * p[0] + M[1] * p[1] + M[2] * p[2] + M[3], M[4] * p[0] + M[5] * p[1] + M[6] * p[2] + M[7], M[8] * p[0] + M[9] * p[1] + M[10] * p[2] + M[11]];
+  const dr3 = (M, p) => [M[0] * p[0] + M[1] * p[1] + M[2] * p[2], M[4] * p[0] + M[5] * p[1] + M[6] * p[2], M[8] * p[0] + M[9] * p[1] + M[10] * p[2]];
+  function cam3(o) {
+    const pv = o.pivot || [0, 0, 0];
+    const Rf = mmm(mT3(pv[0], pv[1], pv[2]), mRy(o.yaw || 0), mRx(o.roll || 0), mRz(-(o.pitch || 0)), mT3(-pv[0], -pv[1], -pv[2]));
+    const Rc = mm(mRx(-(o.elev == null ? ELEV : o.elev)), mRy(o.camYaw || 0));
+    const C = { ox: o.ox || 0, oy: o.oy || 0, K: o.K || 1, D: o.D || D3, R: mm(Rc, Rf) };
+    C.pc = (X, Y, Z) => { const p = C.D / Math.max(C.D * 0.12, C.D - Z); return { x: C.ox + X * p * C.K, y: C.oy + Y * p * C.K, z: Z, s: p }; };
+    C.P = (q) => { const M = C.R; return C.pc(M[0] * q[0] + M[1] * q[1] + M[2] * q[2] + M[3], M[4] * q[0] + M[5] * q[1] + M[6] * q[2] + M[7], M[8] * q[0] + M[9] * q[1] + M[10] * q[2] + M[11]); };
+    C.dir = (v) => nrm3(dr3(C.R, v));
+    return C;
+  }
+
+  // ---- the rig (:883-1034): the body frame, the wings (without their vanes), the collar battery ----
+  const SIZE = { S: 1, M: 1.15, L: 1.3 };
+  const BOSS_S = 4.0, UB = BOSS_S / 2.6;
+  const tankU = (w, h) => Math.min(h * 0.08, w * 0.0368);
+  const Y34 = 0.32;
+  const yawOf = (s) => (s.yaw != null ? s.yaw : s.face === -1 ? Math.PI - Y34 : Y34);
+  function rig(s) {
+    const t = s.t || 0, red = !!s.reduced, act = s.act || 'idle', phase = s.phase || 1;
+    const u = s.u > 0 ? s.u : 40;
+    const K = (u * BOSS_S * (s.sizeK || SIZE[s.size] || 1) * (s.scale || 1)) / 106.3;
+    const fly = act === 'fly';
+    const altU = s.alt != null ? s.alt : (!fly && phase === 3) ? 0 : fly ? 2.1 : 0.85;
+    const alt = (altU * u * UB) / K;
+    let air = fly ? 1 : c01((alt - 3) / 14);
+    if (s.legTuck != null) air = Math.max(air, c01(s.legTuck));
+    const mo = red ? 0.5 : 1;
+    const mode = act === 'special' ? 'special' : fly ? 'fly' : (alt < 2 ? 'rest' : 'hover');
+    const freq = (fly ? 1.05 : 1.35) * (red ? 0.6 : 1);
+    const ph = s.wing != null ? ((s.wing % 1) + 1) % 1 : (((t * freq) % 1) + 1) % 1;
+    const bob = alt > 1 ? Math.sin(TAU * (ph + 0.2)) * (fly ? 2 : 3) * mo * air : 0;
+    let pitch = fly ? -0.05 : mode === 'special' ? 0.2 : act === 'attack' ? 0.03 : mode === 'rest' ? 0.06 : 0.09;
+    pitch += (s.pitch || 0) + (red ? 0 : 0.025 * Math.sin(t * 1.1));
+    const hipY = -(50 + alt) + bob;
+    const Mb = mMul(mT(0, hipY), mR(-pitch));
+    const B = (x, y) => mAp(Mb, x, y);
+    const R = { s, t, K, hipY, pitch, mode };
+    R.yaw = yawOf(s);
+    R.Mb3 = mm(mT3(0, hipY, 0), mRz(-pitch));
+    const spread = c01(s.spread || 0), beatK = s.beat == null ? 1 : c01(s.beat);
+    // wings: the side-on stroke + phi, the stroke out of the body plane round the long axis
+    const wing = (sh, lag) => {
+      const p = (((ph - lag) % 1) + 1) % 1;
+      const st0 = p < 0.42 ? sm(p / 0.42) : 1 - sm((p - 0.42) / 0.58), st = 0.5 + (st0 - 0.5) * beatK;
+      let a1, b, phi;
+      if (mode === 'special') { a1 = -1.78 + (red ? 0 : 0.03 * Math.sin(t * 29 + lag * 9)); b = -0.38; phi = 0.52; }
+      else if (mode === 'rest') { a1 = -1.95 + 0.04 * Math.sin(t * 1.3 + lag * 5) * mo; b = -1.55; phi = 0.16; }
+      else {
+        const amp = (fly ? 1 : 0.82) * (red ? 0.6 : 1), k = 0.5 + (st - 0.5) * amp;
+        a1 = fly ? lerp(-1.62, -3.0, k) : lerp(-1.78, -2.88, k);
+        b = -0.42 + 0.32 * Math.sin(TAU * p) * amp * beatK;
+        phi = fly ? 0.16 + 0.72 * k : 0.36 + 0.34 * k;
+      }
+      if (spread > 0) { a1 = lerp(a1, -1.66, spread); b = lerp(b, 0.02, spread); phi = lerp(phi, 1.0, spread); }
+      a1 -= pitch;
+      const a2 = a1 + b, E = pt(sh, a1, 24), Wr = pt(E, a2, 30);
+      return { S: sh, E, Wr, a1, a2, phi };
+    };
+    R.wingN = wing(B(5, -22), 0);
+    R.wingF = wing(B(5, -22), 0.045);
+    // collar battery (Broadside): five barrels fanned from the chest, side by side in depth
+    {
+      const pv = B(36, -6);
+      const base = (s.aim != null ? s.aim : act === 'attack' ? 0.42 : 0.28) - pitch;
+      R.barrels = [];
+      for (let i = 0; i < 5; i++) {
+        const a = s.barrels && s.barrels[i] != null ? s.barrels[i] : base + (i - 2) * 0.21;
+        const rc = s.recoil ? c01(s.recoil[i] != null ? s.recoil[i] : s.recoil) : 0;
+        const p0 = pt(pv, a, 4), p1 = pt(pv, a, 19.5 - rc * 5), z = (i - 2) * 3;
+        R.barrels.push({ p0: [p0[0], p0[1], z], p1: [p1[0], p1[1], z] });
+      }
+    }
+    return R;
+  }
+  // bossCam (:1442-1450), its dim, light and seam left to the shading
+  const bossCam = (R, s) => cam3({ ox: s.x || 0, oy: s.groundY || 0, K: R.K, D: s.camD, yaw: R.yaw, roll: s.roll || 0, pivot: [0, R.hipY, 0], elev: s.elev, camYaw: s.camYaw || 0 });
+  // the wing-plane frame (:1715-1721): the shoulder S3 and the wrist Wr3
+  function wingPlane(W, sgn) {
+    const a = -sgn * W.phi, S3 = [W.S[0], W.S[1], sgn * 13];
+    const Mw = mm(mT3(S3[0], S3[1], S3[2]), mRx(a));
+    const inP = (p, dz) => ap3(Mw, [p[0] - W.S[0], p[1] - W.S[1], dz || 0]);
+    return { S3, Wr3: inP(W.Wr, sgn * 0.5) };
+  }
+  // the mega's pose extras (:1821-1824): wings a little spread, legs tucked, twice size S
+  const megaS = (s) => Object.assign({ sizeK: 2, legTuck: 1, spread: 0.32 }, s, { alt: s.alt != null ? s.alt : 0.55 });
+  // bossInfo (:1451-1467): the muzzles (collar battery) and the bomb bay
+  const muzzlesOf = (R, C) => R.barrels.map((b) => C.P(b.p1));
+  const bayOf = (R, C) => C.P(ap3(R.Mb3, [-5, 19, 0]));
+
+  // ---- the views' ground and frame (groundFn :2177-2194, with the arena's ground as o.ground) ----
+  const VW = 874, VH = 402, U0 = tankU(VW, VH);
+  function defaultGround(w, h, view) {
+    const base = view === 'minion' || view === 'mega' ? 0.89 : 0.86;
+    const mound = view === 'p1' || view === 'p3' ? 0.035 : view === 'p2' ? 0.015 : 0;
+    const wav = view === 'sizes' || view === 'minion' ? 0 : 1;
+    return (x) => {
+      const k = x / w;
+      return h * (base - mound * Math.exp(-Math.pow((k - 0.5) / 0.1, 2)) + wav * (0.008 * Math.sin(k * 11 + 0.6) + 0.005 * Math.sin(k * 29 + 2.1)));
+    };
+  }
+  const groundFn = (w, h, view) => {
+    const def = defaultGround(w, h, view);
+    return (x) => {
+      const v = +groundY01(ARENA, clamp(x / w, 0, 1));
+      if (!finite(v)) return def(x);
+      return v > 1.5 ? v : v * h;
+    };
+  };
+  const G = { p1: groundFn(VW, VH, 'p1'), p2: groundFn(VW, VH, 'p2'), p3: groundFn(VW, VH, 'p3'), mega: groundFn(VW, VH, 'mega') };
+  const GW = groundFn(FW, FH, 'p1');                                   // the same ground at the world frame
+  const YL = Math.PI - Y34, YR = Y34;
+
+  // ---- the views' loops, each attack beat held as a stand (the base the beats are laid over) ----
+  // viewP1 (P1.boss :3140-3167, a 10 s loop): it hovers over the citadel, drifting, and turns through
+  // its front 3/4 view to face each side (4.0-5.0, 9.0-10.0)
+  const TURN_P1 = (e, d) => ({ hop: e * 0.3, headYaw: d * 0.5 * e, tailYaw: -d * 0.6 * e, roll: d * 0.1 * e, spread: 0.45 * e });
+  function baseP1(lt) {
+    let yaw = YL, act = 'idle', hop = 0, headYaw = 0, tailYaw = 0, roll = 0, spread = 0;
+    const tr = (a, b, y0, y1) => {
+      const q = c01((lt - a) / (b - a)), e = Math.sin(Math.PI * q), d = Math.sign(y1 - y0);
+      yaw = lerp(y0, y1, sm(q)); act = 'move';
+      ({ hop, headYaw, tailYaw, roll, spread } = TURN_P1(e, d));
+    };
+    if (lt < 4.0) yaw = YL;
+    else if (lt < 5.0) tr(4.0, 5.0, YL, YR);
+    else if (lt < 9.0) yaw = YR;
+    else tr(9.0, 10.0, YR, YL);
+    const x = VW * 0.5 + Math.sin((TAU * lt) / 10) * VW * 0.025;
+    return { x, groundY: G.p1(x), yaw, headYaw, tailYaw, roll, spread, act, alt: 0.95 + hop, charge: 0 };
+  }
+  // viewP2 (P2.setup's path :3215-3221, P2.boss :3275-3290, a 12 s loop): true flight round the arena,
+  // the near pass in front going right (low), the far pass behind going left; it faces along its path
+  // and banks into each turn; the Winglings' roar at 0.2-1.3. Its bomb bay is the Carpet Bomb's.
+  const path = (lt) => {
+    const ph = (TAU * lt) / 12, sn = Math.sin(ph);
+    const x = VW * 0.5 - VW * 0.42 * Math.cos(ph), y = VH * (0.38 + 0.08 * sn);
+    const vx = VW * 0.42 * sn * (TAU / 12), vy = VH * 0.08 * Math.cos(ph) * (TAU / 12);
+    return { x, y, vx, vy, near: 0.5 + 0.5 * sn };
+  };
+  const yawAtP2 = (q) => Math.atan2(0.5 * Math.cos(q), Math.sin(q));
+  function baseP2(lt) {
+    const p = path(lt), near = p.near, ph = (TAU * lt) / 12;
+    let dy = yawAtP2(ph + 0.02) - yawAtP2(ph - 0.02);
+    if (dy > Math.PI) dy -= TAU; if (dy < -Math.PI) dy += TAU;
+    const rate = dy / 0.04;
+    const yaw = yawAtP2(ph), roll = clamp(-rate * 0.17, -0.45, 0.45), climb = 0.12 * clamp(Math.abs(rate) - 0.5, 0, 1.5);
+    const roar = lt > 0.2 && lt < 1.3;
+    const scale = 0.78 + 0.22 * near, gy = G.p2(p.x), K = (U0 * BOSS_S * scale) / 100;
+    return { x: p.x, groundY: gy, yaw, roll, headYaw: clamp(rate * 0.1, -0.45, 0.45), tailYaw: clamp(-rate * 0.15, -0.5, 0.5), act: 'fly',
+      alt: (gy - p.y - 50 * K) / (U0 * UB), scale, dim: 0.55 * (1 - near), bay: 0, vx: p.vx, jaw: roar ? 0.55 : null, charge: roar ? 0.8 : 0, pitch: climb };
+  }
+  // the bomb bay (:3285): its doors open over 2.5-4.1 of the run, the bombs leave at 2.95 + 0.25 k
+  const bayAt = (lt) => (lt > 2.5 && lt < 4.1 ? sm((lt - 2.5) / 0.3) * (1 - sm((lt - 3.8) / 0.3)) : 0);
+  // viewP3 (P3.boss :3423-3440, a 12 s loop): it lands hard on the citadel (0-1.4, the squash to
+  // 1.75), stands, turns to the right (6.0-6.8) and back (10.2-11.0), and lifts for the next landing
+  const TURN_P3 = (e, d) => ({ hop: 0.12 * e, headYaw: d * 0.5 * e, tailYaw: -d * 0.6 * e, spread: 0.4 * e });
+  function baseP3(lt) {
+    let alt = 0, act = 'idle', yaw = YL, headYaw = 0, tailYaw = 0, spread = 0;
+    if (lt < 1.4) { alt = 1.5 * (1 - eInM(lt / 1.4)); act = 'move'; }
+    else if (lt < 1.75) alt = -0.08 * Math.sin(Math.PI * (lt - 1.4) / 0.35);
+    if (lt >= 11) { alt = 1.5 * sm((lt - 11) / 1.0); act = 'move'; }
+    const tr = (a, b, y0, y1) => {
+      const q = c01((lt - a) / (b - a)), e = Math.sin(Math.PI * q), d = Math.sign(y1 - y0);
+      yaw = lerp(y0, y1, sm(q)); act = 'move';
+      const T = TURN_P3(e, d);
+      alt = Math.max(alt, T.hop); headYaw = T.headYaw; tailYaw = T.tailYaw; spread = T.spread;
+    };
+    if (lt < 6.0) yaw = YL; else if (lt < 6.8) tr(6.0, 6.8, YL, YR); else if (lt < 10.2) yaw = YR; else if (lt < 11.0) tr(10.2, 11.0, YR, YL); else yaw = YL;
+    const x = VW * 0.5;
+    return { x, groundY: G.p3(x), yaw, headYaw, tailYaw, spread, act, alt, charge: 0 };
+  }
+  // viewMega (PG.setup :3682, PG.mega :3717-3729, a 12 s loop): TEMPEST STORMWING hovers over the
+  // stage's middle and turns slowly to the right (5.4-6.9) and back (10.4-11.9)
+  const GY0 = Math.min(G.mega(VW * 0.5), VH * 0.92);
+  const TURN_MEGA = (e, d) => ({ headYaw: d * 0.45 * e, tailYaw: -d * 0.5 * e, spread: 0.32 + 0.4 * e });
+  function baseMega(lt) {
+    let yaw = YL, headYaw = 0, tailYaw = 0, act = 'idle', spread = 0.32;
+    const tr = (a, b, y0, y1) => {
+      const q = c01((lt - a) / (b - a)), e = Math.sin(Math.PI * q), d = Math.sign(y1 - y0);
+      yaw = lerp(y0, y1, sm(q)); act = 'move';
+      ({ headYaw, tailYaw, spread } = TURN_MEGA(e, d));
+    };
+    if (lt < 5.4) yaw = YL; else if (lt < 6.9) tr(5.4, 6.9, YL, YR); else if (lt < 10.4) yaw = YR; else tr(10.4, 11.9, YR, YL);
+    return { x: VW * 0.5, groundY: GY0, yaw, headYaw, tailYaw, spread, podAim: 0.3, charge: 0, act, alt: 0.55 };
+  }
+  const BASE = { p1: baseP1, p2: baseP2, p3: baseP3, mega: baseMega };
+  const PERIOD = { p1: 10, p2: 12, p3: 12, mega: 12 };
+
+  // ---- the attacks ------------------------------------------------------------------------------
+  const WEAPONS = { broadside: 'broadside', carpet_bomb: 'carpet', chain_lightning: 'chain', railstorm: 'rail' };
+  // Broadside (P1.setup :3116-3135, P1.boss :3155-3164): the collar battery charges from 1.5 s before
+  // it fires (2.1 to the left, 7.1 to the right), five storm shells 0.07 s apart, each 0.95 + 0.03 i s
+  // in the air, the first landing 0.95 s after the fire; the barrels recoil to 0.8 s after it
+  const VOLLEY = { [-1]: 2.1, [1]: 7.1 };
+  const vBeat = (fire) => ({ fire, a0: fire - 1.5, ai: fire + 0.95, aE: fire + 0.8 });
+  // Railstorm (PG.setup :3704, PG.mega :3722-3726): the pods lock on (1.35, 7.35), fire 1.5 s later,
+  // the first rail-shell landing 0.3 s after, the pods easing back by 0.9 s after the fire
+  const RAIL = { [-1]: { lock: 1.35, fire: 2.85 }, [1]: { lock: 7.35, fire: 8.85 } };
+  const rBeat = (V) => ({ fire: V.fire, a0: V.lock, ai: V.fire + 0.3, aE: V.fire + 0.9 });
+  // the turns the facing beats make (P1's 1.0 s, the mega's 1.5 s, for the whole swing YL <-> YR)
+  const TURN = { p1: { d: 1.0, terms: TURN_P1 }, mega: { d: 1.5, terms: TURN_MEGA } };
+  // Carpet Bomb (P2.setup :3224-3234, P2.boss :3285): its strip shows 1.5 s before the first bomb
+  // lands (2.07; the bombs leave the bay at 2.95 + 0.25 k, k < 4, and fall 0.62 s), the bay closed
+  // again by 4.1
+  const RUN = { rt: [2.95, 3.2, 3.45, 3.7], fall: 0.62, a0: 2.95 + 0.62 - 1.5, ai: 2.95 + 0.62, aE: 4.1 };
+  // Chain Lightning (P3.setup :3393-3396, P3.boss :3435-3437): the horns charge over the 1.5 s before
+  // the strike and the head stays thrown up 0.7 s after it
+  const CHAIN = { span: 1.5, after: 0.7 };
+
+  // the five circles of each target's Broadside fan, grouped as the server lays them (attacks.js
+  // markersFor: five a target, side by side), each fan's side of the stage, barrel i aimed at the
+  // i-th farthest (the art's xs: 0.03 first on the left, 0.97 on the right)
+  function fansOf(markers) {
+    const out = [];
+    for (let i = 0; i < markers.length; i += 5) {
+      const xs = markers.slice(i, i + 5).map((m) => x01Of(m.x));
+      const side = xs.reduce((q, x) => q + x, 0) / xs.length < 0.5 ? -1 : 1;
+      out.push({ side, xs: xs.slice().sort((p, q) => (side < 0 ? p - q : q - p)) });
+    }
+    return out;
+  }
+  // P1.setup (:3120-3135): three passes, each aiming barrel i at its circle through the muzzle the
+  // last pass's angles give, the shell 0.95 + 0.03 i s in the air under gravity 1.7 h. At the world
+  // frame, from the boss at its world scale (ruling C9-F1; the views' camera ease is the fight
+  // camera's). DERIVED (the art only aims ahead of it): never past straight down or up, so a fan
+  // behind a flying boss (the sky raid's substitute) is fired straight down.
+  function aimFan(sw, xs, face) {
+    const g = FH * 1.7;
+    let angs = [0.1, 0.25, 0.4, 0.55, 0.7];
+    for (let it = 0; it < 3; it++) {
+      const s = Object.assign({}, sw, { barrels: angs }), R = rig(s), m = muzzlesOf(R, bossCam(R, s));
+      angs = xs.map((x01, i) => {
+        const tx = x01 * FW, ty = GW(tx), T = 0.95 + i * 0.03;
+        const v = [(tx - m[i].x) / T, (ty - m[i].y - 0.5 * g * T * T) / T];
+        return Math.atan2(v[1], v[0] * face);
+      });
+    }
+    return angs.map((a) => clamp(a, -Math.PI / 2, Math.PI / 2));
+  }
+  // The Carpet Bomb's strip as the art lays it for a run shifted by D s along the loop: the bombs
+  // leave the bay at rt = 2.95 + 0.25 k + D with the path's speed and fall 0.62 s (P2.setup
+  // :3226-3233, the pose at rt drawn at the view's own scale as the art aims its bombs); its middle,
+  // a frame fraction. On the near pass (its releases within 0-6 s of the loop) it runs left to right.
+  const D_LO = -2.95, D_HI = 6 - 3.7;
+  function stripMid(D) {
+    let lo = Infinity, hi = -Infinity;
+    for (const r of RUN.rt) {
+      const rt = r + D, s = Object.assign(baseP2(rt), { t: rt, u: U0, size: 'M', phase: 2 });
+      const R = rig(s), bay = bayOf(R, bossCam(R, s)), x1 = bay.x + path(rt).vx * RUN.fall;
+      lo = Math.min(lo, x1); hi = Math.max(hi, x1);
+    }
+    return (lo + hi) / 2 / VW;
+  }
+  // DERIVED: the run's shift along the loop that puts its strip's middle over the record's
+  function runShift(xc) {
+    let lo = D_LO, hi = D_HI;
+    if (xc <= stripMid(lo)) return lo;
+    if (xc >= stripMid(hi)) return hi;
+    for (let i = 0; i < 64; i++) { const m = (lo + hi) / 2; if (stripMid(m) < xc) lo = m; else hi = m; }
+    return (lo + hi) / 2;
+  }
+
+  // ---- the plan -------------------------------------------------------------------------------
+  // The records laid out as runs, in time order, each until the next starts:
+  //   stand {g0, view}                     the entrance (phase 1's stance), the merge (the mega form's)
+  //   loop  {g0, view, tau0}               the view's loop from loop time tau0
+  //   move  {g0, g1, view, from, to}       a phase change's transition, from the pose it cuts
+  //   face  {g0, gi, gEnd, ...}            a Broadside (phase 1, the mega form) or a Railstorm
+  //   warp  {g0, gi, gEnd, tau0, taui}     a Carpet Bomb run on the sky raid's loop
+  // and the thrown beats as overlays over them (they move nothing along: the sky raid's substitute
+  // Broadside, Chain Lightning, the mega form's Carpet Bomb bay), on over a phase change's move.
+  function plan(script) {
+    const R = script.records;
+    const startAt = script.openAt + ENTRANCE_MS;
+    const runs = [], overlays = [];
+    const endAt = R.end ? R.end.at : Infinity;
+    const ctx = { runs, overlays, startAt };
+    runs.push({ type: 'stand', g0: -Infinity, view: 'p1' });
+    runs.push({ type: 'loop', g0: startAt, view: 'p1', tau0: 0 });
+    const ev = recordEvents(R, WEAPONS);
+    let busy = -Infinity, view = 'p1', mega = false;
+    const lastEnd = { broadside: -Infinity, chain: -Infinity, bay: -Infinity };
+    const sizeOf = (t) => { const z = latest(R.size, t); return z ? z.size : 'S'; };
+    for (const e of ev) {
+      if (e.at > endAt) break;
+      if (e.kind === 'mega') {
+        // the merge takes the boss whatever it is doing: the fusion cinema draws those 6 s, and the
+        // mega form then hovers over the stage and loops
+        const megaT0 = e.at + MERGE_MS;
+        cut(runs, e.at);
+        runs.push({ type: 'stand', g0: e.at, view: 'mega', merge: true });
+        runs.push({ type: 'loop', g0: megaT0, view: 'mega', tau0: 0 });
+        busy = megaT0; view = 'mega'; mega = true;
+        continue;
+      }
+      if (e.kind === 'phase') {
+        const next = 'p' + e.phase;
+        if (mega || next === view) continue;
+        const g0 = Math.max(e.at, busy), g1 = g0 + TRANSITION_MS;
+        const from = poseV(ctx, g0, false), ov0 = ovFrom(runs, g0);   // a thrown beat laid before it plays on over it
+        cut(runs, g0);
+        runs.push({ type: 'move', g0, g1, view: next, from, to: BASE[next](0), ov0, startAt });
+        runs.push({ type: 'loop', g0: g1, view: next, tau0: 0, ov0 });
+        busy = g1; view = next;
+        continue;
+      }
+      const a = e.a, kind = WEAPONS[a.weapon];
+      if (!a.markers.length) continue;                       // nothing to aim at or fly over
+      const body = (kind === 'broadside' && (view === 'p1' || view === 'mega')) || (kind === 'rail' && view === 'mega') || (kind === 'carpet' && view === 'p2');
+      if (body) {
+        // a body beat: from when the body is free, landing on impactAt
+        const g0 = Math.max(a.t0, busy);
+        if (!(a.impactAt > g0)) continue;                   // no time left: it lands without the body
+        const run = kind === 'carpet' ? warpRun(ctx, a, g0) : faceRun(ctx, a, kind, view, g0, sizeOf(a.t0));
+        if (!run) continue;                                   // too little time left to fly the run
+        cut(runs, g0);
+        runs.push(run);
+        if (run.type === 'face') runs.push({ type: 'loop', g0: run.gEnd, view, tau0: run.A0 + (run.aE - run.a0) });
+        busy = run.gEnd;
+        continue;
+      }
+      // thrown: while the body is free, one of a kind at a time (the first wins)
+      const o = kind === 'broadside' && view === 'p2' ? { kind: 'broadside', span: vBeat(0).ai - vBeat(0).a0, len: vBeat(0).aE - vBeat(0).a0 }
+        : kind === 'chain' && (view === 'p3' || view === 'mega') ? { kind: 'chain', span: CHAIN.span, len: CHAIN.span + CHAIN.after }
+          : kind === 'carpet' && view === 'mega' ? { kind: 'bay', span: RUN.ai - RUN.a0, len: RUN.aE - RUN.a0 } : null;
+      if (!o || a.t0 < busy || !(a.impactAt > a.t0) || a.t0 < lastEnd[o.kind]) continue;
+      Object.assign(o, { g0: a.t0, gi: a.impactAt, sigma: o.span / ((a.impactAt - a.t0) / 1000) });
+      o.gEnd = o.len <= o.span ? o.g0 + (o.len / o.sigma) * 1000 : o.gi + (o.len - o.span) * 1000;
+      if (o.kind === 'broadside') o.angs = overAim(ctx, a, o, sizeOf(a.t0));
+      overlays.push(o);
+      lastEnd[o.kind] = o.gEnd;
+    }
+    return ctx;
+  }
+  // A facing beat (DERIVED where the art has none: its views fire each Broadside, and the mega form
+  // each Railstorm, at the side it faces): it turns to face its fan (the first fan on the side it faces;
+  // else the first fan) or its first circle, from wherever it is (from mid-turn too: the remaining
+  // angle at the view's own turn rate, the turn's swing blended in from the one it was in), then plays
+  // the art's beat for that side and picks up the view's loop where the art's beat for that side ends.
+  // Its drift (phase 1's hover sways along x) is the art's at the beat's art time, offset by where it
+  // was at g0 and eased out over the beat. The turn and the beat up to the impact are time-scaled into
+  // [g0, impactAt]. The mega form's Broadside is phase 1's over the mega form's own stance, laid on its
+  // loop where its Railstorm for that side is.
+  function faceRun(ctx, a, kind, view, g0, size) {
+    const cur = poseV(ctx, g0, false);
+    let side, fan = null;
+    if (kind === 'broadside') {
+      const fans = fansOf(a.markers), faces = cur.yaw === YL ? -1 : cur.yaw === YR ? 1 : 0;
+      fan = fans.find((f) => f.side === faces) || fans[0];
+      side = fan.side;
+    } else side = x01Of(a.markers[0].x) < 0.5 ? -1 : 1;
+    const W = kind === 'broadside' ? vBeat(VOLLEY[side]) : rBeat(RAIL[side]);
+    const A0 = view === 'mega' ? RAIL[side].lock : W.a0;
+    const Ys = side < 0 ? YL : YR, stance = BASE[view](A0);
+    const turnD = cur.yaw === Ys ? 0 : (TURN[view].d * Math.abs(Ys - cur.yaw)) / (YL - YR);
+    const a0p = W.a0 - turnD, gi = a.impactAt;
+    const sigma = (W.ai - a0p) / ((gi - g0) / 1000);
+    const gEnd = W.aE <= W.ai ? g0 + ((W.aE - a0p) / sigma) * 1000 : gi + (W.aE - W.ai) * 1000;
+    const terms = { headYaw: cur.headYaw || 0, tailYaw: cur.tailYaw || 0, roll: cur.roll || 0, spread: cur.spread || 0, hop: (cur.alt || 0) - stance.alt };
+    const run = { type: 'face', view, kind, side, g0, gi, gEnd, sigma, a0p, A0, turnD, yc: cur.yaw, Ys, stance, terms, angs: null,
+      fire: W.fire, a0: W.a0, ai: W.ai, aE: W.aE, off: 0 };
+    run.off = cur.x - BASE[view](wrap(A0 + (a0p - W.a0), PERIOD[view])).x;
+    if (fan) {
+      // aimed at the fire moment's pose (P1.setup aims from L.boss(V.fire)), at the record's size
+      const tf = g0 + ((W.fire - a0p) / sigma) * 1000;
+      // (the phase moves nothing here: the views give alt)
+      run.angs = aimFan(worldS(normal(faceArt(run, W.fire, tf), (tf - ctx.startAt) / 1000, view === 'mega' ? 2 : 1, size, view === 'mega'), size), fan.xs, side);
+    }
+    return run;
+  }
+  // the art time of a facing beat at t: time-scaled into [g0, gi], then at the art's own speed
+  const faceA = (run, t) => (t <= run.gi ? run.a0p + (run.sigma * (t - run.g0)) / 1000 : run.ai + (t - run.gi) / 1000);
+  function faceArt(run, a, t) {
+    const view = run.view, A = run.A0 + (a - run.a0);
+    const b = BASE[view](wrap(A, PERIOD[view]));
+    const q = c01((t - run.g0) / (run.gEnd - run.g0));
+    const x = b.x + run.off * (1 - sm(q));
+    const P = Object.assign({}, run.stance, { x, groundY: run.off ? G[view](x) : b.groundY });
+    if (a < run.a0) {
+      // the turn: P1's own tr (:3147-3150) or the mega's (:3720), its swing blended from the one at g0
+      const qT = c01((a - run.a0p) / run.turnD), e = Math.sin(Math.PI * qT), d = Math.sign(run.Ys - run.yc), w = sm(qT);
+      const T = TURN[view].terms(e, d);
+      P.yaw = lerp(run.yc, run.Ys, w); P.act = 'move';
+      for (const f of Object.keys(T)) if (f !== 'hop') P[f] = run.terms[f] * (1 - w) + T[f] * w;
+      if (T.hop !== undefined) P.alt = run.stance.alt + run.terms.hop * (1 - w) + T.hop * w;
+      return P;
+    }
+    if (run.kind === 'broadside') {
+      // P1.boss (:3156-3164) for this volley
+      const fire = run.fire, c0 = fire - 1.5;
+      if (a >= c0 && a < fire + 0.6) { P.act = 'attack'; P.charge = a < fire ? sm((a - c0) / 1.5) : 1 - (a - fire) / 0.6; if (run.angs) P.barrels = run.angs.slice(); }
+      const r = a - fire;
+      if (r > -0.01 && r < 0.8) P.recoil = [0, 1, 2, 3, 4].map((i) => { const k = r - i * 0.07; return k < 0 ? 0 : Math.max(0, 1 - k / 0.35); });
+    } else {
+      // PG.mega (:3722-3726) for this Railstorm
+      const V = RAIL[run.side];
+      if (a > V.lock && a < V.fire + 0.9) {
+        const k = sm((a - V.lock) / 0.5) * (1 - sm((a - V.fire - 0.5) / 0.4));
+        P.podAim = lerp(0.3, 0.72, k); P.charge = a < V.fire ? sm((a - V.lock) / 1.5) : 1 - sm((a - V.fire) / 0.8); P.act = 'attack';
+      }
+    }
+    return P;
+  }
+  // A Carpet Bomb run (DERIVED where the art shows one run a loop, on its near pass at 2.07-4.1):
+  // the art's run shifted along the loop so that its strip's middle lies over the record's first
+  // strip's (runShift), the loop's clock time-scaled from where it is at g0 to the run's impact on
+  // impactAt (the record wins, C9-F2: from standing still to 8 times the art's speed, a whole loop in
+  // the record's 1.5 s of warning), then on at the art's speed; the bay opens and shuts at the run's
+  // own art time, time-scaled the same way. A run that would need the loop played faster than a whole
+  // loop in the record's own warning (its start held back by a phase change's move that waited for a
+  // beat: the server attacks again as soon as its own transition ends) is not flown: the bombs land
+  // without the body, as a body beat with no time left does (null).
+  function warpRun(ctx, a, g0) {
+    const run = runAt(ctx.runs, g0), tau0 = clockOf(run, g0);
+    const m = a.markers[0], D = runShift(x01Of(m.k === 'strip' ? (m.x0 + m.x1) / 2 : m.x));
+    const taui = tau0 + wrap(RUN.ai + D - tau0, 12), gi = a.impactAt;
+    const sigma = (taui - tau0) / ((gi - g0) / 1000);
+    if (sigma > 12 / ((a.impactAt - a.t0) / 1000)) return null;
+    return { type: 'warp', view: 'p2', g0, gi, gEnd: gi + (RUN.aE - RUN.ai) * 1000, tau0, taui, sigma };
+  }
+  // the loop's clock (loop time, not wrapped) of a sky-raid run at t
+  function clockOf(run, t) {
+    if (run.type === 'warp') return t <= run.gi ? run.tau0 + (run.sigma * (t - run.g0)) / 1000 : run.taui + (t - run.gi) / 1000;
+    return run.tau0 + (t - run.g0) / 1000;
+  }
+  function warpPose(run, t) {
+    const P = baseP2(wrap(clockOf(run, t), 12));
+    if (t <= run.gi) P.vx *= run.sigma;                       // the path's speed at the loop's own rate
+    const b = t <= run.gi ? RUN.a0 + ((RUN.ai - RUN.a0) * (t - run.g0)) / (run.gi - run.g0) : RUN.ai + (t - run.gi) / 1000;
+    P.bay = bayAt(b);
+    return P;
+  }
+  // The sky raid's substitute Broadside (DERIVED; spec 3.0, a far lane's): phase 1's charge, aim and
+  // recoil over the flight, the act the flight's; aimed at the first fan on the side it faces (else
+  // the first) from the fire moment's pose as the plan has it when the record is read, at the record's
+  // size; facing its frame's forward on screen
+  function overAim(ctx, a, o, size) {
+    const tf = o.g0 + (1.5 / o.sigma) * 1000, P = poseV(ctx, tf, false);
+    P.charge = 1; P.recoil = [1, 0, 0, 0, 0];
+    const face = Math.cos(P.yaw) >= 0 ? 1 : -1, fans = fansOf(a.markers), fan = fans.find((f) => f.side === face) || fans[0];
+    return aimFan(worldS(normal(P, (tf - ctx.startAt) / 1000, 2, size, false), size), fan.xs, face);
+  }
+  // the overlay's own art time at t: time-scaled into [g0, gi], then at the art's own speed
+  const elOf = (o, t) => (t <= o.gi ? (o.sigma * (t - o.g0)) / 1000 : o.span + (t - o.gi) / 1000);
+  function overlaid(ctx, run, t, P) {
+    for (const kind of ['broadside', 'chain', 'bay']) {
+      const o = lastOverlay(ctx.overlays, run, t, kind);
+      if (!o) continue;
+      const el = elOf(o, t);
+      if (!(el >= 0 && el < o.len)) continue;
+      if (kind === 'broadside') {
+        // P1.boss (:3156-3164) with its fire 1.5 s in, the act left the flight's
+        const fire = 1.5;
+        if (el < fire + 0.6) { P.charge = el < fire ? sm(el / 1.5) : 1 - (el - fire) / 0.6; P.barrels = o.angs.slice(); }
+        const r = el - fire;
+        if (r > -0.01 && r < 0.8) P.recoil = [0, 1, 2, 3, 4].map((i) => { const k = r - i * 0.07; return k < 0 ? 0 : Math.max(0, 1 - k / 0.35); });
+      } else if (kind === 'chain') {
+        // P3.boss (:3435-3437): the head thrown up, the horns charging to the strike
+        P.act = 'special'; P.charge = el < CHAIN.span ? sm(el / CHAIN.span) : 1;
+      } else P.bay = bayAt(RUN.a0 + el);                     // the mega form's bay over its stance (DERIVED)
+    }
+    return P;
+  }
+
+  // ---- evaluation ---------------------------------------------------------------------------------
+  // A phase change (spec 3.0: 2 s, the boss's own transition move; DERIVED, the art has none): an
+  // eased blend of the pose it cuts and the next view's loop start (the sky raid's at the loop's left
+  // end, where it starts going right; the Storm Crown's hovering over the citadel, about to land), the
+  // yaw the shorter way round, the next view's act from the start (it takes off into the sky raid,
+  // or comes down to land), the roar's jaw closing to that act's own. Flight beats the wings slower
+  // than a hover (the rig's freq, :923), and the art never changes between the two, so the move
+  // carries the wing beat's phase (s.wing) from the one clock to the other: no beat jumps (at normal
+  // motion; under Reduced motion the rig beats them slower still, so it is caught up at the move's
+  // ends as the art's own act changes are).
+  const NUMS = { x: 0, headYaw: 0, tailYaw: 0, roll: 0, spread: 0, alt: 0, charge: 0, scale: 1, dim: 0, bay: 0, vx: 0, pitch: 0 };
+  const JAW0 = { special: 0.62, attack: 0.46, fly: 0.12, move: 0.16 };   // the rig's own (:1015)
+  const FREQ = (act) => (act === 'fly' ? 1.05 : 1.35);                    // the rig's own (:923)
+  function movePose(run, t) {
+    const k = c01((t - run.g0) / (run.g1 - run.g0)), e = sm(k), A = run.from, Z = run.to;
+    const P = { act: Z.act };
+    for (const [f, d] of Object.entries(NUMS)) if (A[f] !== undefined || Z[f] !== undefined) P[f] = lerp(A[f] !== undefined ? A[f] : d, Z[f] !== undefined ? Z[f] : d, e);
+    P.yaw = A.yaw + wrapA(Z.yaw - A.yaw) * e;
+    P.groundY = G[run.view](P.x);
+    if (A.jaw != null && k < 1) P.jaw = lerp(A.jaw, JAW0[Z.act] || 0.06, e);
+    const fA = FREQ(A.act), fZ = FREQ(Z.act);
+    if (fA !== fZ && k < 1) {
+      // the phase from the cut pose's clock to the next one's, the whole beats between them at the
+      // move's end left out (the beat runs at most about 0.8 a second off its own pace meanwhile)
+      const ts = (t - run.startAt) / 1000, t1 = (run.g1 - run.startAt) / 1000, n = Math.round(t1 * (fZ - fA));
+      P.wing = wrap(ts * fA + e * (ts * (fZ - fA) - n), 1);
+    }
+    return P;
+  }
+  // the pose at t in the view's terms (px, hover units), the thrown beats over it or not
+  function poseV(ctx, t, ov = true) {
+    const run = runAt(ctx.runs, t);
+    let P;
+    if (run.type === 'stand') P = BASE[run.view](0);
+    else if (run.type === 'loop') P = BASE[run.view](wrap(run.tau0 + (t - run.g0) / 1000, PERIOD[run.view]));
+    else if (run.type === 'warp') P = warpPose(run, t);
+    else if (run.type === 'face') P = faceArt(run, faceA(run, t), t);
+    else P = movePose(run, t);
+    return ov ? overlaid(ctx, run, t, P) : P;
+  }
+  // The module-shaped pose: what the views hand draw / drawMega as s, its x and groundY as frame
+  // fractions (x01, groundY01), vx in tank heights a second, t the fight's clock (the art's loop time
+  // restarts its wing beat and bobs at every loop's wrap; the fight's never does), phase the fight's,
+  // size the fight's (none in the mega form, which drawMega draws at twice size S). The drawing side
+  // adds x = x01 w, groundY = groundY01 h, vx x u, u, hp (the fight's health) and reduced.
+  const FIELDS = ['yaw', 'headYaw', 'tailYaw', 'roll', 'spread', 'act', 'alt', 'charge', 'barrels', 'recoil', 'scale', 'dim', 'bay', 'vx', 'jaw', 'pitch', 'podAim', 'wing'];
+  function normal(P, tSec, phase, size, mega) {
+    const out = { t: tSec, x01: P.x / VW, groundY01: P.groundY / VH };
+    for (const f of FIELDS) if (P[f] !== undefined && P[f] !== null) out[f] = Array.isArray(P[f]) ? P[f].slice() : P[f];
+    if (out.vx !== undefined) out.vx = P.vx / U0;
+    out.phase = phase;
+    if (!mega) out.size = size;
+    out.mega = mega;
+    return out;
+  }
+  function art(ctx, t, phase, size, mega) {
+    return normal(poseV(ctx, t), (t - ctx.startAt) / 1000, phase, size, mega);
+  }
+  // the pose as the module draws it at the world frame (12,000 x 5,520 px, one tank height U), the
+  // mega form through megaS
+  function worldS(a, size) {
+    const s = { t: a.t, x: a.x01 * FW, groundY: a.groundY01 * FH, u: U, hp: 1, reduced: false };
+    for (const f of FIELDS) if (a[f] !== undefined) s[f] = Array.isArray(a[f]) ? a[f].slice() : a[f];
+    if (a.vx !== undefined) s.vx = a.vx * U;
+    s.phase = a.phase;
+    if (a.mega) return megaS(s);
+    s.size = size || a.size;
+    return s;
+  }
+  function placed(a) {
+    const s = worldS(a), R = rig(s), C = bossCam(R, s);
+    const zf = C.dir(dr3(R.Mb3, [0, 0, 1]))[2];
+    return { s, R, C, zf, sgn: zf >= 0 ? 1 : -1 };
+  }
+  function derive(a) {
+    const { s, R, C, sgn } = placed(a), depth = s.scale || 1;
+    const frame = (j, b) => { const p = C.P(j), q = C.P(b); return { x01: p.x / FW, y01: p.y / FH, rot: Math.atan2(q.y - p.y, q.x - p.x), scale: p.s * depth }; };
+    const body = frame([0, R.hipY, 0], ap3(R.Mb3, [0, -1, 0]));
+    const wing = (g) => { const P = wingPlane(g > 0 ? R.wingN : R.wingF, g); return frame(P.S3, P.Wr3); };
+    return {
+      x01: body.x01, y01: body.y01, r01: (BOSS_S * (a.mega ? 2 : SIZE[a.size]) * U) / 2 / FH, facing: sgn, plane: 'play', hidden: false,
+      parts: { body, wingL: wing(1), wingR: wing(-1) },
+      key: (a.mega ? 'mega-' : '') + (a.act || 'idle') + (sgn < 0 ? '-l' : '-r'),
+    };
+  }
+  // The weak spot: the chest turbine on the flank toward the viewer (bossInfo :1454-1462), its circle
+  // 12.5 frame units across the frame's scale, narrowed as the flank turns away. Double damage always
+  // and nothing in the art opens it more (spec 3.4; R16: exposure is in r01), so never exposed.
+  function weak(a) {
+    const { R, C, zf, sgn } = placed(a);
+    const w = C.P(ap3(R.Mb3, [15, 1, sgn * 14.2]));
+    return { x01: w.x / FW, y01: w.y / FH, r01: (12.5 * R.K * w.s * Math.sqrt(Math.max(0.3, Math.abs(zf)))) / FH, exposed: false };
   }
   return { plan, art, derive, weak };
 })();

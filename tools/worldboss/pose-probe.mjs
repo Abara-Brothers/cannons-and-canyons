@@ -40,7 +40,7 @@
 //   - facing (the view's near side), hidden (burrow >= 1), r01 = heightPx /
 //     2 / h (ruling C9-F5).
 // The page's derivation reads each boss's own rig (its parts, as its draw
-// returns them); C9d-C9e add the bosses still to come with their views.
+// returns them); C9e adds the Warden with its views.
 // Cratermaw: a size changes only the body height H, and the rig scales
 // every offset from (x, groundY - alt) by H, so the page also draws every
 // pose at S and L and checks that their derived poses are M's rescaled by
@@ -68,6 +68,13 @@
 // drawPose (the whole pose scaled about its ground point), so the fixture
 // keeps M, the page checks every pose at S and L against the rig, and the
 // test derives S and L from M the same way.
+//
+// Stormwing (C9d): its views hand draw / drawMega a draw state s in the frame's pixels and hover units;
+// the page moves it to the world frame (window.__probeStormwing, below), solves its Broadside barrels
+// again there (the module's own aim, proven first at the view), and places the body, the wings and the
+// chest turbine with the module's own rig. Its perspective camera scales a size about no single point,
+// so the page draws every pose at S, M and L, as the Scorpion's. Its timelines are read from the
+// views' own setup in the page.
 //
 // Each view's timeline, the records that reproduce it (phase starts and
 // attack moments), is written beside its samples. The attack moments are the
@@ -263,6 +270,29 @@ const BOSSES = {
           { weapon: 'laser_grid', a: 7.6, i: 9.5, markers: [{ k: 'line', x01: [0.58, 0.58] }, { k: 'line', x01: [0.96, 0.96] }, { k: 'line', x01: [0.42, 0.42] }, { k: 'line', x01: [0.04, 0.04] }], check: [9.5, 8] },
         ],
       },
+    },
+  },
+  // Stormwing (C9d). Its views pose it with a draw state s in the frame's pixels and hover units; its
+  // timelines are read from the views' own setup (their volleys, bomb run, chains and rails), in the
+  // page, so no moment is retyped; the act edges below are the views' boss() functions' and the probe
+  // checks the poses agree with them.
+  stormwing: {
+    file: 'boss-stormwing.js', arena: 'citadel', sizes: 'storm', extras: [],
+    anchor: '    scene,\n  };\n',
+    inject: '  globalThis.__WB_PROBE_RIG_STORMWING = { rig, bossCam, bossInfo, wingPlane, megaS, ap3, dr3, P1, P2, P3, PG, BOSS_S, SIZE };\n',
+    views: {
+      // viewP1 (P1 :3084-3167, a 10 s loop): two Broadsides, the battery charging from 1.5 s before each fires
+      // (2.1 left, 7.1 right) to 0.6 s after, the first shell landing 0.95 s after the fire; turns 4.0-5.0, 9.0-10.0
+      p1: { T: 10, loop: 10, phase: 1, mega: false, edges: [[0.6, 'attack'], [2.7, 'idle'], [4.0, 'move'], [5.0, 'idle'], [5.6, 'attack'], [7.7, 'idle'], [9.0, 'move']] },
+      // viewP2 (P2 :3209-3290): the 12 s flight loop; one Carpet Bomb run, its strip from 1.5 s before the
+      // first bomb lands (2.07 -> 3.57), the bay open over 2.5-4.1; it flies throughout
+      p2: { T: 24, loop: 12, phase: 2, mega: false, edges: [] },
+      // viewP3 (P3 :3387-3440): the landing (0-1.4), two Chain Lightnings, the head up from 1.5 s before each
+      // strike (4.5, 9.0) to 0.7 s after; turns 6.0-6.8, 10.2-11.0; the lift for the next landing from 11.0
+      p3: { T: 24, loop: 12, phase: 3, mega: false, edges: [[1.4, 'idle'], [3.0, 'special'], [5.2, 'idle'], [6.0, 'move'], [6.8, 'idle'], [7.5, 'special'], [9.7, 'idle'], [10.2, 'move']] },
+      // viewMega (PG :3677-3729): two Railstorms, the pods locking on (1.35, 7.35) and firing 1.5 s later, the
+      // first rail-shell landing 0.3 s after the fire; turns 5.4-6.9, 10.4-11.9
+      mega: { T: 12, loop: 12, phase: null, mega: true, edges: [[1.35, 'attack'], [3.75, 'idle'], [5.4, 'move'], [6.9, 'idle'], [7.35, 'attack'], [9.75, 'idle'], [10.4, 'move']] },
     },
   },
 };
@@ -680,6 +710,122 @@ window.__probeHydra = (arena, view, T, n, loop, checks) => {
     if (!((h.jaw || 0) >= 0.5 || (h.charge || 0) >= 0.5)) throw new Error(view + ': at ' + tc + ' s head ' + hi + ' does not fire (jaw ' + h.jaw + ', charge ' + h.charge + ')');
   }
   return { out, sizeErr, r01: R.HEIGHTS[view === 'mega' ? 'mega' : 'M'] * U / 2 / WH };
+};
+// Stormwing's view poses (C9d), normalised and derived: rows of {tau, mega, a, d: [M, S, L]} (the mega form:
+// [its own]). The views' s is in the frame's pixels: x and groundY become frame fractions (x01, groundY01),
+// vx (the sky raid's px a second) tank heights a second (vx / u, u the view's own tank height); alt is in
+// hover units (u x 4.0 / 2.6 each) already, a height in the view's tank heights, so it stays (ruling C9-F1:
+// the views' camera ease is the fight camera's). t, the views' loop time, is the scene's own clock instead
+// (as the Hydra's: the fight's clock runs on through the demo loop's wrap, where the art restarts its wing
+// beat). A Broadside's barrels are the module's own aim (P1.setup :3120-3135) solved again at the world
+// frame, from the boss at its world scale and at each size, at the fire moment's pose on that clock; the
+// page first proves the same code, run at the view as the view ran it, gives the view's own angles. Every
+// part frame is the C9/C10 contract of ruling C9-F4 (public/wb/boss-script.js): the body from the body
+// frame's origin (the hip, Mb3) up its own -y; each wing from its shoulder (wingPlane's S3) to its wrist
+// (Wr3), wingL the rig's +z (its left) wing, wingR its -z; scale the camera's perspective factor at the
+// joint times s.scale (the sky raid's depth). The weak spot is bossInfo's (the chest turbine on the flank
+// toward the viewer), checked against what draw / drawMega return.
+window.__probeStormwing = (arena, view, T, n, loop) => {
+  const FW = ${FW}, FH = ${FH}, WW = 12000, WH = 5520, U = Math.min(WH * 0.08, WW * 0.0368);
+  const B = window.WB_BOSSES.stormwing, R = globalThis.__WB_PROBE_RIG_STORMWING, G = window.__groundY01;
+  const r6 = (v) => Math.round(v * 1e6) / 1e6;
+  const deep = (v) => (Array.isArray(v) ? v.map(deep) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : typeof v === 'number' ? r6(v) : v);
+  const o = { reduced: false, labels: false, ground: (x01) => G(arena, x01) };
+  // groundFn (:2186-2194) with the arena's ground, at the view and at the world frame
+  const gnd = (w, h) => (x) => { const v = +G(arena, Math.min(1, Math.max(0, x / w))); if (!isFinite(v)) throw new Error('the arena ground is not finite at ' + x); return v > 1.5 ? v : v * h; };
+  const Gv = gnd(FW, FH), Gw = gnd(WW, WH);
+  const KEEP = ['yaw', 'headYaw', 'tailYaw', 'roll', 'spread', 'size', 'phase', 'act', 'alt', 'charge', 'barrels', 'recoil', 'scale', 'dim', 'bay', 'vx', 'jaw', 'pitch', 'podAim'];
+  // A field the probe does not know would go unchecked: it stops the run instead. u, hp and reduced are the
+  // drawing page's.
+  const KNOWN = new Set([...KEEP, 't', 'x', 'groundY', 'u', 'hp', 'reduced']);
+  const cv = document.createElement('canvas'), scr = document.createElement('canvas'); scr.width = 8; scr.height = 8;
+  const capture = (t) => {
+    cv.width = FW; cv.height = FH;
+    const got = [];
+    window.WB_POSE_PROBE = got;
+    try { B.scene(cv.getContext('2d'), FW, FH, t, view, o); } finally { window.WB_POSE_PROBE = null; }
+    if (got.length !== 1) throw new Error(view + ' t ' + t + ': ' + got.length + ' probe entries, not 1');
+    if (got[0].id !== 'stormwing') throw new Error(view + ' t ' + t + ': an entry of ' + got[0].id);
+    return got[0];
+  };
+  // the view's own setup: its timeline's moments and markers, read from it
+  const V = { p1: R.P1, p2: R.P2, p3: R.P3, mega: R.PG }[view], L = V.setup(FW, FH, o, false);
+  const timeline = [];
+  if (view === 'p1') for (const v of L.volleys) timeline.push({ weapon: 'broadside', a: v.fire - 1.5, i: v.fire + v.shells[0].T, markers: v.xs.map((x) => ({ k: 'circle', x01: x })) });
+  if (view === 'p2') timeline.push({ weapon: 'carpet_bomb', a: L.stripT - 1.5, i: L.stripT, markers: [{ k: 'strip', x01: [L.stripA / FW, L.stripB / FW] }] });
+  if (view === 'p3') for (const c of L.chains) timeline.push({ weapon: 'chain_lightning', a: c.t - 1.5, i: c.t, markers: [{ k: 'chain' }] });
+  if (view === 'mega') for (const r of L.rails) { const i = r.shots[0].tf + r.shots[0].T; timeline.push({ weapon: 'railstorm', a: r.lock, i, lock: r.lock + 0.4 * (i - r.lock), markers: r.shots.map((S) => ({ k: 'circle', x01: S.x / FW })) }); }
+  // the module's aim (P1.setup :3120-3135), as public/wb/boss-script.js aimFan runs it, through the muzzles
+  // of the module's own bossInfo
+  const muzzles = (s) => { const Rr = R.rig(s); return R.bossInfo(Rr, R.bossCam(Rr, s)).muzzles; };
+  const aimOf = (s0, xs, Gf, h, face) => {
+    const g = h * 1.7;
+    let angs = [0.1, 0.25, 0.4, 0.55, 0.7];
+    for (let it = 0; it < 3; it++) {
+      const m = muzzles(Object.assign({}, s0, { barrels: angs }));
+      angs = xs.map((x, i) => { const tx = x, ty = Gf(tx), T2 = 0.95 + i * 0.03; const v = [(tx - m[i].x) / T2, (ty - m[i].y - 0.5 * g * T2 * T2) / T2]; return Math.atan2(v[1], v[0] * face); });
+    }
+    return angs;
+  };
+  const art = (s, t) => {
+    for (const k of Object.keys(s)) if (!KNOWN.has(k)) throw new Error(view + ': the pose has a field the probe does not know: ' + k);
+    const a = { t, x01: s.x / FW, groundY01: s.groundY / FH };
+    for (const k of KEEP) if (s[k] !== undefined && s[k] !== null) a[k] = Array.isArray(s[k]) ? s[k].slice() : s[k];
+    if (a.vx !== undefined) a.vx = s.vx / s.u;
+    return a;
+  };
+  // the pose a at the world frame and a size (the mega form through megaS), as the fight's boss is drawn
+  const worldS = (a, size, mega) => {
+    const s = { t: a.t, x: a.x01 * WW, groundY: a.groundY01 * WH, u: U, hp: 1, reduced: false };
+    for (const k of KEEP) if (a[k] !== undefined) s[k] = Array.isArray(a[k]) ? a[k].slice() : a[k];
+    if (a.vx !== undefined) s.vx = a.vx * U;
+    if (!mega) s.size = size;
+    return s;
+  };
+  // each volley's barrels at the world frame, per size: proven at the view first
+  const aims = {};
+  if (view === 'p1') for (const v of L.volleys) {
+    const s0 = L.boss(v.fire), again = aimOf(s0, v.xs.map((x) => x * FW), Gv, FH, v.face);
+    if (again.some((q, i) => q !== v.angs[i])) throw new Error('p1: the aim run at the view is not the view\'s own (' + again + ' vs ' + v.angs + ')');
+    const a0 = art(s0, T + v.fire);
+    aims[v.fire] = {};
+    for (const z of ['M', 'S', 'L']) aims[v.fire][z] = aimOf(worldS(a0, z, false), v.xs.map((x) => x * WW), Gw, WH, v.face);
+  }
+  const volleyAt = (lt) => (view === 'p1' ? L.volleys.find((v) => lt >= v.fire - 1.5 && lt < v.fire + 0.6) : null);
+  const derive = (a, mega, size, aim) => {
+    const s = worldS(a, size, mega);
+    if (aim) s.barrels = aim.slice();
+    const ms = mega ? R.megaS(s) : s, Rr = R.rig(ms), C = R.bossCam(Rr, ms);
+    const zf = C.dir(R.dr3(Rr.Mb3, [0, 0, 1]))[2], sgn = zf >= 0 ? 1 : -1, depth = ms.scale || 1;
+    const fr = (j, b) => { const p = C.P(j), q = C.P(b); return [p.x / WW, p.y / WH, Math.atan2(q.y - p.y, q.x - p.x), p.s * depth]; };
+    const body = fr([0, Rr.hipY, 0], R.ap3(Rr.Mb3, [0, -1, 0]));
+    const wing = (g) => { const P = R.wingPlane(g > 0 ? Rr.wingN : Rr.wingF, g); return fr(P.S3, P.Wr3); };
+    const info = R.bossInfo(Rr, C);
+    const keep = window.WB_POSE_PROBE; window.WB_POSE_PROBE = null;
+    let drawn;
+    try { drawn = (mega ? B.drawMega : B.draw)(scr.getContext('2d'), s); } finally { window.WB_POSE_PROBE = keep; }
+    if (['x', 'y', 'r'].some((k) => Math.abs(drawn.weak[k] - info.weak[k]) > 1e-9)) throw new Error(view + ': the weak spot derived is not the one ' + (mega ? 'drawMega' : 'draw') + ' draws');
+    const H = (mega ? B.heights.mega : B.heights[size]) * U;
+    if (Math.abs(H - R.BOSS_S * (mega ? 2 : R.SIZE[size]) * U) > 1e-9) throw new Error('the module\'s heights are not its rig\'s');
+    return [body[0], body[1], sgn, false, ...body, ...wing(1), ...wing(-1), info.weak.x / WW, info.weak.y / WH, info.weak.r / WH, H / 2 / WH, ...(aim || [null, null, null, null, null])];
+  };
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const t = T + i / ${FPS} + 0.001;
+    const e = capture(t);
+    const a = art(e.s, t), lt = ((t % loop) + loop) % loop, v = volleyAt(lt);
+    if (!!v !== (a.barrels !== undefined)) throw new Error(view + ' t ' + t + ': barrels outside a volley, or none in one');
+    if (v) a.barrels = aims[v.fire].M.slice();
+    const d = e.mega ? [derive(a, true, null, null)] : ['M', 'S', 'L'].map((z) => derive(a, false, z, v ? aims[v.fire][z] : null));
+    out.push({ tau: lt, mega: !!e.mega, a: deep(a), d: d.map(deep) });
+  }
+  // the timeline's moments agree with the poses (beyond the act edges, checked outside): the bay is open
+  // between the bombs, the horns fully charged at each strike, the pods aimed down at each fire
+  const at = (lt) => capture(T + lt).s;
+  if (view === 'p2' && !(at(3.2).bay > 0.99)) throw new Error('p2: the bay is not open at 3.2');
+  if (view === 'p3') for (const c of L.chains) if (!(at(c.t).charge > 0.999)) throw new Error('p3: the horns are not charged at ' + c.t);
+  if (view === 'mega') for (const r of L.rails) if (!(at(r.fire).podAim > 0.71)) throw new Error('mega: the pods are not aimed at ' + r.fire);
+  return { out, timeline, r01: B.heights[view === 'mega' ? 'mega' : 'M'] * U / 2 / WH };
 };`;
 await ev(IN_PAGE);
 
@@ -736,6 +882,23 @@ async function probePose(id, def, fixture) {
   if (!(sizeErr < 1e-9)) throw new Error(`${id}: S and L are not M rescaled about the ground point (largest error ${sizeErr})`);
   fixture.sizes = { rule: 'S and L: the module\'s own drawPose scales the whole pose about its ground point (x01, groundY01) by SIZE_MUL[size] / SIZE_MUL.M: every position is M\'s offset from it times that ratio; r01 and the weak radius times that ratio; rot and scale unchanged', largestError: sizeErr };
 }
+// Stormwing (C9d): drawn at every size like the Scorpion (its perspective camera scales a size about no
+// single point), with each size's re-aimed Broadside barrels (aim0-4, null outside a volley) after the
+// derived columns; the timeline read from the module's own views.
+const DERIVED_STORM = ['x01', 'y01', 'facing', 'hidden', ...['body', 'wingL', 'wingR'].flatMap((p) => ['x01', 'y01', 'rot', 'scale'].map((k) => `${p}.${k}`)), 'weak.x01', 'weak.y01', 'weak.r01', 'r01', 'aim0', 'aim1', 'aim2', 'aim3', 'aim4'];
+async function probeStorm(id, def, fixture) {
+  for (const [view, V] of Object.entries(def.views)) {
+    const r = await ev(`window.__probeStormwing(${JSON.stringify(def.arena)}, ${JSON.stringify(view)}, ${V.T}, ${V.loop * FPS}, ${V.loop})`);
+    const samples = r.out;
+    if (samples.some((x) => x.mega !== V.mega)) throw new Error(`${id} ${view}: an entry of the wrong form`);
+    checkEdges(id, view, V, samples);
+    const artCols = [...new Set(samples.flatMap((x) => Object.keys(x.a)))];
+    const rows = samples.map((x) => [x.tau, ...artCols.map((k) => (x.a[k] === undefined ? null : x.a[k])), ...x.d.flat()]);
+    fixture.views[view] = { loop: V.loop, T: V.T, phase: V.phase, mega: V.mega, timeline: r.timeline, r01: r.r01, artCols, derivedCols: DERIVED_STORM, derivedSizes: V.mega ? ['M'] : ['M', 'S', 'L'], rows };
+    console.log(`  ${id} ${view}: ${samples.length} poses`);
+  }
+  fixture.sizes = { rule: 'each size drawn: derivedSizes lists the sizes whose derived columns follow the art columns in each row, in that order (the mega form: its own); aim0-4 are that size\'s Broadside barrels (the art row\'s barrels are M\'s)' };
+}
 for (const id of ids) {
   const def = BOSSES[id];
   const fixture = {
@@ -750,6 +913,12 @@ for (const id of ids) {
     await probePose(id, def, fixture);
     writeFileSync(join(OUT, `${id}.json`), JSON.stringify(fixture) + '\n');
     console.log(`wrote test/fixtures/wb-pose-probe/${id}.json (S/L rescale error ${fixture.sizes.largestError.toExponential(2)})`);
+    continue;
+  }
+  if (def.sizes === 'storm') {
+    await probeStorm(id, def, fixture);
+    writeFileSync(join(OUT, `${id}.json`), JSON.stringify(fixture) + '\n');
+    console.log(`wrote test/fixtures/wb-pose-probe/${id}.json`);
     continue;
   }
   if (def.sizes === 'drawn') {
