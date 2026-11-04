@@ -170,11 +170,17 @@
 // changes before a record's t0. A record whose beat would start while the
 // body is still in another beat or a phase transition starts when that ends,
 // so its impact still lands on impactAt. Attacks thrown from where the boss
-// stands (Regolith Spit, the Orbital Drill: not in MOVES, RL-40) play their
-// arm beat over whatever the body is doing and never move the body; only
-// the arms move, and no new pose generation re-tests shells against them. A
+// stands (Regolith Spit, the Orbital Drill) play their arm beat over whatever
+// the body is doing and never move the body; only the arms move, and since
+// they turn the arms' frames they are in MOVES (ruling C9-F10): each counts a
+// pose generation, so the server re-tests its shells against the arms. A
 // phase change neither waits for nor cuts such a beat: it plays on over the
-// transition to its end (the framework's lastOverlay).
+// transition to its end (the framework's lastOverlay). One thrown during the
+// transition plays its beat over it (ruling C9-F11: a move does not make the
+// arms busy; the server starts none in its own 2 s, but the move starts when
+// the body is free, so a body beat can hold it past the server's); one
+// thrown while a body beat has the arms (an Undermine's burrow among them)
+// is not shown.
 // A cancelled attack (R17: the merge cancels every attack landing more than
 // 2 s out, the end every attack still to land) does no damage and changes
 // no pose: its record carries no moment of its own, so the beat it cancels
@@ -202,8 +208,9 @@
 // the Ceiling Drop's from a landing: the recovery with the plate open, the
 // climb to the crown, then it hangs on until a Ceiling Drop's record lays
 // the hang over its circle and the fall. Its Shard Volley, Stinger Laser,
-// Twin Stinger Beams and Claw Mortar are thrown from where it is (not in
-// MOVES), moving the tail or the claws only. A Ceiling Drop is the one body
+// Twin Stinger Beams and Claw Mortar are thrown from where it is, moving the
+// tail or the claws only (in MOVES, ruling C9-F10), over a phase change's
+// move too (C9-F11), as Cratermaw's are. A Ceiling Drop is the one body
 // beat: the time-scaling squeezes the way to the hang, never the approved
 // fall (0.5 s) unless the whole is under 1.5 s. The art drops once a 12 s
 // loop, hanging from 8.6 s; the server's phase 3 starts one every 3.6-5.2 s
@@ -239,7 +246,8 @@
 // side heads' Laser Grid), never carrying the body anywhere; phase 1's darts
 // also turn the whole upper body toward their side, and the Laser Grid
 // settles the Overlord's sway. All four turn a head's part frame, so all
-// four are in MOVES. They play over the body as Regolith Spit does. Its bobs
+// four are in MOVES. They play over the body as Regolith Spit does, over a
+// phase change's move too (ruling C9-F11). Its bobs
 // and breathing run on the fight's clock, through the views' loop wraps (the
 // approved demo loops restart them); the Overlord's breathing crown on the
 // time since its loop began. The Overlord throws its phase's weapons too
@@ -265,7 +273,9 @@
 // the two views' poses with their cables; off the cable it runs back along
 // it to the spire and climbs down onto the coil; into phase 3 its heads
 // settle on their necks, blast off them where they stand at 1.2 s and fly to
-// the swarm's start by 2 s.
+// the swarm's start by 2 s, and a Glitch Missiles or EMP Pulse beat thrown
+// in that move (C9-F11) opens the jaws and charges the heads on their necks
+// and eases its pitch in over their flight from the blast-off.
 //
 // Stormwing (C9d): its loops are its views' (phase 1 hovering over the
 // citadel and turning to face each side, phase 2's 12 s sky raid round the
@@ -298,7 +308,10 @@
 // stance: it never flies, spec 3.0) and its Chain Lightning; Chain Lightning
 // over a turn or the lift; and the phase changes: an eased blend into the
 // sky raid's start (its left end, going right) or the Storm Crown's (hovering
-// over the citadel), the wing beat's pace carried from hovering to flight.
+// over the citadel), the wing beat's pace carried from hovering to flight,
+// with a thrown beat (the sky raid's substitute Broadside, Chain Lightning)
+// over it when one is thrown in the move (ruling C9-F11); a facing beat or a
+// Carpet Bomb run still takes the body and the thrown beats with it.
 //
 // The Eclipse Warden (C9e): its loops are its views' (phase 1 walking the
 // dais between its two spots and turning to face each flank, phase 2's
@@ -344,9 +357,14 @@ const deepFreeze = (v) => {
 
 // ---- MOVES, PARTS, reach --------------------------------------------------------------------
 // Every attack that moves the boss or a part of it (spec 5.8; RL-40's
-// minimum, the art adding none for Cratermaw: its Regolith Spit and Orbital
-// Drill are thrown from where it stands; nor for the Scorpion: its Ceiling
-// Drop is in the minimum, and its other weapons are thrown). The Hydra's art
+// minimum, and every thrown beat that turns or moves a part's frame, ruling
+// C9-F10: the server re-tests its shells against the parts as they move).
+// Cratermaw's art adds two (C9f; test 4 measures each): its Regolith Spit
+// scoops and spits with its arms and its Orbital Drill charges them, both
+// thrown from where it stands. The Scorpion's adds four (C9f): its Shard
+// Volley whips its tail, its Stinger Laser and Twin Stinger Beams aim its
+// tails, its Claw Mortar raises its claws; its Ceiling Drop is in the
+// minimum. The Hydra's art
 // adds three (C9c): its Neon Darts turn its whole upper body toward their
 // side in phase 1 (the coil twists, the collar and the heads swing round) and
 // lunge a head; the Laser Grid settles the Overlord's slow sway; its Glitch
@@ -367,6 +385,8 @@ const deepFreeze = (v) => {
 export const MOVES = Object.freeze({
   drill_charge: true, moon_slam: true, undermine: true, crown_grinder: true,
   ceiling_drop: true, emp_pulse: true, carpet_bomb: true,
+  regolith_spit: true, orbital_drill: true,
+  shard_volley: true, stinger_laser: true, twin_stinger_beams: true, claw_mortar: true,
   neon_darts: true, laser_grid: true, glitch_missiles: true,
   broadside: true, chain_lightning: true, railstorm: true,
   sunfire_orbs: true, temple_stomp: true, corona_flare: true, black_sun: true, sun_chakrams: true,
@@ -533,12 +553,16 @@ export function weakSpotAt(script, tMs) {
 // ...}: they move limbs only, never the body).
 
 // The records as the plan's events, in time order; at one moment the merge,
-// a phase, then attacks that move the body (MOVES), then the rest, each in
-// the order read. An attack is its first record that is not a cancel (R17: a
+// a phase, then the attacks first(weapon) names (by default those in MOVES),
+// then the rest, each in the order read. Cratermaw and the Scorpion name
+// their body attacks, which take the body (and the limbs) before a thrown
+// attack of the same moment is read: their thrown attacks joined MOVES
+// (ruling C9-F10) and still go after. An attack is its first record that is
+// not a cancel (R17: a
 // cancel has no moment and its beat plays on as laid, ruling C9-F7); an
 // attack whose weapon is not in the boss's weapons (a minion's bolt) is left
 // out. extra(the records of one attack) adds fields to its event.
-function recordEvents(R, weapons, extra) {
+function recordEvents(R, weapons, extra, first = (w) => MOVES[w] === true) {
   const ev = [];
   let seq = 0;
   for (const p of R.phases) ev.push({ at: p.at, ord: 2, seq: seq++, kind: 'phase', phase: p.phase });
@@ -548,7 +572,7 @@ function recordEvents(R, weapons, extra) {
   for (const vs of byId.values()) {
     const a = vs.find((v) => !v.cancel) || vs[0];
     if (!weapons[a.weapon]) continue;
-    ev.push(Object.assign({ at: a.t0, ord: MOVES[a.weapon] ? 3 : 4, seq: seq++, kind: 'atk', a }, extra ? extra(vs) : null));
+    ev.push(Object.assign({ at: a.t0, ord: first(a.weapon) ? 3 : 4, seq: seq++, kind: 'atk', a }, extra ? extra(vs) : null));
   }
   ev.sort((p, q) => p.at - q.at || p.ord - q.ord || p.seq - q.seq);
   return ev;
@@ -817,6 +841,7 @@ IMPL.cratermaw = (() => {
     drill_charge: 'drill', crown_grinder: 'drill', moon_slam: 'leap', undermine: 'under',
     regolith_spit: 'spit', orbital_drill: 'orbital',
   };
+  const THROWN = ['spit', 'orbital'];   // the kinds thrown from where it stands
   const x01Of = (x) => (x - WB_FX) / FW;
   // which side of the frame's middle a body attack's marker lies on
   const sideOf = (m) => (x01Of(m.k === 'strip' ? (m.x0 + m.x1) / 2 : m.x) < 0.5 ? -1 : 1);
@@ -842,9 +867,13 @@ IMPL.cratermaw = (() => {
     runs.push({ type: 'stand', g0: -Infinity, view: 'p1', mega: false, x: ENTRY.p1.x, face: ENTRY.p1.face, prev: { act: 'idle' } });
     runs.push({ type: 'loop', g0: startAt, view: 'p1', mega: false, x: ENTRY.p1.x, face: ENTRY.p1.face, i: LOOPS.p1.start, prev: { act: 'idle' } });
     const endAt = R.end ? R.end.at : Infinity;
-    // the events (the framework's recordEvents), an Undermine with its lock
-    const ev = recordEvents(R, WEAPONS, (vs) => ({ lock: vs.find((v) => !v.cancel && finite(v.lockAt)) || null }));
-    let busy = -Infinity, view = 'p1', mega = false, megaT0 = null;
+    // the events (the framework's recordEvents), an Undermine with its lock;
+    // at one moment a body attack before a thrown one
+    const ev = recordEvents(R, WEAPONS, (vs) => ({ lock: vs.find((v) => !v.cancel && finite(v.lockAt)) || null }), (w) => !THROWN.includes(WEAPONS[w]));
+    // busy: until the body is free (a body beat, a phase change's move, the
+    // merge); limbs: until the arms are free (a body beat, which takes them
+    // with the body, or the merge; never a move, ruling C9-F11)
+    let busy = -Infinity, limbs = -Infinity, view = 'p1', mega = false, megaT0 = null;
     const lastEnd = { spit: -Infinity, orbital: -Infinity };
     for (const e of ev) {
       if (e.at > endAt) break;
@@ -856,7 +885,7 @@ IMPL.cratermaw = (() => {
         megaT0 = e.at + MERGE_MS;
         runs.push({ type: 'stand', g0: e.at, view: 'mega', mega: true, x: ENTRY.mega.x, face: ENTRY.mega.face, merge: true, megaT0, prev });
         runs.push({ type: 'loop', g0: megaT0, view: 'mega', mega: true, x: ENTRY.mega.x, face: ENTRY.mega.face, i: LOOPS.mega.start, megaT0, prev: { act: 'idle' } });
-        busy = megaT0; view = 'mega'; mega = true;
+        busy = limbs = megaT0; view = 'mega'; mega = true;
         continue;
       }
       if (e.kind === 'phase') {
@@ -875,10 +904,11 @@ IMPL.cratermaw = (() => {
       }
       const a = e.a, kind = WEAPONS[a.weapon];
       if (mega && (kind === 'leap' || kind === 'under')) continue;   // spec 3.0: no flying or burrowing
-      if (kind === 'spit' || kind === 'orbital') {
-        // thrown from where it stands: the arms only, while the body is free,
-        // one at a time (the first wins)
-        if (a.t0 < busy || !(a.impactAt > a.t0) || a.t0 < lastEnd[kind]) continue;
+      if (THROWN.includes(kind)) {
+        // thrown from where it stands: the arms only, while the arms are free
+        // (over a phase change's move too; never while a body beat has them,
+        // an Undermine's burrow among them), one at a time (the first wins)
+        if (a.t0 < limbs || !(a.impactAt > a.t0) || a.t0 < lastEnd[kind]) continue;
         const art = kind === 'spit' ? SPIT_IMPACT : ORB_IMPACT;
         const sigma = art / ((a.impactAt - a.t0) / 1000);
         const gEnd = kind === 'spit' ? a.t0 + (SPIT_D / sigma) * 1000 : a.impactAt + ORB_AFTER * 1000;
@@ -901,7 +931,7 @@ IMPL.cratermaw = (() => {
       runs.push(L
         ? { type: 'loop', g0: run.gEnd, view, mega, megaT0, x: end.s.x01, face: end.s.face, i: L.after[run.key] !== undefined ? L.after[run.key] : L.otherwise, prev }
         : { type: 'stand', g0: run.gEnd, view, mega, megaT0, x: end.s.x01, face: end.s.face, s0: run.after || null, prev });
-      busy = run.gEnd;
+      busy = limbs = run.gEnd;
     }
     return ctx;
   }
@@ -1631,7 +1661,7 @@ IMPL.scorpion = (() => {
 
   // ---- the attacks ------------------------------------------------------------------------------
   const WEAPONS = { shard_volley: 'volley', stinger_laser: 'laser', ceiling_drop: 'drop', twin_stinger_beams: 'beams', claw_mortar: 'mortar' };
-  // The thrown attacks move the tail or the claws only (not in MOVES). Each
+  // The thrown attacks move the tail or the claws only (in MOVES, C9-F10). Each
   // beat in art seconds from its start: span to the impact, len its own
   // length, on(el) while it shows, fields(el, o) what it sets.
   const BEATS = {
@@ -1685,8 +1715,8 @@ IMPL.scorpion = (() => {
   //   loop   {g0, view, tau0, seq?}          the view's loop from art time tau0 (phase 3: from a landing)
   //   move   {g0, g1, view, path, fall}      a phase change's transition
   //   drop   {g0, gi, a0, sigma, path, ...}  a Ceiling Drop: the way to the hang, the hang, the fall
-  // and the thrown attacks' beats over a loop that was already running when they began, and on
-  // over a phase change's move and the loop after it (lastOverlay).
+  // and the thrown attacks' beats over a loop or a phase change's move that was already running
+  // when they began, and on over a phase change's move and the loop after it (lastOverlay).
   function plan(script) {
     const R = script.records;
     const startAt = script.openAt + ENTRANCE_MS;
@@ -1695,9 +1725,12 @@ IMPL.scorpion = (() => {
     const ctx = { runs, overlays, startAt, endAt, seqs: new Map([[HOME.join(','), HOME_SEQ]]) };
     runs.push({ type: 'stand', g0: -Infinity, view: 'p1', root: STANCE.p1() });
     runs.push({ type: 'loop', g0: startAt, view: 'p1', tau0: 0 });
-    // the events (the framework's recordEvents; a Scorpling's bolt is left out)
-    const ev = recordEvents(R, WEAPONS);
-    let busy = -Infinity, view = 'p1', mega = false;
+    // the events (the framework's recordEvents; a Scorpling's bolt is left out); at one moment the
+    // Ceiling Drop before a thrown attack
+    const ev = recordEvents(R, WEAPONS, null, (w) => WEAPONS[w] === 'drop');
+    // busy: until the body is free (a Ceiling Drop, a phase change's move, the merge); limbs: until
+    // the tail and the claws are free (a Ceiling Drop or the merge; never a move, ruling C9-F11)
+    let busy = -Infinity, limbs = -Infinity, view = 'p1', mega = false;
     const lastEnd = { volley: -Infinity, laser: -Infinity, beams: -Infinity, mortar: -Infinity };
     for (const e of ev) {
       if (e.at > endAt) break;
@@ -1708,7 +1741,7 @@ IMPL.scorpion = (() => {
         cut(runs, e.at);
         runs.push({ type: 'stand', g0: e.at, view: 'mega', root: STANCE.mega(), merge: true });
         runs.push({ type: 'loop', g0: megaT0, view: 'mega', tau0: 0 });
-        busy = megaT0; view = 'mega'; mega = true;
+        busy = limbs = megaT0; view = 'mega'; mega = true;
         continue;
       }
       if (e.kind === 'phase') {
@@ -1735,12 +1768,13 @@ IMPL.scorpion = (() => {
         const run = dropRun(ctx, a, g0, st);
         runs.push(run);
         runs.push({ type: 'loop', g0: run.gEnd, view: 'p3', tau0: P3_AFTER, seq: run.seq });
-        busy = run.gEnd;
+        busy = limbs = run.gEnd;
         continue;
       }
-      // thrown from where it is: the tail or the claws only, while the body
-      // is free, one at a time (the first wins)
-      if (a.t0 < busy || !(a.impactAt > a.t0) || a.t0 < lastEnd[kind]) continue;
+      // thrown from where it is: the tail or the claws only, while they are
+      // free (over a phase change's move too, C9-F11), one at a time (the
+      // first wins)
+      if (a.t0 < limbs || !(a.impactAt > a.t0) || a.t0 < lastEnd[kind]) continue;
       const B = kind === 'volley' && view === 'p3' ? BEATS.volleyP3 : BEATS[kind];
       const sigma = B.span / ((a.impactAt - a.t0) / 1000);
       const gEnd = B.len <= B.span ? a.t0 + (B.len / sigma) * 1000 : a.impactAt + (B.len - B.span) * 1000;
@@ -2263,7 +2297,9 @@ IMPL.hydra = (() => {
     runs.push({ type: 'loop', g0: startAt, view: 'p1' });
     // the events (the framework's recordEvents; a spark snake's zap is left out)
     const ev = recordEvents(R, WEAPONS);
-    let busy = -Infinity, view = 'p1', mega = false;
+    // busy: until the body is free (a phase change's move, the merge); limbs: until the heads are
+    // free (the merge; never a move, ruling C9-F11)
+    let busy = -Infinity, limbs = -Infinity, view = 'p1', mega = false;
     const last = { darts: null, missiles: null, emp: null, grid: null };   // each kind's last beat laid
     for (const e of ev) {
       if (e.at > endAt) break;
@@ -2274,7 +2310,7 @@ IMPL.hydra = (() => {
         cut(runs, e.at);
         runs.push({ type: 'stand', g0: e.at, view: 'mega', megaT0, merge: true });
         runs.push({ type: 'loop', g0: megaT0, view: 'mega' });
-        busy = megaT0; view = 'mega'; mega = true;
+        busy = limbs = megaT0; view = 'mega'; mega = true;
         continue;
       }
       if (e.kind === 'phase') {
@@ -2288,11 +2324,12 @@ IMPL.hydra = (() => {
         busy = g1; view = next;
         continue;
       }
-      // thrown from where the heads are, while the body is free, one of a kind at a time (the first
-      // wins), but a Laser Grid takes over in the last one's settle, once its sweep has ended (the
-      // header): the new one ramps from where the last one has its heads and the sway (carry)
+      // thrown from where the heads are, while they are free (over a phase change's move too,
+      // C9-F11), one of a kind at a time (the first wins), but a Laser Grid takes over in the last
+      // one's settle, once its sweep has ended (the header): the new one ramps from where the last one
+      // has its heads and the sway (carry)
       const a = e.a, kind = WEAPONS[a.weapon], prev = last[kind];
-      if (a.t0 < busy || !(a.impactAt > a.t0)) continue;
+      if (a.t0 < limbs || !(a.impactAt > a.t0)) continue;
       let carry = null;
       if (prev && a.t0 < prev.gEnd) {
         if (kind !== 'grid' || a.t0 < prev.gi + (prev.B.sweep - prev.B.span) * 1000) continue;
@@ -2362,10 +2399,15 @@ IMPL.hydra = (() => {
     run.detach = rig(P, HYDRA).heads.map((H) => H.home);
     return run.detach;
   }
-  // the beats laid over this run at t: the turn they add, the mega form's sway they settle, the heads
+  // the beats laid over this run at t: the turn they add, the mega form's sway they settle, the heads.
+  // A beat thrown in the move into phase 3 (ruling C9-F11; DERIVED) sets no pitch while the heads
+  // still stand on their necks (the rig reads none there), and from the moment they blast off it
+  // eases its pitch in over their flight (fly, 0 at the blast-off, 1 once the move ends), so the heads
+  // leave their necks as they stand, without a jump; everywhere else fly is 1 and the beat is the art's.
   function overlaid(ctx, run, t, B) {
     const heads = B.heads.map((h) => Object.assign({}, h));
     let yaw = 0, damp = 0, aim = false;
+    const fly = run.type === 'move' && heads.some((h) => h.off) ? ease((c01((t - run.g0) / (run.g1 - run.g0)) - KD) / (1 - KD)) : 1;
     for (const kind of THROWN) {
       const o = lastOverlay(ctx.overlays, run, t, kind);
       if (!o) continue;
@@ -2389,7 +2431,7 @@ IMPL.hydra = (() => {
           const ov = heads[h];
           let jaw = ov.jaw || 0, wp = ov.wp || 0, dp = ov.dp || 0;
           const up = o.neck ? -0.35 - OVER.heads[h].pitch : 0;
-          for (const L of o.B.launches) { const e = env(el, L - 0.45, L + 0.35, 0.3, 0.3); jaw = Math.max(jaw, e); wp = lerp(wp, -0.35, e); dp = lerp(dp, up, e); }
+          for (const L of o.B.launches) { const e = env(el, L - 0.45, L + 0.35, 0.3, 0.3); jaw = Math.max(jaw, e); wp = lerp(wp, -0.35, fly < 1 ? e * fly : e); dp = lerp(dp, up, e); }
           if (o.neck) { ov.dp = dp; ov.charge = Math.max(ov.charge || 0, jaw); } else { ov.wp = wp; ov.charge = jaw; }
           ov.jaw = jaw;
         }
@@ -2397,7 +2439,7 @@ IMPL.hydra = (() => {
         // the middle head (chargeAt and its release, buildP3 :2894, 2900); the Overlord's, head 4, on its
         // neck: the same charge and pitch up, no thrusters (DERIVED)
         const c = env(el, 0, 1.65, 1.5, 0.15), ov = heads[o.head];
-        if (o.head === 1) { ov.wp = 0.25 - 0.2 * c; ov.thrust = 1 + 0.4 * c; } else ov.dp = (ov.dp || 0) - 0.2 * c;
+        if (o.head === 1 && fly < 1) { ov.wp = lerp(ov.wp || 0, 0.25 - 0.2 * c, fly); ov.thrust = lerp(ov.thrust || 0, 1 + 0.4 * c, fly); } else if (o.head === 1) { ov.wp = 0.25 - 0.2 * c; ov.thrust = 1 + 0.4 * c; } else ov.dp = (ov.dp || 0) - 0.2 * c;
         ov.charge = c; ov.jaw = Math.max(c, env(el, 1.5, 2.1, 0.05, 0.4));
       } else {
         // the eight side heads and the middle one (buildMega :3071-3076), the sway settled (:3079); a
@@ -2847,7 +2889,9 @@ IMPL.stormwing = (() => {
     runs.push({ type: 'stand', g0: -Infinity, view: 'p1' });
     runs.push({ type: 'loop', g0: startAt, view: 'p1', tau0: 0 });
     const ev = recordEvents(R, WEAPONS);
-    let busy = -Infinity, view = 'p1', mega = false;
+    // busy: until the body is free (a facing beat, a Carpet Bomb run, a phase change's move, the
+    // merge); limbs: until a thrown beat may play (a body beat or the merge; never a move, C9-F11)
+    let busy = -Infinity, limbs = -Infinity, view = 'p1', mega = false;
     const lastEnd = { broadside: -Infinity, chain: -Infinity, bay: -Infinity };
     const sizeOf = (t) => { const z = latest(R.size, t); return z ? z.size : 'S'; };
     for (const e of ev) {
@@ -2859,7 +2903,7 @@ IMPL.stormwing = (() => {
         cut(runs, e.at);
         runs.push({ type: 'stand', g0: e.at, view: 'mega', merge: true });
         runs.push({ type: 'loop', g0: megaT0, view: 'mega', tau0: 0 });
-        busy = megaT0; view = 'mega'; mega = true;
+        busy = limbs = megaT0; view = 'mega'; mega = true;
         continue;
       }
       if (e.kind === 'phase') {
@@ -2885,14 +2929,15 @@ IMPL.stormwing = (() => {
         cut(runs, g0);
         runs.push(run);
         if (run.type === 'face') runs.push({ type: 'loop', g0: run.gEnd, view, tau0: run.A0 + (run.aE - run.a0) });
-        busy = run.gEnd;
+        busy = limbs = run.gEnd;
         continue;
       }
-      // thrown: while the body is free, one of a kind at a time (the first wins)
+      // thrown: while no body beat has it (over a phase change's move too, C9-F11), one of a kind at a
+      // time (the first wins)
       const o = kind === 'broadside' && view === 'p2' ? { kind: 'broadside', span: vBeat(0).ai - vBeat(0).a0, len: vBeat(0).aE - vBeat(0).a0 }
         : kind === 'chain' && (view === 'p3' || view === 'mega') ? { kind: 'chain', span: CHAIN.span, len: CHAIN.span + CHAIN.after }
           : kind === 'carpet' && view === 'mega' ? { kind: 'bay', span: RUN.ai - RUN.a0, len: RUN.aE - RUN.a0 } : null;
-      if (!o || a.t0 < busy || !(a.impactAt > a.t0) || a.t0 < lastEnd[o.kind]) continue;
+      if (!o || a.t0 < limbs || !(a.impactAt > a.t0) || a.t0 < lastEnd[o.kind]) continue;
       Object.assign(o, { g0: a.t0, gi: a.impactAt, sigma: o.span / ((a.impactAt - a.t0) / 1000) });
       o.gEnd = o.len <= o.span ? o.g0 + (o.len / o.sigma) * 1000 : o.gi + (o.len - o.span) * 1000;
       if (o.kind === 'broadside') o.angs = overAim(ctx, a, o, sizeOf(a.t0));

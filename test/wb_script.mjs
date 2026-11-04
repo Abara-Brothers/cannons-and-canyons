@@ -1,4 +1,4 @@
-// The World Boss boss script (spec 5.8; Plan C task C9; rulings C9-F1..F6,
+// The World Boss boss script (spec 5.8; Plan C task C9; rulings C9-F1..F11,
 // RL-6, RL-7, RL-40): public/wb/boss-script.js held to the approved modules'
 // own poses.
 //
@@ -250,41 +250,45 @@ t('every pose lies inside the approved frame', () => {
 // ---- 4. gen (RL-7) and MOVES (RL-40) -------------------------------------------------------------
 const atk = (id, weapon, t0, extra = {}) => ({ kind: 'atk', a: { id, weapon, t0, markerAt: t0, impactAt: t0 + (WEAPONS[weapon] ? WEAPONS[weapon].leadMs : 800), markers: [{ k: 'circle', x: X(0.2), r: 500 }], seed: 1, targets: ['aa'], ...extra } });
 t('gen bumps when the boss will move', () => {
+  // the most each boss's weapons move it, over every form measured below (C9-F10's measure)
+  const measured = {};
+  const seen = (boss, w, m) => { const b = measured[boss] || (measured[boss] = {}); b[w] = Math.max(b[w] || 0, m); };
   for (const w of ['drill_charge', 'moon_slam', 'undermine', 'crown_grinder', 'ceiling_drop', 'emp_pulse', 'carpet_bomb']) assert.equal(MOVES[w], true, `MOVES lacks ${w} (RL-40)`);
   for (const w of Object.keys(MOVES)) assert.ok(WEAPONS[w], `MOVES names ${w}, no weapon of the server's`);
   const s = createScript({ bossId: 'cratermaw', seed: 1, openAt: OPEN });
   const g = () => s.records.gen;
   assert.equal(g(), 0);
-  applyRecord(s, atk(1, 'regolith_spit', START + 1000)); assert.equal(g(), 0, 'a Regolith Spit moves nothing');
-  applyRecord(s, atk(2, 'drill_charge', START + 5000)); assert.equal(g(), 1, 'a Drill Charge moves it');
-  applyRecord(s, { kind: 'size', size: 'M', at: START + 8000 }); assert.equal(g(), 2, 'a size step (RL-7)');
-  applyRecord(s, { kind: 'phase', phase: 2, at: START + 9000 }); assert.equal(g(), 3, 'a phase');
-  applyRecord(s, atk(3, 'moon_slam', START + 13000, { markers: [{ k: 'circle', x: 23340, r: 1100 }] })); assert.equal(g(), 4, 'a Moon Slam');
-  applyRecord(s, atk(4, 'regolith_spit', START + 13000)); assert.equal(g(), 4, 'its substitute');
-  applyRecord(s, atk(5, 'driller', START + 14000)); assert.equal(g(), 4, 'a minion\'s bite');
-  applyRecord(s, { kind: 'mega', at: START + 20000 }); assert.equal(g(), 5, 'the merge');
-  applyRecord(s, atk(6, 'orbital_drill', START + 30000)); assert.equal(g(), 5, 'an Orbital Drill is thrown');
-  applyRecord(s, { kind: 'end', end: { kind: 'defeat', at: START + 40000 } }); assert.equal(g(), 6, 'the end');
+  // Cratermaw's Regolith Spit and Orbital Drill swing its arms (ruling C9-F10: a thrown beat that
+  // turns a part's frame is in MOVES, so the server re-tests shells against the arms)
+  applyRecord(s, atk(1, 'regolith_spit', START + 1000)); assert.equal(g(), 1, 'a Regolith Spit swings the arms');
+  applyRecord(s, atk(2, 'drill_charge', START + 5000)); assert.equal(g(), 2, 'a Drill Charge moves it');
+  applyRecord(s, { kind: 'size', size: 'M', at: START + 8000 }); assert.equal(g(), 3, 'a size step (RL-7)');
+  applyRecord(s, { kind: 'phase', phase: 2, at: START + 9000 }); assert.equal(g(), 4, 'a phase');
+  applyRecord(s, atk(3, 'moon_slam', START + 13000, { markers: [{ k: 'circle', x: 23340, r: 1100 }] })); assert.equal(g(), 5, 'a Moon Slam');
+  applyRecord(s, atk(4, 'regolith_spit', START + 13000)); assert.equal(g(), 6, 'its substitute');
+  applyRecord(s, atk(5, 'driller', START + 14000)); assert.equal(g(), 6, 'a minion\'s bite');
+  applyRecord(s, { kind: 'mega', at: START + 20000 }); assert.equal(g(), 7, 'the merge');
+  applyRecord(s, atk(6, 'orbital_drill', START + 30000)); assert.equal(g(), 8, 'an Orbital Drill charges the arms');
+  applyRecord(s, { kind: 'end', end: { kind: 'defeat', at: START + 40000 } }); assert.equal(g(), 9, 'the end');
   // a snap's records give the same count as the records applied one by one
   const snap = { phases: s.records.phases, size: s.records.size, attacks: s.records.attacks, megaAt: s.records.megaAt, end: s.records.end };
-  assert.equal(createScript({ bossId: 'cratermaw', seed: 1, openAt: OPEN }, snap).records.gen, 6);
+  assert.equal(createScript({ bossId: 'cratermaw', seed: 1, openAt: OPEN }, snap).records.gen, 9);
   assert.throws(() => applyRecord(s, { kind: 'teleport', at: 0 }), RangeError);
   assert.throws(() => applyRecord(s, { kind: 'phase', phase: 4, at: 0 }), RangeError);
   // the Scorpion: its Ceiling Drop moves it; its Shard Volley, Stinger Laser, Twin Stinger Beams and
-  // Claw Mortar are thrown from where it is (the tail or the claws only), as Regolith Spit is
+  // Claw Mortar are thrown from where it is and swing the tail or the claws (C9-F10: in MOVES)
   const c = createScript({ bossId: 'scorpion', seed: 1, openAt: OPEN });
   const gc = () => c.records.gen;
   const line = { k: 'line', x0: X(0.1), y0: 0, x1: X(0.3), y1: 0, w: 0 };
-  applyRecord(c, atk(1, 'shard_volley', START + 1000, { markers: [{ k: 'strip', x0: X(0.1), x1: X(0.25) }] })); assert.equal(gc(), 0, 'a Shard Volley moves nothing');
-  applyRecord(c, { kind: 'phase', phase: 2, at: START + 9000 }); assert.equal(gc(), 1, 'a phase');
-  applyRecord(c, atk(2, 'stinger_laser', START + 12000, { markers: [line] })); assert.equal(gc(), 1, 'a Stinger Laser moves nothing');
-  applyRecord(c, atk(3, 'minion_scorpling', START + 13000)); assert.equal(gc(), 1, 'a Scorpling\'s bolt');
-  applyRecord(c, { kind: 'phase', phase: 3, at: START + 20000 }); assert.equal(gc(), 2, 'a phase');
-  applyRecord(c, atk(4, 'ceiling_drop', START + 25000, { markers: [{ k: 'circle', x: X(0.3), r: 1000 }] })); assert.equal(gc(), 3, 'a Ceiling Drop moves it');
-  applyRecord(c, { kind: 'mega', at: START + 30000 }); assert.equal(gc(), 4, 'the merge');
-  applyRecord(c, atk(5, 'twin_stinger_beams', START + 40000, { markers: [line, line] })); assert.equal(gc(), 4, 'the Twin Stinger Beams move nothing');
-  applyRecord(c, atk(6, 'claw_mortar', START + 45000)); assert.equal(gc(), 4, 'a Claw Mortar moves nothing');
-  for (const w of ['shard_volley', 'stinger_laser', 'twin_stinger_beams', 'claw_mortar']) assert.ok(!MOVES[w], `${w} is thrown, not in MOVES`);
+  applyRecord(c, atk(1, 'shard_volley', START + 1000, { markers: [{ k: 'strip', x0: X(0.1), x1: X(0.25) }] })); assert.equal(gc(), 1, 'a Shard Volley whips the tail');
+  applyRecord(c, { kind: 'phase', phase: 2, at: START + 9000 }); assert.equal(gc(), 2, 'a phase');
+  applyRecord(c, atk(2, 'stinger_laser', START + 12000, { markers: [line] })); assert.equal(gc(), 3, 'a Stinger Laser aims the tail');
+  applyRecord(c, atk(3, 'minion_scorpling', START + 13000)); assert.equal(gc(), 3, 'a Scorpling\'s bolt');
+  applyRecord(c, { kind: 'phase', phase: 3, at: START + 20000 }); assert.equal(gc(), 4, 'a phase');
+  applyRecord(c, atk(4, 'ceiling_drop', START + 25000, { markers: [{ k: 'circle', x: X(0.3), r: 1000 }] })); assert.equal(gc(), 5, 'a Ceiling Drop moves it');
+  applyRecord(c, { kind: 'mega', at: START + 30000 }); assert.equal(gc(), 6, 'the merge');
+  applyRecord(c, atk(5, 'twin_stinger_beams', START + 40000, { markers: [line, line] })); assert.equal(gc(), 7, 'the Twin Stinger Beams aim both tails');
+  applyRecord(c, atk(6, 'claw_mortar', START + 45000)); assert.equal(gc(), 8, 'a Claw Mortar raises the claws');
   // the Hydra (C9c): its Neon Darts turn its whole upper body toward their side in phase 1 (the coil
   // twists, the collar and the heads swing) and the Laser Grid settles the Overlord's sway; the EMP
   // Pulse pitches the middle head (RL-40) and the Glitch Missiles the side heads: all four move it
@@ -302,8 +306,8 @@ t('gen bumps when the boss will move', () => {
   // MOVES measured, not declared (Plan S: every record that moves the boss or a part; spec 5.8: a
   // shell never passes through the art): each Hydra weapon in each form the server throws it in (the
   // Overlord its phase's too, spec 3.0), its beat against the same records without it. A weapon whose
-  // beat moves the body or turns a part's frame is in MOVES. (Cratermaw's and the Scorpion's thrown
-  // limbs are C9a's and C9b's rule, left to the controller's ruling for every boss.)
+  // beat moves the body or turns a part's frame is in MOVES (ruling C9-F10, for every boss: the end of
+  // this test measures Cratermaw's and the Scorpion's too, and holds every boss weapon to its measure).
   const hm = (w, recs, markers) => {
     const t0 = START + 30000, a = atk(99, w, t0, { markers });
     const without = scriptOf('hydra', recs), withIt = scriptOf('hydra', [...recs, a]);
@@ -324,6 +328,7 @@ t('gen bumps when the boss will move', () => {
     ['laser_grid', [merge], [line], 'the Overlord'],
   ]) {
     const m = hm(w, recs, markers);
+    seen('hydra', w, m);
     assert.ok(m > 0.01, `${w} in ${form} plays no beat (its parts move ${m.toFixed(4)})`);
     assert.equal(MOVES[w], true, `${w} in ${form} moves the Hydra's parts (${m.toFixed(3)} of the frame or rad), so it must be in MOVES`);
   }
@@ -367,6 +372,7 @@ t('gen bumps when the boss will move', () => {
     most[wp] = Math.max(most[wp] || 0, m);
   }
   for (const [wp, m] of Object.entries(most)) {
+    seen('stormwing', wp, m);
     assert.ok(m > 0.01, `${wp} never moves Stormwing's body or turns a part (${m.toFixed(4)})`);
     assert.equal(MOVES[wp], true, `${wp} moves Stormwing's body or turns a part (${m.toFixed(3)} of the frame or rad), so it must be in MOVES`);
   }
@@ -416,10 +422,69 @@ t('gen bumps when the boss will move', () => {
     assert.ok(m > 0.01, `${wp} in ${form} plays no beat (the Warden's parts move ${m.toFixed(4)})`);
     mostW[wp] = Math.max(mostW[wp] || 0, m);
   }
-  for (const [wp, m] of Object.entries(mostW)) assert.equal(MOVES[wp], true, `${wp} moves the Warden's body or turns a part (${m.toFixed(3)} of the frame or rad), so it must be in MOVES`);
+  for (const [wp, m] of Object.entries(mostW)) {
+    seen('warden', wp, m);
+    assert.equal(MOVES[wp], true, `${wp} moves the Warden's body or turns a part (${m.toFixed(3)} of the frame or rad), so it must be in MOVES`);
+  }
   for (const [recs, form] of [[[ph(3)], 'Totality'], [[ph(3), mergeW(START + 10000)], 'the Titan']]) {
     const m = wm('shadow_meteors', recs, [{ k: 'circle', x: X(0.2), r: 600, at: START + 31500 }, { k: 'circle', x: X(0.3), r: 600, at: START + 31900 }]);
+    seen('warden', 'shadow_meteors', m);
     assert.equal(m, 0, `the Shadow Meteors in ${form} move the Warden (${m})`);
+  }
+  // Cratermaw and the Crystal Scorpion (ruling C9-F10, task C9f), measured as the Hydra's are: each
+  // weapon in each form the server throws it in (a far lane's substitute too, spec 3.0, and the mega
+  // form its phase's weapons). Cratermaw's Regolith Spit scoops and spits with its arms and its
+  // Orbital Drill charges them; the Scorpion's Shard Volley whips its tail, its Stinger Laser and Twin
+  // Stinger Beams aim its tails, its Claw Mortar raises its claws: each turns a part's frame, so all six
+  // are in MOVES with the body attacks (RL-40). Two forms play no beat and are left out of the list:
+  // the mega form's Moon Slam (spec 3.0: it never flies, the slam lands with the body standing) and its
+  // Regolith Spit (the mega form's arms are its stance's: the spit's act moves the body 0.0026, its
+  // arms not at all; the art has no mega spit, a G1 item).
+  const moveOf = (boss, recs, w, markers) => {
+    const t0 = START + 30000, a = atk(99, w, t0, { markers }).a, add = [{ kind: 'atk', a }];
+    if (WEAPONS[w].track) {
+      // a tracking attack's lock, as the server sends it (R8)
+      const lockAt = a.impactAt - WEAPONS[w].track.lockBeforeMs;
+      a.track = [{ h: 'aa', lockAt }];
+      add.push({ kind: 'atk', a: { ...a, lockAt } });
+    }
+    const without = scriptOf(boss, recs), withIt = scriptOf(boss, [...recs, ...add]);
+    let most = 0;
+    for (let tm = t0 - 2000; tm <= a.impactAt + 3000; tm += 10) {
+      const p = poseAt(withIt, tm), q = poseAt(without, tm);
+      most = Math.max(most, Math.abs(p.x01 - q.x01), Math.abs(p.y01 - q.y01));
+      for (const part of PARTS[boss]) most = Math.max(most, Math.abs(p.parts[part].x01 - q.parts[part].x01), Math.abs(p.parts[part].y01 - q.parts[part].y01), angle(p.parts[part].rot, q.parts[part].rot));
+    }
+    return most;
+  };
+  const circ = (x01, r) => ({ k: 'circle', x: X(x01), r }), along = (x01, half) => ({ k: 'strip', x0: X(x01) - half, x1: X(x01) + half });
+  const spit = [circ(0.6, 450), circ(0.7, 450), circ(0.8, 450)], lineAt = (x01, dir) => ({ k: 'line', x0: X(x01) - dir * 1200, y0: 0, x1: X(x01) + dir * 1200, y1: 0, w: 0 });
+  for (const [boss, wp, recs, markers, form] of [
+    ['cratermaw', 'regolith_spit', [], spit, 'phase 1'], ['cratermaw', 'regolith_spit', [ph(2)], spit, 'phase 2 (the Moon Slam\'s substitute)'], ['cratermaw', 'regolith_spit', [ph(3)], spit, 'phase 3 (the Undermine\'s substitute)'],
+    ['cratermaw', 'orbital_drill', [merge], [{ k: 'beam', x: X(0.3), w: 600 }], 'the mega form'],
+    ['cratermaw', 'drill_charge', [], [along(0.2, 1100)], 'phase 1'], ['cratermaw', 'drill_charge', [merge], [along(0.2, 1100)], 'the mega form in phase 1'],
+    ['cratermaw', 'moon_slam', [ph(2)], [{ k: 'circle', x: 23340, r: 1100 }], 'phase 2'], ['cratermaw', 'undermine', [ph(3)], [circ(0.3, 700)], 'phase 3'],
+    ['cratermaw', 'crown_grinder', [merge], [along(0.3, 1300)], 'the mega form'],
+    ['scorpion', 'shard_volley', [], [along(0.2, 1000)], 'phase 1'], ['scorpion', 'shard_volley', [merge], [along(0.2, 1000)], 'the mega form in phase 1'],
+    ['scorpion', 'stinger_laser', [ph(2)], [lineAt(0.3, 1)], 'phase 2'], ['scorpion', 'stinger_laser', [ph(3)], [lineAt(0.3, 1)], 'phase 3 (the Ceiling Drop\'s substitute)'],
+    ['scorpion', 'stinger_laser', [ph(2), merge], [lineAt(0.3, 1)], 'the mega form in phase 2'],
+    ['scorpion', 'ceiling_drop', [ph(3)], [circ(0.4, 1000)], 'phase 3'],
+    ['scorpion', 'twin_stinger_beams', [merge], [lineAt(0.3, 1), lineAt(0.7, -1)], 'the mega form'], ['scorpion', 'claw_mortar', [merge], [circ(0.3, 700), circ(0.7, 700)], 'the mega form'],
+  ]) {
+    const m = moveOf(boss, recs, wp, markers);
+    seen(boss, wp, m);
+    assert.ok(m > 0.01, `the ${boss}'s ${wp} in ${form} plays no beat (its parts move ${m.toFixed(4)})`);
+  }
+  // Every boss weapon of the server's is measured, and is in MOVES exactly when it moves the body or
+  // turns a part's frame in some form (over 0.01 of the frame or rad); one that moves nothing measures
+  // 0 and stays out (the Warden's Shadow Meteors), and none lies in between.
+  for (const boss of MOVED) {
+    for (const wp of Object.keys(WEAPONS).filter((w) => WEAPONS[w].boss === boss)) {
+      const m = (measured[boss] || {})[wp];
+      assert.ok(m !== undefined, `the ${boss}'s ${wp} is never measured`);
+      assert.ok(m > 0.01 || m === 0, `the ${boss}'s ${wp} moves it ${m} at most, neither a beat nor nothing`);
+      assert.equal(MOVES[wp] === true, m > 0.01, `the ${boss}'s ${wp} moves it ${m.toFixed(4)} at most, so it is ${m > 0.01 ? '' : 'not '}in MOVES`);
+    }
   }
 });
 
@@ -1405,8 +1470,9 @@ t('a phase change never cuts a thrown attack\'s beat', () => {
 // ---- 14. at one moment, an attack that moves the body goes first (the framework's recordEvents) --
 // A Drill Charge and a Regolith Spit read at the same moment, the spit first:
 // the drill takes the body (and the arms) and the spit, thrown only while
-// the body is free, is not laid; so the poses are the drill's alone, from a
+// the arms are free, is not laid; so the poses are the drill's alone, from a
 // trundle (the drill's beat blends its arms from the trundle's, not a spit's).
+// Both are in MOVES since ruling C9-F10: the body attack still goes first.
 t('at one moment an attack that moves the body goes first', () => {
   const t0 = START + 800;
   const rec = (id, weapon, markers) => ({ kind: 'atk', a: { id, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: id, targets: ['aa'] } });
@@ -1437,10 +1503,12 @@ t('the Hydra\'s beats are its art\'s, where the art shows one case', () => {
   }
   const both = H(scriptOf('hydra', [rec('neon_darts', t0, [strip(0.15), strip(0.85)])]), at);
   assert.ok(fires(both.heads[0]) && fires(both.heads[2]) && Math.abs(both.yaw) < 1e-12, 'darts at both sides: both side heads fire and the body does not turn');
-  // thrown only while the body is free (the framework's rule): darts in a phase change's move are not shown
-  const busy = scriptOf('hydra', [{ kind: 'phase', phase: 2, at: t0 - 500 }, rec('neon_darts', t0, [strip(0.75)])]);
+  // darts thrown in a phase change's move play over it (ruling C9-F11; test 19 holds every boss to it):
+  // nothing changes before the record, and the side head on the strip's side fires at the impact
+  const moving = scriptOf('hydra', [{ kind: 'phase', phase: 2, at: t0 - 500 }, rec('neon_darts', t0, [strip(0.75)])]);
   const alone = scriptOf('hydra', [{ kind: 'phase', phase: 2, at: t0 - 500 }]);
-  for (let tm = t0; tm < at + 1000; tm += 25) assert.deepEqual(plain(artPoseAt(busy, tm)), plain(artPoseAt(alone, tm)), `darts in the transition move change the pose at ${tm - t0} ms`);
+  for (let tm = t0 - 500; tm < t0; tm += 25) assert.deepEqual(plain(artPoseAt(moving, tm)), plain(artPoseAt(alone, tm)), `darts in the transition move change the pose ${t0 - tm} ms before the record`);
+  assert.ok(H(moving, at).heads.some(fires) && !H(alone, at).heads.some(fires), `darts in the transition move: no head fires at the impact (${H(moving, at).heads.map((q) => q.jaw)})`);
   const p2 = { kind: 'phase', phase: 2, at: START };    // its loop from START + 2 s
   for (const [dt, head] of [[3000, 0], [8500, 2]]) {
     const s = scriptOf('hydra', [p2, rec('neon_darts', START + 2000 + dt, [strip(0.5)])]);
@@ -1789,6 +1857,103 @@ t('a Warden attack thrown in a phase change\'s move plays its beat over it', () 
     assert.ok(artPoseAt(s, t0 + 1000).face === -1, `phase 2 ${dt} ms after Sunfire Orbs facing left: the beat does not hold the face left`);
     assert.ok(turn < 0.03 && wst < 0.002 && rot <= 0.1451, `phase 2 ${dt} ms after Sunfire Orbs facing left: its face or head turns ${turn.toFixed(4)} in 2 ms at ${at - t0} ms after the record (a joint ${wst.toFixed(5)}, an arm ${rot.toFixed(4)} rad)`);
   }
+});
+
+// ---- 19. a thrown attack in a phase change's move plays its beat over it, every boss (C9-F11) -----
+// A move does not make the limbs busy (ruling C9-F11): an attack thrown in a phase change's move plays
+// its beat over the move, as one thrown in a loop does. The server starts none in its own 2 s calm
+// (fight.js transitionEnd), but the client's move starts when the body is free (a body beat delays
+// it), so the server's next attack can come while the client's move plays: Cratermaw's second case is
+// that one. Each case throws one in the move (the Warden's are test 18's) and checks, against the
+// move alone: nothing changes before the record; the beat plays over the move; the body keeps to the
+// move's path; the beat ends and the boss is the move's and its loop's again; no limb snaps (a 2 ms
+// step of a part's frame over the move's own step by more than 0.02 rad must be a swing, at most 0.02
+// rad in any 0.1 ms, as test 13's rule; the steps where the beat switches on and off are left out:
+// those are the art's own act switches, a Shard Volley's guard, a Stinger Laser's claws letting go,
+// Chain Lightning's flare, which its loops show too). The Hydra's heads blasting off their necks in
+// the move into phase 3 are flying heads, whose drawn frame turns fast where a head points along the
+// view: they are held to their own 3D pitch and heading (wp, whd) instead, no 2 ms step more than
+// 0.02 rad over the move's own (the step they leave their necks in is held by the rule above). A body
+// beat still takes the limbs, as before: while Cratermaw is burrowed in an Undermine its arms are the
+// Undermine's and a Regolith Spit thrown then is not shown, and Chain Lightning thrown in the mega
+// form's Railstorm beat is not shown either.
+t('a thrown attack fired in a phase change\'s move plays its beat over it, every boss', () => {
+  const rec = (weapon, t0, markers) => ({ kind: 'atk', a: { id: t0, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: 1, targets: ['aa'] } });
+  const circ = (x01, r) => ({ k: 'circle', x: X(x01), r }), along = (x01, half) => ({ k: 'strip', x0: X(x01) - half, x1: X(x01) + half });
+  const spit = [circ(0.6, 450), circ(0.7, 450), circ(0.8, 450)], p2 = { kind: 'phase', phase: 2, at: START };
+  const drill = rec('drill_charge', START + 1000, [along(0.2, 1100)]);
+  const json = (a) => JSON.stringify(plain(a));
+  for (const [name, boss, base, phase, at, weapon, markers, dt] of [
+    ['Cratermaw\'s Regolith Spit 1 s into the move to phase 2', 'cratermaw', [], 2, START + 2000, 'regolith_spit', spit, 1000],
+    ['Cratermaw\'s spit at the server\'s calm end, the move held by a Drill Charge', 'cratermaw', [drill], 2, START + 1500, 'regolith_spit', spit, TRANSITION_MS],
+    ['the Scorpion\'s Shard Volley 1 s into the move to phase 2', 'scorpion', [], 2, START + 2000, 'shard_volley', [along(0.2, 1000)], 1000],
+    ['the Scorpion\'s Stinger Laser 1 s into the move to phase 3', 'scorpion', [p2], 3, START + 20000, 'stinger_laser', [line(0.3, 1)], 1000],
+    ['the Hydra\'s Neon Darts 1 s into the move to phase 2', 'hydra', [], 2, START + 2000, 'neon_darts', [along(0.75, 900)], 1000],
+    ['the Hydra\'s Glitch Missiles 1 s into the move to phase 3, over the blast-off', 'hydra', [p2], 3, START + 8000, 'glitch_missiles', [circ(0.15, 800), circ(0.8, 800)], 1000],
+    ['the Hydra\'s EMP Pulse 0.3 s into the move to phase 3', 'hydra', [p2], 3, START + 8000, 'emp_pulse', [along(0.5, 1500)], 300],
+    ['Stormwing\'s Broadside (a far lane\'s) 1 s into the move to the sky raid', 'stormwing', [], 2, START + 2000, 'broadside', fan(-1.5), 1000],
+    ['Stormwing\'s Chain Lightning 1 s into the move to phase 3', 'stormwing', [p2], 3, START + 20000, 'chain_lightning', [{ k: 'chain', h: 'aa' }], 1000],
+  ]) {
+    const ph = { kind: 'phase', phase, at }, only = scriptOf(boss, [...base, ph]), r = rec(weapon, at + dt, markers);
+    const both = scriptOf(boss, [...base, ph, r]), t0 = r.a.t0, impactAt = r.a.impactAt;
+    // the move: its first and last moment with the move's own run (a Drill Charge holds it)
+    const held = scriptOf(boss, base), bare = (p) => JSON.stringify({ ...p, phase: 0 });
+    let g0 = null;
+    for (let tm = at; tm < at + 8000 && g0 === null; tm += 2) if (bare(poseAt(only, tm)) !== bare(poseAt(held, tm))) g0 = tm - 2;
+    assert.ok(g0 !== null && t0 > g0, `${name}: the record comes before the move`);
+    const g1 = g0 + TRANSITION_MS;
+    assert.ok(t0 < g1, `${name}: the record comes ${t0 - g1} ms after the move`);
+    let played = 0, last = null, body = 0, worst = 0, swings = 0, fine = 0, head3d = 0;
+    let pb = null, po = null, hb = null, ho = null;
+    const flying = (A) => (boss === 'hydra' && A.pose && A.pose.heads ? A.pose.heads : null);
+    for (let tm = at - 200; tm <= t0 + 8000; tm += 2) {
+      const A = artPoseAt(both, tm), Q = artPoseAt(only, tm), same = json(A) === json(Q);
+      if (tm < t0) assert.deepEqual(plain(A), plain(Q), `${name}: the pose changes ${t0 - tm} ms before the record`);
+      if (!same) { last = tm; if (tm < g1) played++; }
+      const b = poseAt(both, tm), o = poseAt(only, tm);
+      body = Math.max(body, Math.abs(b.x01 - o.x01), Math.abs(b.y01 - o.y01));
+      const edge = (tm >= t0 && tm <= t0 + 2) || (last !== null && tm === last + 2 && same);
+      const hB = flying(A), hO = flying(Q);
+      if (pb && !edge) for (const part of PARTS[boss].filter((n) => n !== 'body')) {
+        const i = PARTS.hydra.indexOf(part) - 1;
+        if (hB && hb && hB[i] && hB[i].off && hb[i].off) continue;   // a flying head: held in 3D below (its blast-off step here)
+        const d = angle(b.parts[part].rot, pb.parts[part].rot), dO = angle(o.parts[part].rot, po.parts[part].rot);
+        if (dO > 0.05) continue;                                   // the move's own snap
+        const over = d - dO;
+        if (over > 0.02) {
+          let m = 0;
+          for (let k = 1; k <= 20; k++) m = Math.max(m, angle(poseAt(both, tm - 2 + k * 0.1).parts[part].rot, poseAt(both, tm - 2 + (k - 1) * 0.1).parts[part].rot));
+          assert.ok(m <= 0.02, `${name}: the ${part} snaps ${m.toFixed(4)} rad in 0.1 ms at ${tm - t0} ms after the record (${over.toFixed(4)} rad in 2 ms over the move's own)`);
+          swings++; fine = Math.max(fine, m);
+        } else worst = Math.max(worst, over);
+      }
+      if (hB && hb && !edge) for (let i = 0; i < hB.length; i++) {
+        if (!hB[i].off || !hb[i].off) continue;
+        for (const f of ['wp', 'whd']) {
+          const over = angle(hB[i][f], hb[i][f]) - angle(hO[i][f], ho[i][f]);
+          head3d = Math.max(head3d, over);
+          assert.ok(over <= 0.02, `${name}: head ${i}'s ${f} steps ${over.toFixed(4)} rad in 2 ms over the move's own at ${tm - t0} ms after the record`);
+        }
+      }
+      pb = b; po = o; hb = hB; ho = hO;
+    }
+    assert.ok(played > 10, `${name}: the beat never plays over the move (${played} steps)`);
+    assert.ok(last !== null && last < impactAt + 3000, `${name}: the beat never ends (still at ${last === null ? null : last - impactAt} ms after the impact)`);
+    assert.ok(body < 0.01, `${name}: the beat carries the body ${body.toFixed(4)} off the move's path`);
+    note(`${name}: plays ${played * 2} ms of the move, ends ${last - impactAt} ms after the impact; the body at most ${body.toFixed(4)} off the move's; a limb's 2 ms step at most ${worst.toFixed(4)} rad over the move's (${swings} swings, at most ${fine.toFixed(4)} rad in 0.1 ms)${boss === 'hydra' ? `; a flying head's pitch or heading ${head3d.toFixed(4)} rad` : ''}`);
+  }
+  // while an Undermine has Cratermaw burrowed, a Regolith Spit thrown then is not shown (as before)
+  const p3 = { kind: 'phase', phase: 3, at: START }, u0 = START + 5000;
+  const under = { kind: 'atk', a: { id: 1, weapon: 'undermine', t0: u0, markerAt: u0, impactAt: u0 + 4000, markers: [circ(0.3, 700)], seed: 1, targets: ['aa'], track: [{ h: 'aa', lockAt: u0 + 2500 }] } };
+  const lock = { kind: 'atk', a: { ...under.a, lockAt: u0 + 2500 } };
+  const alone = scriptOf('cratermaw', [p3, under, lock]), sp = rec('regolith_spit', u0 + 1500, spit);
+  assert.ok(poseAt(alone, sp.a.t0).hidden, 'not burrowed when the spit comes');
+  const withSpit = scriptOf('cratermaw', [p3, under, lock, sp]);
+  for (let tm = u0; tm < u0 + 10000; tm += 5) assert.deepEqual(plain(artPoseAt(withSpit, tm)), plain(artPoseAt(alone, tm)), `a spit thrown while burrowed changes the pose at ${tm - sp.a.t0} ms`);
+  const merge = { kind: 'mega', at: START }, rail = rec('railstorm', START + 10000, [circ(0.8, 650)]), chain = rec('chain_lightning', rail.a.impactAt + 100, [{ k: 'chain', h: 'aa' }]);
+  const railOnly = scriptOf('stormwing', [merge, rail]), railChain = scriptOf('stormwing', [merge, rail, chain]);
+  assert.notEqual(json(artPoseAt(railOnly, chain.a.t0)), json(artPoseAt(scriptOf('stormwing', [merge]), chain.a.t0)), 'the Railstorm\'s beat is over when the Chain Lightning comes');
+  for (let tm = rail.a.t0; tm < chain.a.impactAt + 3000; tm += 5) assert.deepEqual(plain(artPoseAt(railChain, tm)), plain(artPoseAt(railOnly, tm)), `Chain Lightning thrown in the Railstorm's beat changes the pose at ${tm - chain.a.t0} ms`);
 });
 
 process.exit(failed ? 1 : 0);
