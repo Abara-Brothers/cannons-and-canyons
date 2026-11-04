@@ -2767,6 +2767,18 @@ IMPL.stormwing = (() => {
     for (let i = 0; i < 64; i++) { const m = (lo + hi) / 2; if (stripMid(m) < xc) lo = m; else hi = m; }
     return (lo + hi) / 2;
   }
+  // The shift kept with the record it was solved for (C9d fix round 1): each new record rebuilds the
+  // plan from the first record, and a solve is 66 strips of four rigs, so without it a long sky raid
+  // would solve every run again at each record. runShift is pure in xc, so a kept shift is the one it
+  // would solve again; a record whose strip is not the one its shift was solved for is solved again.
+  const shifts = new WeakMap();   // attack record -> {xc, D}
+  function shiftOf(a, xc) {
+    const hit = shifts.get(a);
+    if (hit && hit.xc === xc) return hit.D;
+    const D = runShift(xc);
+    shifts.set(a, { xc, D });
+    return D;
+  }
 
   // ---- the plan -------------------------------------------------------------------------------
   // The records laid out as runs, in time order, each until the next starts:
@@ -2920,7 +2932,7 @@ IMPL.stormwing = (() => {
   // without the body, as a body beat with no time left does (null).
   function warpRun(ctx, a, g0) {
     const run = runAt(ctx.runs, g0), tau0 = clockOf(run, g0);
-    const m = a.markers[0], D = runShift(x01Of(m.k === 'strip' ? (m.x0 + m.x1) / 2 : m.x));
+    const m = a.markers[0], D = shiftOf(a, x01Of(m.k === 'strip' ? (m.x0 + m.x1) / 2 : m.x));
     const taui = tau0 + wrap(RUN.ai + D - tau0, 12), gi = a.impactAt;
     const sigma = (taui - tau0) / ((gi - g0) / 1000);
     if (sigma > 12 / ((a.impactAt - a.t0) / 1000)) return null;

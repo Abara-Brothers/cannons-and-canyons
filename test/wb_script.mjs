@@ -923,6 +923,49 @@ t('the boss never jumps', () => {
     assert.ok(wst < 0.005, `${n} player(s), a run every ${gap} ms: Stormwing moves ${wst.toFixed(5)} of the frame in 2 ms at ${at - START} ms`);
     note(`Stormwing's Carpet Bomb runs every ${gap} ms: at most ${wst.toFixed(5)} of the frame in 2 ms`);
   }
+
+  // A long sky raid at the same cadence (C9d fix round 1). Each new record rebuilds the plan from
+  // every record before it, so a run's shift along the loop (runShift: 66 strips of four rigs) is
+  // solved once per record and kept with it: a rebuild late in the raid costs no more than a fresh
+  // script's first run (each a median of 10, so the machine's speed cancels out), and gives the
+  // poses a script fed fresh copies of the same records gives.
+  {
+    const gap = Math.max(attackInterval(2, BOSSES.stormwing.level, 16, TUNING), WEAPONS.carpet_bomb.leadMs + ATTACK_GAP_MS);
+    const xs = [0.25, 0.75, 0.2, 0.8, 0.5, 0.15, 0.85, 0.4, 0.6, 0.3, 0.1333, 0.8667];
+    const bomb = (i) => {
+      const t0 = START + TRANSITION_MS + 3000 + i * gap, x = xs[i % xs.length];
+      return { kind: 'atk', a: { id: i + 1, weapon: 'carpet_bomb', t0, markerAt: t0, impactAt: t0 + WEAPONS.carpet_bomb.leadMs, markers: [{ k: 'strip', x0: X(x) - 1600, x1: X(x) + 1600 }], seed: i, targets: ['aa'] } };
+    };
+    const N = 60, K = 10, p2 = { kind: 'phase', phase: 2, at: START };
+    const med = (v) => v.slice().sort((p, q) => p - q)[v.length >> 1];
+    const long = scriptOf('stormwing', [p2]), recs = [p2], late = [], first = [];
+    for (let i = 0; i < N; i++) {
+      const r = bomb(i);
+      recs.push(r);
+      applyRecord(long, r);
+      const c = performance.now();
+      artPoseAt(long, r.a.t0);
+      if (i >= N - K) late.push(performance.now() - c);
+    }
+    for (let i = 0; i < K; i++) {
+      const one = scriptOf('stormwing', [p2, bomb(N - K + i)]);
+      const c = performance.now();
+      artPoseAt(one, START);
+      first.push(performance.now() - c);
+    }
+    assert.ok(med(late) < 4 * med(first), `a plan rebuild after ${N} Carpet Bomb runs takes ${med(late).toFixed(3)} ms, against ${med(first).toFixed(3)} ms for a fresh script's first run: each rebuild re-solves every run`);
+    const fresh = scriptOf('stormwing', structuredClone(recs));
+    for (const r of recs.slice(1)) for (const tm of [r.a.t0, r.a.t0 + 700, r.a.impactAt, r.a.impactAt + 1500]) assert.deepEqual(poseAt(fresh, tm), poseAt(long, tm), `fresh copies of the records give another pose at ${tm - START} ms`);
+    // a guard (the server sends copies, RL-7): a record's strip changed in place, then a new record
+    // read, flies that run to the new strip, as fresh copies do
+    const moved = recs[5].a, last = bomb(N), was = poseAt(long, moved.impactAt);
+    moved.markers[0].x0 += 3000; moved.markers[0].x1 += 3000;
+    recs.push(last); applyRecord(long, last);
+    const again = scriptOf('stormwing', structuredClone(recs)), now = poseAt(again, moved.impactAt);
+    assert.ok(Math.abs(now.x01 - was.x01) > 0.05, `the moved strip moves the run (${was.x01.toFixed(4)} -> ${now.x01.toFixed(4)})`);
+    assert.deepEqual(poseAt(long, moved.impactAt), now, 'a strip changed in place keeps the shift solved for the old strip');
+    note(`a plan rebuild after ${N} Carpet Bomb runs: ${med(late).toFixed(3)} ms (a fresh script's first run ${med(first).toFixed(3)} ms)`);
+  }
 });
 
 // ---- 11. the mega form stays on the centre stage (spec 3.0) ----------------------------------
