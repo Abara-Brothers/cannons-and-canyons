@@ -1,4 +1,4 @@
-// The World Boss boss script (spec 5.8; Plan C task C9, rulings C9-F1..F6,
+// The World Boss boss script (spec 5.8; Plan C task C9, rulings C9-F1..F11,
 // RL-6, RL-7, RL-40).
 //
 // The boss's pose as a pure function of time and the fight's own records:
@@ -50,14 +50,17 @@
 //             half the hydra's height above its roof when coiled, at the
 //             head of the body on the cable run); Stormwing's hip, its body
 //             frame's origin (the rig's Mb3: 50 + alt frame units above its
-//             ground point, the bob included), as drawn.
+//             ground point, the bob included), as drawn; the Warden's hips'
+//             (0, -50, 0), half way up its standing height (the waddle's sway
+//             and the slam's squash in it), as drawn.
 //   r01       half the body height over the frame height: heightPx / 2 / h.
 //   facing    1 or -1: the side of the boss nearest the viewer (the rig's
 //             near flank; the Scorpion's +z, its left, gives 1), which flips
 //             as a turn passes the front view; the Hydra's the side its yaw
 //             turns it to (poseS's face: -1 for a yaw below 0); Stormwing's
 //             +z flank (its left) gives 1, the flank its chest turbine (the
-//             weak spot) shows on.
+//             weak spot) shows on; the Warden's the side it faces (its face
+//             above 0: the module's own switch of its leading arms, mw < 0.5).
 //   plane     'behind' while the art draws the boss behind the play terrain
 //             (the Scorpion on the cave's wall and roof, its s.back), else
 //             'play'. Hit where it is drawn: the parts are as projected.
@@ -75,7 +78,13 @@
 //             'idle' throughout) names its shape before the act: 'cable-'
 //             while its body is on the cable run (blend 0.5 or more),
 //             'swarm-' while its heads fly; the Overlord's is 'mega-' alone.
-//             Stormwing's is its act ('fly' all the sky raid long).
+//             Stormwing's is its act ('fly' all the sky raid long). The
+//             Warden's views pose it with weights, never an act: its act is
+//             read from them as its module's actPose names them (an attack's
+//             weights 'attack'; the halo's spread, the raised arms and the
+//             Titan's reach 'special'; a walk or a turn 'move'; the levitation
+//             'fly'; else 'idle'), and its key is that act ('mega-' before it
+//             in the Titan).
 //   parts     one frame per part (PARTS), the C9/C10 contract C10's qaPart
 //             inverts: origin = the part's joint projected as drawn (x01,
 //             y01); rot = the canvas angle (y down, atan2(dy, dx)) of the
@@ -115,6 +124,13 @@
 //                 bone shoulder -> wrist (Wr3). Where a wing points along the
 //                 view (the sky raid's turns through its front and back) its
 //                 bone's projection is short and its rot swings fast.
+//               The Warden (figPt's perspective factor at the joint, its own
+//                 per figure) body: joint the hips' (0, -50, 0), bone up to
+//                 (0, -100, 0); arm1 / arm2 / arm3 / arm4 (the rig's UL, UR,
+//                 LL, LR: upper and lower, on its -x / +x side): joint the
+//                 shoulder, bone shoulder -> hand. The Titan's middle pair
+//                 (its great relic arms, ML and MR) has no part of its own:
+//                 it rides in the body's volumes (ruling C9-F4's four arms).
 // artPoseAt gives the pose the module draws, in its own field names.
 // Cratermaw: x01 / groundY01 for the ground point (frame fractions) and alt
 // in tank heights; the drawing side adds x = x01 w, groundY = groundY01 h,
@@ -137,8 +153,12 @@
 // views' draw state s, x01 / groundY01 for the ground point, alt in hover
 // units (as the module has it), vx in tank heights a second, the Broadside
 // barrels aimed at the world frame (below); the drawing side adds x = x01 w,
-// groundY = groundY01 h, vx x u, u, hp and reduced. C10's pixel test draws
-// them.
+// groundY = groundY01 h, vx x u, u, hp and reduced. The Warden: its views'
+// draw state s (sceneS, titanS), x01 / groundY01 for the ground point
+// (groundY01 a fraction of the craned arena's height, as its temple camera
+// frames it), alt in tank heights, its pose weights, t the fight's clock; the
+// drawing side adds x = x01 w, groundY = groundY01 h, alt x u, u, hp and reduced.
+// C10's pixel test draws them.
 //
 // ---- The choreography (ruling C9-F2) ----------------------------------------------------------
 // The approved views are fixed-time demo loops; the fight has records. The
@@ -280,11 +300,36 @@
 // sky raid's start (its left end, going right) or the Storm Crown's (hovering
 // over the citadel), the wing beat's pace carried from hovering to flight.
 //
-// ---- Bosses moved so far ----------------------------------------------------------------------
-// Cratermaw (C9a), the Crystal Scorpion (C9b), the Neon Hydra (C9c) and
-// Stormwing (C9d). The Warden is moved by C9e (ruling C9-F6); until then
-// createScript throws for it, so no fight can stand on a boss whose poses
-// are not the approved ones.
+// The Eclipse Warden (C9e): its loops are its views' (phase 1 walking the
+// dais between its two spots and turning to face each flank, phase 2's
+// figure-eight swinging toward the camera and away, Totality's smaller loop
+// with its arms raised, the Titan swaying on its tiers), each attack beat held
+// as a stand. Every attack is an overlay: its weights (and the face it holds)
+// are read from its view's own choreography at the beat's art time,
+// time-scaled into [t0, impactAt], while the loop plays on under it, as the
+// approved views play their walks and turns over their beats' edges; so no
+// attack carries the body along its path. The Sunfire Orbs and the Black Sun
+// turn it to face their side and back (below); the Temple Stomp, the Corona
+// Flare and the Sun Chakrams face nowhere (both flanks); the Shadow Meteors
+// play no beat. The Titan throws its phase's weapons too (spec 3.0). An
+// attack thrown in a phase change's move plays its beat over the move (ruling
+// C9-F11: a move does not make the limbs busy), and a beat's glow rides over
+// the pose under it.
+// DERIVED: the Sunfire Orbs at the side it does not face (the art throws each
+// volley at the side it faces): it turns first at phase 1's own turn rate,
+// its head leading, and turns back after the beat; at several targets, at the
+// side it faces; a Temple Stomp or Sunfire Orbs over a walk or a turn; a Black
+// Sun at the right flank (the art's turn, to the right); the Titan's Sunfire
+// Orbs (the Black Sun's beat, no Black Sun forming), Corona Flare (its arms'
+// reach for the halo's spread) and Temple Stomp; the Sun Chakrams (no approved
+// choreography: its arms flare out as the fusion's reveal flares them); and
+// the phase changes: an eased blend into the next view's loop start (the
+// levitation lifting it off the dais). These go to the owner at G1.
+//
+// ---- Bosses moved ----------------------------------------------------------------------------
+// All five: Cratermaw (C9a), the Crystal Scorpion (C9b), the Neon Hydra (C9c),
+// Stormwing (C9d) and the Eclipse Warden (C9e), each from its module's P2
+// checkpoint (ruling C9-F6).
 
 import { WB_FX, WB_FW, WB_H, ENTRANCE_MS, TRANSITION_MS, MERGE_MS, BOSSES } from './wb-const.js';
 import { groundY01 } from './arena-ground.js';
@@ -313,18 +358,22 @@ const deepFreeze = (v) => {
 // pitches it to fire (the act's own pitch), its Railstorm turns the mega form
 // to face its first circle, and its Chain Lightning throws its head up with
 // the wings flared (the act special): each turns the body's or the wings'
-// frames. Its Carpet Bomb (the minimum) flies the run. C9e adds any the
-// Warden's art shows.
+// frames. Its Carpet Bomb (the minimum) flies the run. The Warden's art adds
+// five (C9e; test 4 measures each): its Sunfire Orbs charge and throw the arms
+// (turning it to face their side where it faces away), its Temple Stomp lifts a
+// leg and slams the body down, its Corona Flare spreads the arms, the Titan's
+// Black Sun turns it to the flank and launches, its Sun Chakrams flare the arms.
+// Its Shadow Meteors move nothing (the arms stay raised in Totality's stance).
 export const MOVES = Object.freeze({
   drill_charge: true, moon_slam: true, undermine: true, crown_grinder: true,
   ceiling_drop: true, emp_pulse: true, carpet_bomb: true,
   neon_darts: true, laser_grid: true, glitch_missiles: true,
   broadside: true, chain_lightning: true, railstorm: true,
+  sunfire_orbs: true, temple_stomp: true, corona_flare: true, black_sun: true, sun_chakrams: true,
 });
 
-// The parts that move on their own (spec 5.8; ruling C9-F4). Cratermaw's, the
-// Scorpion's, the Hydra's and Stormwing's are placed below; the Warden's are
-// named by the ruling's list and placed by C9e.
+// The parts that move on their own (spec 5.8; ruling C9-F4), each boss's placed
+// below.
 export const PARTS = deepFreeze({
   cratermaw: ['body', 'armR', 'armL'],
   scorpion: ['body', 'tail', 'clawL', 'clawR'],
@@ -380,7 +429,7 @@ const plans = new WeakMap();     // script -> {n, plan}
 
 export function createScript({ bossId, seed, openAt }, records = null) {
   if (!Object.prototype.hasOwnProperty.call(BOSSES, bossId)) throw new RangeError(`boss-script: unknown boss ${String(bossId)}`);
-  if (!IMPL[bossId]) throw new RangeError(`boss-script: the ${bossId}'s poses are not moved into the boss script yet (task C9e, ruling C9-F6)`);
+  if (!IMPL[bossId]) throw new RangeError(`boss-script: the ${bossId}'s poses are not in the boss script`);
   if (!finite(openAt)) throw new TypeError(`boss-script: openAt is a time in ms, not ${String(openAt)}`);
   const script = {
     bossId, seed, openAt,
@@ -469,7 +518,7 @@ export function poseAt(script, tMs) {
   const a = artPoseAt(script, tMs);
   const d = IMPL[script.bossId].derive(a);
   return {
-    x01: d.x01, y01: d.y01, r01: d.r01, facing: d.facing, act: a.act, phase: a.phase, size: sizeAt(script, frozen(script, tMs)), mega: a.mega,
+    x01: d.x01, y01: d.y01, r01: d.r01, facing: d.facing, act: d.act !== undefined ? d.act : a.act, phase: a.phase, size: sizeAt(script, frozen(script, tMs)), mega: a.mega,
     plane: d.plane, hidden: d.hidden, parts: d.parts, key: d.key,
   };
 }
@@ -3074,6 +3123,792 @@ IMPL.stormwing = (() => {
     const { R, C, zf, sgn } = placed(a);
     const w = C.P(ap3(R.Mb3, [15, 1, sgn * 14.2]));
     return { x01: w.x / FW, y01: w.y / FH, r01: (12.5 * R.K * w.s * Math.sqrt(Math.max(0.3, Math.abs(zf)))) / FH, exposed: false };
+  }
+  return { plan, art, derive, weak };
+})();
+
+// ======================================================================================
+// THE ECLIPSE WARDEN (C9e): moved from boss-warden.js (P2 checkpoint, sha1
+// 18e06acb36bada952a061b8102aa38962a375834; line numbers are that file's). Its
+// views pose it with the s a bare draw / drawMega takes (sceneS :2512-2516,
+// titanS :3396-3399): its ground point in the pixels of the temple camera,
+// which cranes up (the arena drawn at 874 x hV, hV >= 402, its top on the
+// frame's top: craneFrame), pose weights (makeQ) and its altitude in pixels; so
+// does this, with the views' own geometry, and then hands the pose over in frame
+// fractions (ruling C9-F1): x01 = x / w and groundY01 = groundY / hV exactly (a
+// fraction of the craned arena: the crane is the fight camera's), alt in tank
+// heights of the view. The rig, makeQ, titanQ, the views' choreography (their
+// bossAt / titanAt), the ground, the crane and the Corona Flares' flight are
+// moved as they are; this file adds only how the records lay them out. The legs,
+// the halo, the relics, the light and the damage are the drawing's.
+// ======================================================================================
+IMPL.warden = (() => {
+  const ARENA = BOSSES.warden.arena;
+  const x01Of = (x) => (x - WB_FX) / FW;
+
+  // ---- the module's maths (:77, 83-84, 99-103), as they are; its c01, clamp, lerp and sm are the boss
+  // script's c01, clamp, lerp and ease, the same functions ----
+  const TAU = Math.PI * 2;
+  const sm = ease;
+  const SIZE_MUL = { S: 1, M: 1.15, L: 1.3 };
+  const BOSS_S = 4.0, MEGA_X = 8.0, MEGA_CAM = 0.8125, MINION_X = 1.3;
+  const battleU = (w, h) => clamp(Math.min(h * 0.08, w * 0.0368), 6, 400);
+  const ramp = (t, a, b) => (b <= a ? (t >= b ? 1 : 0) : c01((t - a) / (b - a)));
+  const bump = (t, a, b, c, d) => sm(ramp(t, a, b)) * (1 - sm(ramp(t, c, d)));
+  const wrapT = (d, T) => ((d % T) + T) % T;
+  const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
+
+  // ---- the 3D engine (:277-300, 405): what places the rig ----
+  const F3 = 440, PITCH = 0.16;
+  const mI = () => [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  function mX(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; }
+  function mY(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; }
+  function mZ(a) { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; }
+  const mSc = (x, y, z) => [x, 0, 0, 0, y, 0, 0, 0, z];
+  function mM(A, B) {
+    return [A[0] * B[0] + A[1] * B[3] + A[2] * B[6], A[0] * B[1] + A[1] * B[4] + A[2] * B[7], A[0] * B[2] + A[1] * B[5] + A[2] * B[8],
+      A[3] * B[0] + A[4] * B[3] + A[5] * B[6], A[3] * B[1] + A[4] * B[4] + A[5] * B[7], A[3] * B[2] + A[4] * B[5] + A[5] * B[8],
+      A[6] * B[0] + A[7] * B[3] + A[8] * B[6], A[6] * B[1] + A[7] * B[4] + A[8] * B[7], A[6] * B[2] + A[7] * B[5] + A[8] * B[8]];
+  }
+  const mv = (M, x, y, z) => [M[0] * x + M[1] * y + M[2] * z, M[3] * x + M[4] * y + M[5] * z, M[6] * x + M[7] * y + M[8] * z];
+  // a transform = { m: 3x3, p: [x, y, z] }: local -> parent
+  const tf = (x, y, z, m) => ({ m: m || mI(), p: [x, y, z] });
+  function tM(A, B) { const q = mv(A.m, B.p[0], B.p[1], B.p[2]); return { m: mM(A.m, B.m), p: [q[0] + A.p[0], q[1] + A.p[1], q[2] + A.p[2]] }; }
+  function tP(A, x, y, z) { const q = mv(A.m, x, y, z); return [q[0] + A.p[0], q[1] + A.p[1], q[2] + A.p[2]]; }
+  const tMov = (A, x, y, z) => tM(A, tf(x, y, z));
+  // rotate about a pivot (px, py, pz) in A's local frame
+  const tPiv = (A, px, py, pz, m) => tM(tM(tMov(A, px, py, pz), { m, p: [0, 0, 0] }), tf(-px, -py, -pz));
+  const CAM0 = mX(-PITCH);
+
+  // ---- the rig (:550-595 the arm keyframes, :597-711 actPose and makeQ, :770-815 wardenRig) ----
+  const YAW = 0.76;                     // facing a side = a 3/4 view, ~44 degrees round
+  // Arm keyframes for a Warden FACING RIGHT (its near, leading side is body -x). [elbow, hand]
+  // in the torso frame. Facing left uses the mirror (blended through the turn, never snapped).
+  const SHOULDER3 = { UL: [-29, -66, 0], UR: [29, -66, 0], LL: [-24, -53, -5], LR: [24, -53, -5], ML: [-31, -58, -1], MR: [31, -58, -1] };
+  const KF3 = {
+    idle:   { UL: [[-46, -82, -1], [-34, -99, -11]], LL: [[-35, -43, 3], [-33, -29, 7]] },
+    hover:  { UL: [[-44, -77, 4], [-52, -90, 9]], LL: [[-38, -45, 5], [-42, -33, 9]] },
+    charge: { UL: [[-31, -90, 8], [-11, -110, 10]], LL: [[-35, -44, 6], [-30, -32, 10]] },
+    // the throw: the arm on the facing side swings round in front of the body and out toward the target
+    throw:  { UR: [[40, -78, 22], [31, -84, 50]], UL: [[-39, -85, -4], [-35, -101, -10]], LL: [[-39, -46, 8], [-44, -36, 12]], LR: [[36, -44, 0], [38, -31, 2]] },
+    spread: { UL: [[-47, -77, 3], [-63, -87, 5]], LL: [[-41, -52, 5], [-57, -50, 7]] },
+    raise:  { UL: [[-37, -90, 3], [-41, -115, 5]], LL: [[-39, -58, 7], [-50, -70, 9]] },
+    stomp:  { UL: [[-45, -83, 0], [-51, -99, 0]], LL: [[-39, -51, 5], [-48, -59, 7]] },
+    call:   { UL: [[-41, -94, 7], [-47, -116, 15]], LL: [[-47, -57, 12], [-62, -64, 22]] },
+    catch:  { LL: [[-42, -50, 14], [-40, -44, 30]] },
+    brace:  { UL: [[-47, -81, 9], [-52, -97, 15]], LL: [[-45, -49, 11], [-52, -40, 17]] },
+    // the Titan (and the fusion): six arms, the middle pair on the new sockets
+    tidle:  { UL: [[-49, -91, -2], [-36, -111, -10]], ML: [[-53, -62, 6], [-67, -71, 14]], LL: [[-41, -46, 6], [-36, -32, 12]] },
+    treach: { UL: [[-45, -96, 6], [-55, -118, 14]], ML: [[-57, -66, 12], [-78, -72, 22]], LL: [[-50, -52, 12], [-66, -50, 22]] },
+    tcharge:{ UL: [[-34, -104, 6], [-12, -128, 8]], ML: [[-57, -71, 8], [-73, -86, 12]], LL: [[-41, -46, 8], [-35, -32, 14]] },
+    tlaunch:{ UR: [[46, -90, 22], [34, -96, 54]], UL: [[-41, -101, -4], [-33, -120, -10]], MR: [[52, -66, 12], [62, -76, 26]], ML: [[-53, -62, 6], [-67, -71, 14]] },
+  };
+  // fill in the mirror arm of symmetric keys
+  for (const k in KF3) {
+    const F = KF3[k];
+    for (const [a, b] of [['UL', 'UR'], ['LL', 'LR'], ['ML', 'MR']]) {
+      if (F[a] && !F[b]) F[b] = F[a].map((p) => [-p[0], p[1], p[2]]);
+    }
+  }
+  const ARMS4 = ['UL', 'UR', 'LL', 'LR'], ARMS6 = ['UL', 'UR', 'ML', 'MR', 'LL', 'LR'];
+  const MIRROR = { UL: 'UR', UR: 'UL', LL: 'LR', LR: 'LL', ML: 'MR', MR: 'ML' };
+  function armSet(keys) { const o = {}; for (const k of keys) o[k] = { e: [0, 0, 0], h: [0, 0, 0] }; return o; }
+  // blend keyframe set F (facing right) into A by weight w; mw = 0 facing right .. 1 facing left
+  function blendKF(A, F, w, mw) {
+    if (!(w > 0.001) || !F) return;
+    for (const k in A) {
+      const src = F[k], srcM = F[MIRROR[k]];
+      if (!src && !srcM) continue;
+      for (let j = 0; j < 2; j++) {
+        const a = src ? src[j] : srcM[j].map((v, i) => (i ? v : -v));
+        const b = srcM ? [-srcM[j][0], srcM[j][1], srcM[j][2]] : a;
+        const p = j ? A[k].h : A[k].e;
+        for (let i = 0; i < 3; i++) p[i] = lerp(p[i], lerp(a[i], b[i], mw), w);
+      }
+    }
+  }
+
+  // Default pose weights for a bare draw(ctx, s) call, from s.act and s.t.
+  function actPose(s) {
+    const t = num(s.t, 0), act = s.act || 'idle', ph = s.phase === 2 || s.phase === 3 ? s.phase : 1;
+    if (act === 'move') return { walk: 1, phi: t * TAU * 1.1 };
+    if (act === 'fly') return { hover: 1 };
+    if (act === 'attack') {
+      const c = wrapT(t, 2.6);
+      return { charge: bump(c, 0, 0.3, 1.3, 1.42), orb: c < 1.4 ? ramp(c, 0.05, 1.3) : 0, throw: bump(c, 1.32, 1.42, 1.75, 2.3), hover: ph >= 2 ? 1 : 0 };
+    }
+    if (act === 'special') {
+      if (ph === 3) return { raise: 1, blaze: 1, hover: 1 };
+      const c = wrapT(t, 3.2);
+      return { spread: bump(c, 0, 0.6, 2.2, 3.0), blaze: bump(c, 0.2, 1.4, 1.7, 2.6), hover: ph === 2 ? 1 : 0 };
+    }
+    return { hover: 0 };
+  }
+  const stageOf = (hp) => (hp > 0.66 ? 1 : hp > 0.33 ? 2 : hp >= 0.1 ? 3 : 4);
+
+  // Everything the figure needs, from s (+ s.pose).
+  function makeQ(s, H) {
+    const t = num(s.t, 0), reduced = !!s.reduced, mo = reduced ? 0.45 : 1;
+    const phase = s.phase === 2 || s.phase === 3 ? s.phase : 1;
+    const w = Object.assign({}, s.pose || actPose(s));
+    const f = clamp(num(s.face, 1), -1, 1);
+    const hf = s.headFace != null ? clamp(num(s.headFace, f), -1, 1) : f;
+    const yaw = s.yaw != null ? num(s.yaw, 0) : f * YAW;
+    const hp = c01(num(s.hp, 1)), stage = stageOf(hp);
+    const titan = !!s.titan;
+    const hover = c01(num(w.hover, 0));
+    const walk = c01(num(w.walk, 0)), phi = num(w.phi, 0);
+    const st = c01(num(w.stomp, 0)), slam = c01(num(w.slam, 0));
+    const mw = sm((0.3 - f) / 0.6);                       // 0 facing right .. 1 facing left (smooth through the turn)
+    const flick = stage === 4 && !reduced ? 0.55 + 0.45 * Math.sin(t * 4.1) * Math.sin(t * 2.3 + 1) : 1;
+    const q = {
+      t, mo, reduced, phase, H, hp, stage, titan, mw, flick,
+      yaw, yawL: s.hipFace != null ? clamp(num(s.hipFace, f), -1, 1) * YAW : yaw,
+      eclipse: num(s.eclipse, phase === 3 ? 1 : phase === 2 ? 0.74 : 0.42),
+      blaze: c01(num(w.blaze, 0) + (phase === 3 ? 0.35 : 0)),
+      spin: t * 0.18 * mo + num(w.spinAdd, 0),
+      hover, walk, phi,
+      hit: reduced ? 0 : c01(num(s.hit, 0)),
+      orb: c01(num(w.orb, 0)),
+      expose: phase === 3 ? 1 : 0,
+      breathe: Math.sin(t * 1.7) * 0.8 * mo,
+      dim: stage === 3 ? 0.5 : stage === 4 ? 1 : 0,
+      haloScale: num(w.haloScale, 1),
+      panel: c01(num(w.panel, 0)),                       // the chest side panels slide open (fusion)
+      surge: c01(num(w.surge, 0)),                       // the power surge (fusion): every inlay blazes
+    };
+    // turn: the head leads; the torso twists between head and hips; the feet step round
+    q.headTw = (hf - f) * YAW * 0.9;
+    q.twist = num(w.twist, 0) + q.headTw * 0.25 + (mw > 0.5 ? 1 : -1) * c01(num(w.throw, 0)) * -0.22;
+    q.headTw -= q.twist;
+    q.nod = num(w.nod, 0) + 0.08 * c01(num(w.raise, 0) + num(w.call, 0)) - 0.05 * st;
+    q.bend = num(w.bend, 0) + 0.06 * st - 0.05 * c01(num(w.call, 0)) + 0.04 * c01(num(w.brace, 0));
+    // body offsets: the waddle sways the body over the planted leg; a slam squashes it.
+    q.bx = Math.sin(phi) * 1.6 * walk + num(w.bx, 0);
+    q.by = -Math.abs(Math.sin(phi)) * 1.3 * walk + 2.6 * slam - 1.2 * st + 2.4 * c01(num(w.brace, 0)) + num(w.by, 0);
+    // legs: ankles in the root frame
+    const step = num(w.walkDir, f >= 0 ? 1 : -1), sx = Math.cos(yaw) * step, sz = Math.sin(yaw) * step;
+    const A = 6 * walk, sL = Math.sin(phi), cL = Math.cos(phi);
+    let liftL = Math.max(0, cL) * 7 * walk, liftR = Math.max(0, -cL) * 7 * walk;
+    const ts = s.turnStep != null ? c01(num(s.turnStep, 0)) : -1;
+    if (ts >= 0) { liftL = Math.max(liftL, 6.5 * bump(ts, 0.06, 0.22, 0.32, 0.48)); liftR = Math.max(liftR, 6.5 * bump(ts, 0.5, 0.66, 0.76, 0.94)); }
+    liftL = Math.max(liftL, st * 17 * (1 - mw)); liftR = Math.max(liftR, st * 17 * mw);
+    const dang = Math.sin(t * 1.3 * mo) * 1.3;
+    q.ankL = [lerp(-15 + sx * A * sL, -11.5 + dang, hover), lerp(-9 - liftL, -7, hover), lerp(sz * A * sL, -2, hover)];
+    q.ankR = [lerp(15 - sx * A * sL, 11.5 - dang, hover), lerp(-9 - liftR, -7, hover), lerp(-sz * A * sL, -2, hover)];
+    if (ts >= 0) { const tw = Math.sin(ts * Math.PI) * 0.18; q.footTwL = tw; q.footTwR = -tw; } else { q.footTwL = 0; q.footTwR = 0; }
+    q.toe = -0.42 * hover;
+    // arms
+    const keys = titan || s.sixArms ? ARMS6 : ARMS4;
+    const tw = titan ? 1 : c01(num(w.titanW, 0)), ww = 1 - tw;
+    const AR = armSet(keys);
+    blendKF(AR, KF3.tidle, 1, mw);                                       // the six-arm base (the middle pair lives here)
+    blendKF(AR, KF3.idle, ww, mw);
+    if (ww > 0.001) {
+      blendKF(AR, KF3.hover, hover * 0.85 * ww, mw);
+      blendKF(AR, KF3.stomp, st * ww, mw);
+      blendKF(AR, KF3.spread, c01(num(w.spread, 0)) * ww, mw);
+      blendKF(AR, KF3.raise, c01(num(w.raise, 0)) * ww, mw);
+      blendKF(AR, KF3.charge, c01(num(w.charge, 0)) * ww, mw);
+      blendKF(AR, KF3.throw, c01(num(w.throw, 0)) * ww, mw);
+      blendKF(AR, KF3.call, c01(num(w.call, 0)) * ww, mw);
+      blendKF(AR, KF3.brace, c01(num(w.brace, 0)) * ww, mw);
+      blendKF(AR, KF3.catch, c01(num(w.catch, 0)) * ww, mw);
+    }
+    if (tw > 0.001) {
+      blendKF(AR, KF3.treach, c01(num(w.reach, 0)) * tw, mw);
+      blendKF(AR, KF3.tcharge, c01(num(w.charge, 0)) * tw, mw);
+      blendKF(AR, KF3.tlaunch, c01(num(w.launch, 0)) * tw, mw);
+      blendKF(AR, KF3.brace, c01(num(w.brace, 0)) * 0.6 * tw, mw);
+    }
+    let i = 0;
+    for (const k of keys) {
+      const lower = k[0] === 'L', sideL = k[1] === 'L';
+      const sw = Math.sin(t * 1.25 * mo + i * 1.7) * 1.1 * mo;
+      const swing = lower ? Math.sin(phi + (sideL ? 0 : Math.PI)) * 7 * walk : 0;
+      AR[k].h[1] += sw; AR[k].h[0] += sw * 0.6 * (sideL ? -1 : 1); AR[k].e[1] += sw * 0.4;
+      AR[k].h[2] += swing; AR[k].e[2] += swing * 0.5;
+      i++;
+    }
+    q.armKeys = keys; q.arms = AR;
+    // fists grip the halo in idle and while walking; palms open to levitate, cast and summon
+    q.open = c01(hover * 1.2 + num(w.spread, 0) * 1.5 + num(w.raise, 0) * 1.5 + num(w.charge, 0) * 1.5 + num(w.call, 0) * 1.5 + num(w.reach, 0) * 1.5 + (titan ? 0.6 : 0)) * c01(1 - num(w.throw, 0) * 1.4 - num(w.launch, 0) * 1.4);
+    q.tabard = Math.sin(phi) * 0.14 * walk + 0.32 * hover + Math.sin(t * 2.1 * mo) * 0.05 * (0.4 + hover);
+    q.tabardRoll = -(f >= 0 ? 1 : -1) * 0.16 * hover;
+    q.lean = num(s.lean, 0); q.tilt = num(s.tilt, 0);
+    q.alt = s.alt != null ? num(s.alt, 0) : hover * (0.45 * H + Math.sin(t * 1.6 * mo) * 0.03 * H);
+    q.eyeK = (0.8 + 0.2 * Math.sin(t * 2.3 * mo) + 0.5 * q.blaze + 0.6 * q.surge) * (stage === 4 ? flick : 1);
+    q.glyphK = (0.65 + 0.25 * Math.sin(t * 1.9 * mo) + 0.6 * q.blaze + (phase === 3 ? 0.3 : 0)) * (stage === 3 ? 0.62 : stage === 4 ? 0.4 * flick : 1) + 1.2 * q.surge;
+    q.scale3 = num(w.scale3, 1);
+    q.suit = s.suit || null;                              // relic parts worn (Titan / fusion)
+    return q;
+  }
+
+  function legIK(hip, ank, out, fwd) {
+    const mx = (hip[0] + ank[0]) / 2, my = (hip[1] + ank[1]) / 2, mz = (hip[2] + ank[2]) / 2;
+    const d = Math.hypot(ank[0] - hip[0], ank[1] - hip[1], ank[2] - hip[2]), Lb = 16.6;
+    const bend = Math.sqrt(Math.max(0, Lb * Lb - (d / 2) * (d / 2)));
+    return [mx + fwd[0] * bend + out * 1.6, my + fwd[1] * bend - bend * 0.25, mz + fwd[2] * bend];
+  }
+  function wardenRig(q) {
+    const s3 = q.scale3 || 1;
+    let root = tf(q.ox3 || 0, -(q.altU || 0), q.oz3 || 0, mM(mY(q.yawL), mSc(s3, s3, s3)));
+    if (q.lean || q.tilt) root = tPiv(root, 0, -50, 0, mM(mZ(q.lean || 0), mX(q.tilt || 0)));
+    const hips = tMov(root, q.bx, q.by, 0);
+    const torso = tPiv(hips, 0, -43.6, 0, mM(mY(q.twist + (q.yaw - q.yawL)), mX(q.bend)));
+    const head = tPiv(torso, 0, -73, 0, mM(mY(q.headTw), mX(q.nod)));
+    const hs = q.haloScale || 1;
+    let haloM = tMov(head, 0, -88 + q.breathe * 0.5, -14);
+    if (q.stage === 4 && !q.titan && !(q.suit && q.suit.arc0)) {
+      // CRITICAL: the halo has cracked loose from its mount; it hangs askew (rolled and tipped back,
+      // a few units low and to one side) and shudders now and then. A 3D tilt, so it follows the head.
+      const jolt = q.reduced ? 0 : 0.035 * Math.sin(q.t * 9.0) * bump(wrapT(q.t, 2.7), 0, 0.05, 0.25, 0.6);
+      haloM = tM(haloM, { m: mM(mZ(0.26 + jolt), mX(0.22)), p: [4.5, 5.5, -1.5] });
+    }
+    const halo = tM(haloM, { m: mSc(hs, hs, hs), p: [0, 0, 0] });
+    const fwdT = mv(torso.m, 0, 0, 1), fwdR = mv(root.m, 0, 0, 1);
+    const arms = {};
+    for (const k of q.armKeys) {
+      const a = q.arms[k], sh = SHOULDER3[k];
+      arms[k] = { s: tP(torso, sh[0], sh[1], sh[2]), e: tP(torso, a.e[0], a.e[1], a.e[2]), h: tP(torso, a.h[0], a.h[1], a.h[2]) };
+    }
+    const legs = [];
+    for (const sd of [-1, 1]) {
+      const an = sd < 0 ? q.ankL : q.ankR;
+      const hipW = tP(hips, sd * 12, -40, 0), ankW = tP(root, an[0], an[1], an[2]);
+      const kneeW = legIK(hipW, ankW, 0, fwdR);
+      const kneeWo = [kneeW[0] + root.m[0] * sd * 1.6 * s3, kneeW[1], kneeW[2] + root.m[6] * sd * 1.6 * s3];
+      const foot = tM(tf(ankW[0], ankW[1], ankW[2], root.m), { m: mM(mY(sd < 0 ? q.footTwL : q.footTwR), mX(q.toe)), p: [0, 0, 0] });
+      legs.push({ sd, hip: hipW, knee: kneeWo, ank: ankW, foot });
+    }
+    const b = q.breathe;
+    return {
+      root, hips, torso, head, halo, arms, legs, fwdT, s3,
+      core: tP(torso, 0, -55 + b * 0.5, 16.2),
+      coreT: tPiv(tMov(torso, 0, -55 + b * 0.5, 15), 0, 0, 0, mX(-0.25)),
+      eyes: [tP(head, -6, -82, 10.2), tP(head, 6, -82, 10.2)],
+      haloC: tP(halo, 0, 0, 0),
+    };
+  }
+
+  // ---- the Titan (:2852-2853, 2855-2870) and the points on a drawn figure (:1330-1343) ----
+  const TITAN_CROWN = 118;                                           // feet to the crown's top tier, rig units
+  const titanRigH = (u) => (MEGA_X * u * 100) / TITAN_CROWN;         // feet-to-crown = 8.0 tank heights (2x size S)
+  const WORN_ALL = { armL: 1, armR: 1, pauldL: 1, pauldR: 1, chest: 1, chakL: 1, chakR: 1, arc0: 1, arc1: 1, arc2: 1, arc3: 1, crown: 1, visor: 1 };
+  function titanQ(s, H) {
+    const t = num(s.t, 0), mo = s.reduced ? 0.45 : 1;
+    let pose = s.pose;
+    if (!pose) {
+      if (s.act === 'attack') { const c = wrapT(t, 3.4); pose = { charge: bump(c, 0, 0.4, 1.7, 1.9), orb: c < 1.9 ? ramp(c, 0.1, 1.7) : 0, launch: bump(c, 1.8, 1.95, 2.3, 2.9) }; }
+      else pose = {};
+    }
+    pose = Object.assign({ hover: 1, blaze: 0.4 + 0.6 * c01(num(pose.charge, 0)) }, pose);
+    const q = makeQ({ t, face: num(s.face, 0.3), headFace: s.headFace, turnStep: s.turnStep, phase: 3, hp: s.hp, reduced: s.reduced, pose, titan: true, eclipse: 1,
+      alt: s.alt != null ? s.alt : 0.16 * H + Math.sin(t * 1.2 * mo) * 0.015 * H, hit: s.hit, lean: s.lean }, H);
+    q.suit = s.suit || WORN_ALL;
+    q.ringSpin = -t * 0.12 * mo; q.ringFire = s.ringFire != null ? s.ringFire : 1; q.tiers = s.tiers != null ? s.tiers : 1;
+    q.expose = 0.6; q.black = c01(num(pose.orb, 0));
+    return q;
+  }
+
+  // a figure-frame point (design units) of a figure drawn at (x, gy) with k px/unit, on screen
+  function figPt(x, gy, k, p) { const c = mv(CAM0, p[0], p[1], p[2]), s = F3 / Math.max(F3 * 0.25, F3 - c[2]); return { x: x + c[0] * s * k, y: gy + c[1] * s * k }; }
+
+  // Screen point of a design-space point on a drawn Warden (for hits and launches): (dx, dy) as
+  // seen front-on maps onto the front of the part it belongs to, wherever that part has turned.
+  function wardenPoint(x, gy, H, q, dx, dy) {
+    const k = H / 100;
+    q.altU = q.alt / k;
+    const rig = q._rig && q._rigK === k ? q._rig : (q._rig = wardenRig(q), q._rigK = k, q._rig);
+    const T = dy < -73 ? rig.head : dy > -42 ? rig.hips : rig.torso;
+    const z = dy < -73 ? 10 : dy > -42 ? 13 : dy < -64 ? 12 : 15;
+    const c = mv(CAM0, ...tP(T, dx, dy, z)), s = F3 / Math.max(F3 * 0.25, F3 - c[2]);
+    return { x: x + c[0] * s * k, y: gy + c[1] * s * k };
+  }
+
+  // ---- the fight views' frame (:2130-2157 the ground, :2162-2181 the crane, :2503-2508 wardenState,
+  // :2580-2584 altFit) ----
+  function defaultGround(w, h) { return (x) => h * (0.815 + 0.011 * Math.sin((x / w) * 7.3 + 0.6) + 0.006 * Math.sin((x / w) * 19.1 + 2.0)); }
+  // o.ground(x01) -> a fraction of h (the arenas' convention; 1.05..1.5 = a gap, e.g. between
+  // rooftops) or px (> 1.5). Sampled once per scene into a table; gaps take the nearest solid
+  // ground so nothing ever stands in a hole or falls off the frame.
+  function groundFn(w, h, o) {
+    const d = defaultGround(w, h);
+    if (!o || typeof o.ground !== 'function') return d;
+    const f = o.ground, N = Math.max(64, Math.ceil(w / 2)), tab = new Array(N + 1);
+    let solid = 0;
+    for (let i = 0; i <= N; i++) {
+      let v; try { v = +f(i / N); } catch (e) { v = NaN; }
+      tab[i] = !isFinite(v) || (v > 1.05 && v <= 1.5) ? NaN : (v <= 1.05 ? v * h : v);
+      if (tab[i] === tab[i]) solid++;
+    }
+    if (!solid) return d;
+    const raw = tab.slice();                       // scan the raw samples so every gap fills from its NEAREST edge
+    for (let i = 0; i <= N; i++) {
+      if (raw[i] === raw[i]) continue;
+      let a = i, b = i;
+      while (a >= 0 && raw[a] !== raw[a]) a--;
+      while (b <= N && raw[b] !== raw[b]) b++;
+      tab[i] = a < 0 ? raw[b] : b > N ? raw[a] : (i - a <= b - i ? raw[a] : raw[b]);
+    }
+    return (x) => {
+      const f2 = clamp(x / w, 0, 1) * N, i = Math.min(N - 1, Math.floor(f2)), k = f2 - i;
+      return tab[i] + (tab[i + 1] - tab[i]) * k;
+    };
+  }
+  // THE TEMPLE CAMERA (REVISION 2). The bigger Warden flies, and the Titan towers, higher above the
+  // temple dais than the arena's own framing has room for. So every fight view of the Warden (p1, p2,
+  // p3, mega and the fusion: one camera for all) cranes up a little: the arena is framed TALLER, drawn
+  // at w x hV (hV >= h) with its top on the frame's top, so the dais and the tank line sit lower and
+  // only the deep temple foundations under the tank line leave the bottom of the frame. It cranes as
+  // far as it can (at most 1.2x) while the lowest tank still stands clear above the fusion's bottom
+  // letterbox bar (0.89 h). The arenas draw in fractions of their frame, so this is a camera move,
+  // not a change to the arena. Returns { hV, G } (G: the surface in px of this frame).
+  const TANK_XS = [0.065, 0.145, 0.225, 0.775, 0.855, 0.935];
+  function craneFrame(w, h, o) {
+    let hV = h, G = groundFn(w, h, o);
+    for (let k = 1.01; k <= 1.2001; k += 0.01) {
+      const G2 = groundFn(w, h * k, o);
+      let tankY = 0;
+      for (const x of TANK_XS) tankY = Math.max(tankY, G2(x * w));
+      if (tankY > h * 0.89 - 3) break;
+      hV = h * k; G = G2;
+    }
+    return { hV, G };
+  }
+  function wardenState(S, tl) {
+    const b = S.bossAt(tl), H = BOSS_S * S.L.u * SIZE_MUL[S.size];
+    const q = makeQ({ t: tl, face: b.face, headFace: b.headFace, turnStep: b.turnStep, phase: S.phase, hp: S.hp, reduced: S.reduced, pose: b.pose, alt: b.alt, lean: b.lean, tilt: b.tilt, hit: 0 }, H);
+    q.oz3 = num(b.oz, 0);
+    return { x: b.x, gy: S.L.G(b.x), H, q };
+  }
+  function altFit(L, H, x0, x1, top, ext) {
+    let gy = Infinity;
+    for (let i = 0; i <= 12; i++) gy = Math.min(gy, L.G(lerp(x0, x1, i / 12)));
+    return clamp((gy - L.h * 0.035 - ext * H) / (top * H), 0, 1);
+  }
+  // the views' layout at 874 x 402 (makeLayout :2158-2161, craneLayout :2182-2186): the fight camera's
+  // tank height u and the craned ground G in this frame's pixels; the mega view's own eased u is not
+  // needed (the Titan's s carries no pixel height, only its ground point)
+  const VW = 874, VH = 402;
+  const CRANE = craneFrame(VW, VH, { ground: (x01) => groundY01(ARENA, x01) });
+  const LV = { w: VW, h: VH, G: CRANE.G, hV: CRANE.hV, u: battleU(VW, VH), cx: VW * 0.5 };
+
+  // ---- the views' choreography, laid out as each build function lays it (size M: getScene's default,
+  // :3626) ----
+  // buildP1 (:2587, 2590-2608): the walk between xL and xR, the turns, its beats' weights
+  const P1 = (() => {
+    const S = { L: LV, size: 'M' };
+    const L = S.L, w = L.w, cx = L.cx;
+    const xL = cx - 0.045 * w, xR = cx + 0.045 * w;
+    S.bossAt = (t) => {
+      let x = xL;
+      if (t < 0.2) x = xL; else if (t < 2.0) x = lerp(xL, xR, sm(ramp(t, 0.2, 2.0))); else if (t < 6.9) x = xR; else if (t < 8.7) x = lerp(xR, xL, sm(ramp(t, 6.9, 8.7))); else x = xL;
+      const fAt = (u) => 1 - 2 * (sm(ramp(wrapT(u, 12), 6.2, 7.0)) - sm(ramp(wrapT(u, 12), 11.2, 11.95)));
+      const f = fAt(t), ts = t >= 6.2 && t <= 7.0 ? (t - 6.2) / 0.8 : t >= 11.2 && t <= 11.95 ? (t - 11.2) / 0.75 : undefined;
+      const walk = bump(t, 0.12, 0.3, 1.85, 2.05) + bump(t, 6.82, 7.0, 8.55, 8.75);
+      return {
+        x, face: f, headFace: fAt(t + 0.16), turnStep: ts, alt: 0,
+        pose: {
+          walk, phi: t * TAU * 1.12, walkDir: t < 4 ? 1 : -1,
+          charge: bump(t, 1.95, 2.25, 2.92, 3.05) + bump(t, 8.85, 9.15, 9.82, 9.95),
+          orb: (t < 3.05 ? ramp(t, 2.0, 2.95) : 0) + (t > 8.8 && t < 9.95 ? ramp(t, 8.9, 9.85) : 0),
+          throw: bump(t, 2.98, 3.06, 3.35, 3.8) + bump(t, 9.88, 9.96, 10.25, 10.7),
+          stomp: bump(t, 4.4, 5.15, 5.52, 5.6), slam: bump(t, 5.58, 5.62, 5.75, 6.15),
+          blaze: bump(t, 2.0, 2.9, 3.05, 3.5) * 0.6 + bump(t, 8.9, 9.8, 9.95, 10.4) * 0.6,
+        },
+      };
+    };
+    return S;
+  })();
+  // buildP2 (:2701-2702, 2704-2720): the figure-eight, its Corona Flares' and its summon's weights
+  const P2 = (() => {
+    const S = { L: LV, size: 'M' };
+    const L = S.L, w = L.w, cx = L.cx;
+    S.T = 12; S.phase = 2; S.hp = 0.5;
+    const H = BOSS_S * L.u * SIZE_MUL[S.size], om = TAU / S.T;
+    const kA = altFit(L, H, cx - 0.13 * w, cx + 0.13 * w, 0.71, 1.47);
+    S.altK = kA;
+    S.bossAt = (t) => {
+      const c = Math.cos(om * t), fAt = (u) => clamp(Math.cos(om * u) * 3.2, -1, 1);
+      return {
+        x: cx + 0.13 * w * Math.sin(om * t), face: fAt(t), headFace: fAt(t + 0.18), lean: 0.06 * c, tilt: 0.05,
+        oz: 56 * Math.sin(2 * om * t),                   // the figure-eight swings toward the camera and away
+        alt: kA * H * (0.6 - 0.11 * Math.sin(2 * om * t)),     // (dipping as it comes near, climbing as it goes far)
+        pose: {
+          hover: 1,
+          spread: bump(t, 1.3, 2.0, 2.6, 3.0) + bump(t, 8.3, 9.0, 9.6, 10.0),
+          blaze: bump(t, 1.3, 2.4, 2.65, 3.3) + bump(t, 8.3, 9.4, 9.65, 10.3),
+          raise: bump(t, 3.7, 4.1, 5.0, 5.4) * 0.8,
+        },
+      };
+    };
+    return S;
+  })();
+  // buildP3 (:2782-2783, 2785-2797): Totality's smaller loop, its arms raised, its Sunfire Orbs' weights
+  const P3 = (() => {
+    const S = { L: LV, size: 'M' };
+    const L = S.L, w = L.w, cx = L.cx;
+    S.T = 10; S.phase = 3; S.hp = 0.2; S.dark = 0.62;
+    const H = BOSS_S * L.u * SIZE_MUL[S.size], om = TAU / S.T;
+    const kA = altFit(L, H, cx - 0.05 * w, cx + 0.05 * w, 0.39, 1.58);
+    S.altK = kA;
+    S.bossAt = (t) => ({
+      x: cx + 0.05 * w * Math.sin(om * t), face: clamp(Math.cos(om * t) * 3.2, -1, 1), headFace: clamp(Math.cos(om * (t + 0.18)) * 3.2, -1, 1), lean: 0.03 * Math.cos(om * t),
+      oz: 30 * Math.sin(2 * om * t),
+      alt: kA * H * (0.34 + 0.05 * Math.sin(2 * om * t)),
+      pose: {
+        hover: 1, raise: 1 - bump(t, 4.0, 4.3, 5.3, 5.7),
+        charge: bump(t, 4.3, 4.5, 4.85, 4.95), orb: t > 4.25 && t < 4.95 ? ramp(t, 4.3, 4.9) : 0,
+        throw: bump(t, 4.9, 4.96, 5.25, 5.6), blaze: 0.7,
+      },
+    });
+    return S;
+  })();
+  // buildMega (:3404-3405, 3409-3415): the Titan's sway, its Black Sun's turn and weights
+  const PG = (() => {
+    const S = { L: LV };
+    const L = S.L, w = L.w, cx = L.cx;
+    S.T = 10; S.phase = 3;
+    // it faces a little right; to hurl the Black Sun at the left flank it TURNS (3D yaw, head first)
+    const fAt = (t) => lerp(0.3, -1, sm(ramp(wrapT(t, 10), 1.45, 2.15)) - sm(ramp(wrapT(t, 10), 3.3, 4.0)));
+    S.titanAt = (t) => ({
+      x: cx + Math.sin(t * TAU / 10) * 0.012 * w, face: fAt(t), headFace: fAt(t + 0.18),
+      turnStep: t >= 1.45 && t <= 2.15 ? (t - 1.45) / 0.7 : t >= 3.3 && t <= 4.0 ? (t - 3.3) / 0.7 : undefined,
+      pose: { charge: bump(t, 0.6, 1.0, 2.05, 2.25), orb: t > 0.6 && t < 2.25 ? ramp(t, 0.7, 2.1) : 0, launch: bump(t, 2.15, 2.3, 2.7, 3.3) },
+    });
+    return S;
+  })();
+  // The Corona Flares' first landing (coronaAt :2723-2732): the flares fly from the halo at tR
+  const coronaFirst = (tR) => {
+    const S = P2, L = S.L, w = L.w;
+    let first = Infinity;
+    const Wst = wardenState(S, tR), c = wardenPoint(Wst.x, Wst.gy, Wst.H, Wst.q, 0, -88);
+    const g = L.h * 1.25, v0 = L.h * 0.95;
+    for (let j = 0; j < 10; j++) {
+      const an = -Math.PI / 2 + (j / 10) * TAU + 0.31;
+      let x = c.x, y = c.y, vx = Math.cos(an) * v0, vy = Math.sin(an) * v0, tt = 0;
+      const pts = [[x, y]];
+      const dt = 1 / 90;
+      while (tt < 3) { tt += dt; vy += g * dt; x += vx * dt; y += vy * dt; pts.push([x, y]); if (y >= L.G(x)) break; if (x < -60 || x > w + 60) { tt = 99; break; } }
+      if (tt > 3) continue;
+      first = Math.min(first, pts.length * dt);
+    }
+    return tR + first;
+  };
+
+  // ---- the views' loops, each attack beat held as a stand (its weights at rest) ----
+  // The view's pose at loop time lt, in its pixels: what its bossAt / titanAt give, every attack's
+  // weights at rest (viewP3's arms raised, its Totality stance); the summon's raise stays in viewP2's loop
+  // (no record calls the Sentinels; the approved loop raises the arms for them every 12 s), and the Titan
+  // faces a little right between its Black Suns (:3409: fAt with no turn, 0.3).
+  const REST = { p1: { charge: 0, orb: 0, throw: 0, stomp: 0, slam: 0, blaze: 0 }, p2: { spread: 0, blaze: 0 }, p3: { raise: 1, charge: 0, orb: 0, throw: 0 }, mega: { charge: 0, orb: 0, launch: 0 } };
+  const PERIOD = { p1: 12, p2: 12, p3: 10, mega: 10 };
+  function viewAt(view, lt) {
+    const b = view === 'mega' ? PG.titanAt(lt) : (view === 'p1' ? P1 : view === 'p2' ? P2 : P3).bossAt(lt);
+    const P = Object.assign({}, b, { pose: Object.assign({}, b.pose, REST[view]) });
+    if (view === 'mega') { P.face = 0.3; P.headFace = 0.3; P.turnStep = undefined; }
+    if (P.turnStep === undefined) delete P.turnStep;
+    return P;
+  }
+
+  // ---- the attack beats ---------------------------------------------------------------------------
+  // Each beat is a window of its view's own timeline: a0 its first weight's start (the record's t0:
+  // nothing is anticipated, C9-F2), ai the first of its shells landing (the record's impactAt), aE its
+  // weights at rest again. Its weights are read from the view's own bossAt / titanAt at the art time A,
+  // which is time-scaled into [t0, impactAt] and runs at the art's speed after it. They are overlays:
+  // the loop plays on under them (the art's own walks and turns go on over its beats' edges), so an
+  // attack never moves the boss along its path.
+  //   Sunfire Orbs (viewP1 :2595-2599, 2611-2612: the charge from 1.95, the release at 3.05, the first
+  //   orb landing tf 1.5 s later, the throw at rest by 3.8; at the left 6.9 s later): its window for
+  //   the side it throws at; Totality's (viewP3 :2791-2794, 2814-2817: the arms down from 4.0, the
+  //   release at 4.95, 1.2 s in the air, the arms raised again by 5.7).
+  //   Temple Stomp (viewP1 :2600, 2614-2618: its strips from 4.1, the lift from 4.4, the slam at 5.6,
+  //   at rest by 6.15: the art's lead is the server's 1.5 s).
+  //   Corona Flare (viewP2 :2713-2715, 2743: the halo spreading from 1.3 and 8.3, the flares leaving it
+  //   at 2.6 and 9.6, its first landing coronaFirst's): the window nearer the loop's moment.
+  //   Black Sun (viewMega :3410-3414, 3418-3420: the charge from 0.6, the turn to the flank at
+  //   1.45-2.15, the launch at 2.25, the turn back by 4.0, the burst at 6.0).
+  const ORBS1 = { [1]: { a0: 1.95, ai: 3.05 + 1.5, aE: 3.8 }, [-1]: { a0: 8.85, ai: 9.95 + 1.5, aE: 10.7 } };
+  const ORBS3 = { a0: 4.0, ai: 4.95 + 1.2, aE: 5.7 };
+  const STOMP = { a0: 5.6 - 1.5, ai: 5.6, aE: 6.15 };
+  const CORONA = [{ a0: 1.3, ai: coronaFirst(2.6), aE: 3.3 }, { a0: 8.3, ai: coronaFirst(9.6), aE: 10.3 }];
+  const BLACK = { a0: 0.6, ai: 6.0, aE: 4.0 };
+  // DERIVED (the approved views show no such beat; for the owner at G1): the Titan's Sunfire Orbs (the
+  // Black Sun's beat with no Black Sun forming, the orbs landing the phase-1 volley's 1.5 s after the
+  // launch's release), its Corona Flare (the halo's spread as its arms' reach, :568 treach, the Titan's
+  // own outward arms: makeQ blends no spread into a Titan's arms) and its Temple Stomp (phase 1's lift
+  // and slam: its feet hang over its tiers, its body slams down); the Sun Chakrams (no approved
+  // choreography): its six arms flaring out as the fusion's reveal flares them (:3010, a 0.35 s rise and
+  // a 0.5 s fall) from the throw, held while the chakrams arc over their 1.6 s.
+  const TORBS = { a0: 0.6, ai: 2.25 + 1.5, aE: 4.0 };
+  const CHAKRAM = { a0: 0, ai: 1.6, aE: 2.1 };
+  // the side of the stage a marker lies on
+  const sideOf = (m) => (x01Of(m.k === 'strip' ? (m.x0 + m.x1) / 2 : m.x) < 0.5 ? -1 : 1);
+  // DERIVED where the art shows one case: the Sunfire Orbs fly at the side the boss faces (the art throws
+  // each volley facing its side: "turning to face whichever flank it attacks", the roster); facing away it
+  // turns to face them first, at viewP1's own turn rate (:2593, 0.8 s for the whole swing; its head
+  // leading 0.16 s, Totality's 0.18 s, :2594, 2789), the turn time-scaled with the beat, and after the
+  // beat turns back to its loop's face at the same rate; at several targets, at those on the side it
+  // faces (else the first). The Black Sun turns the Titan to its circle's flank (the art's own turn; at
+  // the right flank it turns right).
+  const TURN = 0.8;
+  function beatOf(kind, view) {
+    if (view === 'p1') return kind === 'orbs' ? { beat: 'orbs1', face: 'turn', lead: 0.16 } : kind === 'stomp' ? { beat: 'stomp', W: STOMP } : null;
+    if (view === 'p2') return kind === 'corona' ? { beat: 'corona' } : null;
+    if (view === 'p3') return kind === 'orbs' ? { beat: 'orbs3', W: ORBS3, face: 'turn', lead: 0.18 } : null;
+    if (view === 'mega') {
+      return kind === 'black' ? { beat: 'black', W: BLACK, face: 'art' } : kind === 'orbs' ? { beat: 'torbs', W: TORBS, face: 'art' }
+        : kind === 'chakram' ? { beat: 'chakram', W: CHAKRAM } : kind === 'corona' ? { beat: 'tcorona', W: CORONA[0] } : kind === 'stomp' ? { beat: 'tstomp', W: STOMP } : null;
+    }
+    return null;
+  }
+  // the overlay's art time at t, and the moment of an art time
+  const artT = (o, t) => (t <= o.gi ? o.a0p + (o.sigma * (t - o.g0)) / 1000 : o.ai + (t - o.gi) / 1000);
+  const tOf = (o, A) => (A <= o.ai ? o.g0 + ((A - o.a0p) / o.sigma) * 1000 : o.gi + (A - o.ai) * 1000);
+  function lay(ctx, kind, view, a) {
+    const B = beatOf(kind, view);
+    if (!B || !a.markers.length) return null;
+    // the pose the record finds (its loop's or its move's: the facing beats share one slot, so no other
+    // beat holds the face then)
+    const cur = poseV(ctx, a.t0, false);
+    let W = B.W, side = null, turnD = 0;
+    if (B.face) {
+      const faces = cur.face > 0 ? 1 : -1;
+      side = B.beat === 'black' ? sideOf(a.markers[0]) : a.markers.some((m) => sideOf(m) === faces) ? faces : sideOf(a.markers[0]);
+    }
+    if (B.beat === 'orbs1') W = ORBS1[side];
+    if (B.beat === 'corona') {
+      const run = runAt(ctx.runs, a.t0);
+      const lt = run.type === 'loop' && run.view === 'p2' ? wrapT(run.tau0 + (a.t0 - run.g0) / 1000, 12) : CORONA[0].a0;
+      const off = (w) => Math.abs(wrapT(lt - w.a0 + 6, 12) - 6);
+      W = off(CORONA[1]) < off(CORONA[0]) ? CORONA[1] : CORONA[0];
+    }
+    const lead = B.lead || 0;
+    // the turn's length: the swing its body or its head has left to make, whichever is longer
+    const swing = (P) => Math.max(Math.abs(side - P.face), Math.abs(side - P.headFace));
+    if (B.face === 'turn') turnD = (TURN * swing(cur)) / 2;
+    // with a turn, the head starts it (lead s before the body) at t0, the body ends it at the beat's start
+    const a0p = W.a0 - (turnD > 0 ? turnD + lead : 0);
+    const o = { kind, beat: B.beat, face: B.face || null, lead, side, g0: a.t0, gi: a.impactAt, a0: W.a0, a0p, tb: W.a0 - turnD, ai: W.ai, aE: W.aE, back: 0, gEnd: 0, f0: cur.face, h0: cur.headFace };
+    o.sigma = (o.ai - a0p) / ((o.gi - o.g0) / 1000);
+    if (B.face === 'turn') o.back = (TURN * swing(poseV(ctx, tOf(o, o.aE), false))) / 2;
+    o.gEnd = tOf(o, o.aE + o.back);
+    return o;
+  }
+  // the beat's weights at art time A, into P.pose. A beat's blaze (the glow of its eyes and glyphs) is
+  // the larger of its own and the pose's under it: in its view's loop that is the art's own (the loops'
+  // blaze at rest is 0), and where a beat plays on over a move into Totality (whose loop blazes 0.7)
+  // it hands the glow back without a pop. The Titan's Corona Flare leaves the Titan's own glow
+  // (titanQ's, :3402) as it is: it flares the arms only.
+  function fieldsAt(o, A, P) {
+    const w = P.pose;
+    if (o.beat === 'orbs1') { const q = P1.bossAt(A).pose; w.charge = q.charge; w.orb = q.orb; w.throw = q.throw; w.blaze = Math.max(w.blaze || 0, q.blaze); }
+    else if (o.beat === 'orbs3') { const q = P3.bossAt(A).pose; w.raise = (w.raise || 0) * q.raise; w.charge = q.charge; w.orb = q.orb; w.throw = q.throw; }
+    else if (o.beat === 'stomp' || o.beat === 'tstomp') { const q = P1.bossAt(A).pose; w.stomp = q.stomp; w.slam = q.slam; }
+    else if (o.beat === 'corona') { const q = P2.bossAt(A).pose; w.spread = q.spread; w.blaze = Math.max(w.blaze || 0, q.blaze); }
+    else if (o.beat === 'tcorona') { const q = P2.bossAt(A).pose; w.reach = Math.max(w.reach || 0, q.spread); }
+    else if (o.beat === 'black' || o.beat === 'torbs') { const q = PG.titanAt(A).pose; w.charge = q.charge; w.orb = o.beat === 'black' ? q.orb : 0; w.launch = q.launch; }
+    else if (o.beat === 'chakram') w.reach = Math.max(w.reach || 0, bump(A, 0, 0.35, 1.6, 2.1));
+  }
+  // the face the beat holds, its head's, its feet stepping through the beat's own turns (the loop's
+  // steps held while the beat holds the body)
+  function facingAt(o, A, P) {
+    let ts, held;
+    if (o.face === 'art') {
+      // viewMega's own turn, read from its face, lerp(0.3, -1, w) (:3410), blended over the loop's
+      const q = PG.titanAt(A), w = (0.3 - q.face) / (0.3 + 1), wh = (0.3 - q.headFace) / (0.3 + 1);
+      P.face = lerp(P.face, o.side, w);
+      P.headFace = lerp(P.headFace, o.side, wh);
+      ts = q.turnStep; held = w > 0;
+    } else {
+      // the beat takes the body at t0 (from the face it has then, so a loop's own turn under it never
+      // carries it off) and turns it to the side by the beat's start; after the beat it hands it back to
+      // the loop's face, wherever the loop has turned it meanwhile; the head likewise, lead s earlier
+      const own = (x, v0, loop) => (x < o.aE ? lerp(v0, o.side, sm(ramp(x, o.tb, o.a0))) : lerp(loop, o.side, 1 - sm(ramp(x, o.aE, o.aE + o.back))));
+      P.face = own(A, o.f0, P.face);
+      P.headFace = own(A + o.lead, o.h0, P.headFace);
+      ts = A >= o.tb && A < o.a0 ? (A - o.tb) / (o.a0 - o.tb) : o.back > 0 && A >= o.aE && A < o.aE + o.back ? (A - o.aE) / o.back : undefined;
+      held = true;
+    }
+    if (ts !== undefined) P.turnStep = ts; else if (held) delete P.turnStep;
+  }
+  const ORDER = ['stomp', 'corona', 'chakram', 'orbs', 'black'];
+  function overlaid(ctx, run, t, P) {
+    for (const kind of ORDER) {
+      const o = lastOverlay(ctx.overlays, run, t, kind);
+      if (!o || !(t < o.gEnd)) continue;
+      const A = artT(o, t);
+      fieldsAt(o, A, P);
+      if (o.face) facingAt(o, A, P);
+    }
+    return P;
+  }
+
+  // ---- the plan -------------------------------------------------------------------------------
+  // The records laid out as runs, in time order, each until the next starts:
+  //   stand {g0, view}               the entrance (phase 1's stance), the merge (the Titan's)
+  //   loop  {g0, view, tau0}         the view's loop from loop time tau0
+  //   move  {g0, g1, view, from, to} a phase change's transition, from the pose it cuts
+  // and every attack's beat as an overlay over them, on over a phase change's move and the loop after
+  // it (lastOverlay), one of a kind at a time (the first wins; the facing beats, Sunfire Orbs and the
+  // Black Sun, share one). The Shadow Meteors play no beat: they fall from the eclipse while the arms
+  // stay raised in Totality's stance. The Titan stays on its stage (spec 3.0) and plays nothing during
+  // the fusion's 6 s (its cinema draws them).
+  // The runs are laid first (no attack changes them: a move takes its pose without the beats, and
+  // only a move or the merge makes the body busy), then every attack over them with the view, form and
+  // busy it was thrown in. So a facing beat sees the moves still to come: a phase change after its
+  // record turns the body under it, and the beat turns back to that move's face, not to the loop's it
+  // was thrown over.
+  const WEAPONS = { sunfire_orbs: 'orbs', temple_stomp: 'stomp', corona_flare: 'corona', black_sun: 'black', sun_chakrams: 'chakram' };
+  function plan(script) {
+    const R = script.records;
+    const startAt = script.openAt + ENTRANCE_MS;
+    const runs = [], overlays = [];
+    const ctx = { runs, overlays, startAt };
+    runs.push({ type: 'stand', g0: -Infinity, view: 'p1' });
+    runs.push({ type: 'loop', g0: startAt, view: 'p1', tau0: 0 });
+    const endAt = R.end ? R.end.at : Infinity;
+    const ev = recordEvents(R, WEAPONS);
+    let busy = -Infinity, view = 'p1', mega = false;
+    const thrown = [];
+    for (const e of ev) {
+      if (e.at > endAt) break;
+      if (e.kind === 'mega') {
+        // the merge takes the boss whatever it is doing: the fusion cinema draws those 6 s, and the
+        // Titan then floats over the stage and loops
+        const megaT0 = e.at + MERGE_MS;
+        cut(runs, e.at);
+        runs.push({ type: 'stand', g0: e.at, view: 'mega', merge: true });
+        runs.push({ type: 'loop', g0: megaT0, view: 'mega', tau0: 0 });
+        busy = megaT0; view = 'mega'; mega = true;
+        continue;
+      }
+      if (e.kind === 'phase') {
+        const next = 'p' + e.phase;
+        if (mega || next === view) continue;
+        const g0 = Math.max(e.at, busy), g1 = g0 + TRANSITION_MS;
+        const from = poseV(ctx, g0, false), ov0 = ovFrom(runs, g0);   // a beat laid before it plays on over it
+        cut(runs, g0);
+        runs.push({ type: 'move', g0, g1, view: next, from, to: viewAt(next, 0), ov0 });
+        runs.push({ type: 'loop', g0: g1, view: next, tau0: 0, ov0 });
+        busy = g1; view = next;
+        continue;
+      }
+      thrown.push({ a: e.a, view, mega, busy });
+    }
+    const lastEnd = { face: -Infinity, stomp: -Infinity, corona: -Infinity, chakram: -Infinity };
+    for (const { a, view: v, mega: m, busy: b } of thrown) {
+      const kind = WEAPONS[a.weapon], slot = kind === 'orbs' || kind === 'black' ? 'face' : kind;
+      if (!(a.impactAt > a.t0) || a.t0 < lastEnd[slot] || (m && a.t0 < b)) continue;
+      const o = lay(ctx, kind, v, a);
+      if (!o) continue;
+      overlays.push(o);
+      lastEnd[slot] = o.gEnd;
+    }
+    return ctx;
+  }
+
+  // ---- evaluation ---------------------------------------------------------------------------------
+  // A phase change (spec 3.0: 2 s, the boss's own transition move; DERIVED, the art has none): an eased
+  // blend of the pose it cuts and the next view's loop start (the figure-eight's at the stage's middle,
+  // facing right; Totality's there), every weight blended (the levitation's hover lifts it off the dais:
+  // it ascends), the walk's stride held where the walk fades, a turn's step finished.
+  const NUMS = ['x', 'face', 'headFace', 'alt', 'lean', 'tilt', 'oz'];
+  function movePose(run, t) {
+    const k = c01((t - run.g0) / (run.g1 - run.g0)), e = sm(k), A = run.from, Z = run.to;
+    const P = { pose: {} };
+    for (const f of NUMS) if (A[f] !== undefined || Z[f] !== undefined) P[f] = lerp(A[f] !== undefined ? A[f] : 0, Z[f] !== undefined ? Z[f] : 0, e);
+    for (const f of new Set([...Object.keys(A.pose), ...Object.keys(Z.pose)])) {
+      if (f === 'phi' || f === 'walkDir') P.pose[f] = A.pose[f] !== undefined ? A.pose[f] : Z.pose[f];
+      else P.pose[f] = lerp(A.pose[f] || 0, Z.pose[f] || 0, e);
+    }
+    if (A.turnStep !== undefined && k < 1) P.turnStep = lerp(A.turnStep, 1, e);
+    return P;
+  }
+  // the pose at t in the view's terms (its pixels), the beats over it or not
+  function poseV(ctx, t, ov = true) {
+    const run = runAt(ctx.runs, t);
+    let P;
+    if (run.type === 'stand') P = viewAt(run.view, 0);
+    else if (run.type === 'loop') P = viewAt(run.view, wrapT(run.tau0 + (t - run.g0) / 1000, PERIOD[run.view]));
+    else P = movePose(run, t);
+    return ov ? overlaid(ctx, run, t, P) : P;
+  }
+  // The module-shaped pose: the s the views hand draw / drawMega, x and groundY as frame fractions (x01 of
+  // the frame's width, groundY01 of the craned arena's height), alt in tank heights, t the fight's clock
+  // (the views hand draw their loop time, so their bobs and breathing restart at every loop's wrap; the
+  // fight's never do), phase the fight's, size the fight's (none for the Titan, drawn at its own). The
+  // drawing side adds x = x01 w, groundY = groundY01 h, alt x u, u, hp (the fight's health) and reduced.
+  const FIELDS = ['face', 'headFace', 'turnStep', 'lean', 'tilt', 'oz'];
+  function normal(P, tSec, phase, size, mega) {
+    const out = { t: tSec, x01: P.x / LV.w, groundY01: LV.G(P.x) / LV.hV };
+    for (const f of FIELDS) if (P[f] !== undefined) out[f] = P[f];
+    out.pose = Object.assign({}, P.pose);
+    if (P.alt !== undefined) out.alt = P.alt / LV.u;
+    out.phase = phase;
+    if (!mega) out.size = size;
+    out.mega = mega;
+    return out;
+  }
+  function art(ctx, t, phase, size, mega) {
+    return normal(poseV(ctx, t), (t - ctx.startAt) / 1000, phase, size, mega);
+  }
+  // the pose drawn at the world frame (12,000 x 5,520 px, one tank height U), as draw (:3719-3729) and
+  // drawMega (:3736-3742) draw it, up to the rig they hand the figure (drawWardenFigure :1313-1316)
+  function placed(a) {
+    const s = { t: a.t, x: a.x01 * FW, groundY: a.groundY01 * FH, u: U, hp: 1, reduced: false, pose: Object.assign({}, a.pose) };
+    for (const f of [...FIELDS, 'phase']) if (a[f] !== undefined) s[f] = a[f];
+    if (a.alt !== undefined) s.alt = a.alt * U;
+    if (!a.mega) s.size = a.size;
+    const H = a.mega ? titanRigH(U) : BOSS_S * U * SIZE_MUL[s.size];
+    const q = a.mega ? titanQ(s, H) : makeQ(s, H);
+    if (!a.mega && s.oz != null) q.oz3 = num(s.oz, 0);
+    const k = H / 100;
+    q.altU = q.alt / k;
+    return { s, q, k, rig: wardenRig(q) };
+  }
+  // figPt's perspective factor (:1331) at a figure-frame point
+  const persp = (p) => { const c = mv(CAM0, p[0], p[1], p[2]); return F3 / Math.max(F3 * 0.25, F3 - c[2]); };
+  // The act (DERIVED: the views pose it with weights, never an act): read from the weights as the
+  // module's own actPose (:598-612) names them: an attack's weights 'attack', the halo's spread, the
+  // raised arms (the summon, Totality's stance) and the Titan's reach 'special', a walk or a turn 'move',
+  // the levitation 'fly', else 'idle'.
+  function actOf(a) {
+    const w = a.pose || {};
+    if (['charge', 'orb', 'throw', 'launch', 'stomp', 'slam'].some((k) => w[k] > 0)) return 'attack';
+    if (['spread', 'raise', 'reach'].some((k) => w[k] > 0)) return 'special';
+    if (w.walk > 0 || a.turnStep !== undefined) return 'move';
+    return w.hover >= 0.5 ? 'fly' : 'idle';
+  }
+  function derive(a) {
+    const { s, q, k, rig } = placed(a);
+    const frame = (j, b) => {
+      const p = figPt(s.x, s.groundY, k, j), e = figPt(s.x, s.groundY, k, b);
+      return { x01: p.x / FW, y01: p.y / FH, rot: Math.atan2(e.y - p.y, e.x - p.x), scale: persp(j) };
+    };
+    const body = frame(tP(rig.hips, 0, -50, 0), tP(rig.hips, 0, -100, 0));
+    const arm = (n) => frame(rig.arms[n].s, rig.arms[n].h);
+    const facing = q.mw < 0.5 ? 1 : -1, act = actOf(a);
+    return {
+      x01: body.x01, y01: body.y01, r01: ((a.mega ? MEGA_X : BOSS_S * SIZE_MUL[s.size]) * U) / 2 / FH, facing, act, plane: 'play', hidden: false,
+      parts: { body, arm1: arm('UL'), arm2: arm('UR'), arm3: arm('LL'), arm4: arm('LR') },
+      key: (a.mega ? 'mega-' : '') + act + (facing < 0 ? '-l' : '-r'),
+    };
+  }
+  // The weak spot: the eclipse core in the chest (wardenRig's core, :810), its circle the core's gold
+  // ring (coreArt :955-958: R0 7.2, the ring's outer edge 1.42 R0) at its drawn scale, narrowed to the
+  // ring's equal area as the housing turns from the camera (its normal, coreT :811, as the light reads it
+  // :1109). Exposed in Totality and in the Titan (makeQ's expose 1 in phase 3, :639; titanQ's 0.6), where
+  // the core blazes brighter (spec 3.5): DERIVED, the circle grows as the core's inner light does (its
+  // glow's strength at the pulse's mean, 0.30 + 0.16 x 0.5, gaining 0.16 x expose, :1113; R16: exposure
+  // is in r01).
+  const CORE_R = 7.2 * 1.42, GLOW0 = 0.30 + 0.16 * 0.5, GLOW_EXPOSE = 0.16;
+  function weak(a) {
+    const { s, q, k, rig } = placed(a);
+    const c = figPt(s.x, s.groundY, k, rig.core), n = mv(CAM0, ...mv(rig.coreT.m, 0, 0, 1));
+    const r = CORE_R * k * rig.s3 * persp(rig.core) * Math.sqrt(Math.max(0, n[2])) * (1 + (GLOW_EXPOSE * q.expose) / GLOW0);
+    return { x01: c.x / FW, y01: c.y / FH, r01: r / FH, exposed: q.expose > 0 };
   }
   return { plan, art, derive, weak };
 })();

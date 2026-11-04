@@ -10,9 +10,8 @@
 // records that reproduce each view. This suite reads only committed files
 // (RL-6) and runs headless, with no browser and no server.
 //
-// Bosses moved so far: Cratermaw (C9a), the Crystal Scorpion (C9b), the Neon
-// Hydra (C9c) and Stormwing (C9d). C9e adds the Warden to the boss-specific
-// checks.
+// Every boss is moved: Cratermaw (C9a), the Crystal Scorpion (C9b), the Neon
+// Hydra (C9c), Stormwing (C9d) and the Eclipse Warden (C9e).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as SCRIPT from '../public/wb/boss-script.js';
@@ -25,13 +24,29 @@ let failed = 0;
 const t = (name, fn) => { try { fn(); console.log('  ok -- ' + name); } catch (e) { failed++; console.error('FAIL ' + name + ': ' + e.message); } };
 const note = (m) => console.log('  note -- ' + m);
 
-const MOVED = ['cratermaw', 'scorpion', 'hydra', 'stormwing'];
+const MOVED = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
 // How each boss's weak circle grows as the art opens it (the boss script's
 // header): Cratermaw's core with its louvres (vent), the Scorpion's glow with
 // its plate (plateOpen); nothing opens the Hydra's or Stormwing's (double
-// damage always).
+// damage always); the Warden's core blazes in Totality and in the Titan
+// (makeQ's expose 1 in phase 3, titanQ's 0.6), its circle growing as the
+// core's inner light does (0.16 x expose over 0.30 + 0.16 x 0.5, :1113).
 const c01 = (v) => Math.min(1, Math.max(0, v || 0));
-const WEAK_GROW = { cratermaw: (a) => (7.2 + 1.8 * c01(a.vent)) / 7.2, scorpion: (a) => (2.2 + 1.6 * c01(a.plateOpen)) / 2.2, hydra: () => 1, stormwing: () => 1 };
+const WEAK_GROW = {
+  cratermaw: (a) => (7.2 + 1.8 * c01(a.vent)) / 7.2, scorpion: (a) => (2.2 + 1.6 * c01(a.plateOpen)) / 2.2, hydra: () => 1, stormwing: () => 1,
+  warden: (a, V) => 1 + (0.16 * (V.mega ? 0.6 : a.phase === 3 ? 1 : 0)) / (0.30 + 0.16 * 0.5),
+};
+// The Warden's act (the boss script's header): its views pose it with weights, never an act, so the
+// act is read from them as the module's own actPose names them: an attack's weights 'attack', the
+// halo's spread, the raised arms and the Titan's reach 'special', a walk or a turn 'move', the
+// levitation 'fly', else 'idle'.
+function wardenAct(a) {
+  const w = a.pose || {};
+  if (['charge', 'orb', 'throw', 'launch', 'stomp', 'slam'].some((k) => w[k] > 0)) return 'attack';
+  if (['spread', 'raise', 'reach'].some((k) => w[k] > 0)) return 'special';
+  if (w.walk > 0 || a.turnStep !== undefined) return 'move';
+  return w.hover >= 0.5 ? 'fly' : 'idle';
+}
 // every number in a field, in one order (an object's keys sorted)
 const flat = (v) => (Array.isArray(v) ? v.flatMap(flat) : v && typeof v === 'object' ? Object.keys(v).sort().flatMap((k) => flat(v[k])) : [v]);
 // a module-shaped pose without its functions (the Scorpion's rootAt), for deepEqual
@@ -137,7 +152,10 @@ t('script poses are the approved poses', () => {
           for (const c of Object.keys(A)) if (!V.artCols.includes(c) && !['mega', 'size', 'phase', 'rootAt'].includes(c)) bad.push(`${at}: art ${c} the module never has in ${view}`);
           const by = a.groundY01 - (a.alt || 0) * U01;
           const px = (v) => (drawn || V.mega ? v : a.x01 + k * (v - a.x01)), py = (v) => (drawn || V.mega ? v : by + k * (v - by));
-          if (p.act !== a.act) bad.push(`${at}: act ${p.act}, not ${a.act}`);
+          // the Warden's act from its weights (wardenAct), on the art pose held to the module's above
+          // (unrounded, as the key below)
+          const act = boss === 'warden' ? wardenAct(A) : a.act;
+          if (p.act !== act) bad.push(`${at}: act ${p.act}, not ${act}`);
           if (p.facing !== d.facing) bad.push(`${at}: facing ${p.facing}, not ${d.facing}`);
           // the hit volumes' pose key (the boss script's header), from the art pose held to the
           // module's above (unrounded: the fixture's 6 decimals would put a burrow of 1e-7 at none):
@@ -147,7 +165,7 @@ t('script poses are the approved poses', () => {
           const up = boss === 'scorpion' ? A.root.U[1] / Math.hypot(...A.root.U) : 1;
           const surface = A.act === 'fly' || up >= 0.5 ? '' : up <= -0.5 ? 'roof-' : 'wall-';
           const shape = boss === 'hydra' && !V.mega ? (A.pose.blend >= 0.5 ? 'cable-' : '') + (A.pose.heads.some((h) => h.off) ? 'swarm-' : '') : '';
-          const key = (V.mega ? 'mega-' : '') + surface + shape + ((A.burrow || 0) > 0 ? 'burrow' : A.act) + (d.facing < 0 ? '-l' : '-r');
+          const key = (V.mega ? 'mega-' : '') + surface + shape + ((A.burrow || 0) > 0 ? 'burrow' : boss === 'warden' ? act : A.act) + (d.facing < 0 ? '-l' : '-r');
           if (p.key !== key) bad.push(`${at}: key ${p.key}, not ${key}`);
           if (p.hidden !== d.hidden) bad.push(`${at}: hidden ${p.hidden}, not ${d.hidden}`);
           const plane = a.back ? 'behind' : 'play';      // the module draws a boss on the cave behind the play terrain
@@ -164,7 +182,7 @@ t('script poses are the approved poses', () => {
                 bad.push(`${at}: ${part} ${JSON.stringify(g)}, not ${JSON.stringify(want)}`);
               }
             }
-            const wr = d['weak.r01'] * (drawn ? 1 : k) * WEAK_GROW[boss](a);
+            const wr = d['weak.r01'] * (drawn ? 1 : k) * WEAK_GROW[boss](a, V);
             if (!(Math.abs(w.x01 - px(d['weak.x01'])) <= 0.001 && Math.abs(w.y01 - py(d['weak.y01'])) <= 0.001 && Math.abs(w.r01 - wr) <= 0.001)) {
               bad.push(`${at}: weak spot ${JSON.stringify(w)}, not ${px(d['weak.x01'])},${py(d['weak.y01'])} r ${wr}`);
             }
@@ -351,6 +369,57 @@ t('gen bumps when the boss will move', () => {
   for (const [wp, m] of Object.entries(most)) {
     assert.ok(m > 0.01, `${wp} never moves Stormwing's body or turns a part (${m.toFixed(4)})`);
     assert.equal(MOVES[wp], true, `${wp} moves Stormwing's body or turns a part (${m.toFixed(3)} of the frame or rad), so it must be in MOVES`);
+  }
+  // The Eclipse Warden (C9e): its Sunfire Orbs charge and throw its arms (turning it to face their side
+  // first where it faces away), its Temple Stomp lifts a leg and slams its body down, its Corona Flare
+  // spreads its arms, the Titan's Black Sun turns it to the flank and launches, its Sun Chakrams flare
+  // its arms: each moves the body or turns a part's frame in some form the server throws it in (the Titan
+  // its phase's too, spec 3.0), so all five are in MOVES, measured as the Hydra's are. Its Shadow Meteors
+  // fall from the eclipse while its arms stay raised in Totality's stance: they move nothing.
+  const wd = createScript({ bossId: 'warden', seed: 1, openAt: OPEN });
+  const gd = () => wd.records.gen;
+  const stripW = (x01) => [{ k: 'strip', x0: X(x01) - 1000, x1: X(x01) + 1000 }];
+  const pair = [{ k: 'circle', x: X(0.35), r: 500 }, { k: 'circle', x: X(0.65), r: 500 }];
+  applyRecord(wd, atk(1, 'sunfire_orbs', START + 1000, { markers: [{ k: 'circle', x: X(0.8), r: 700 }] })); assert.equal(gd(), 1, 'Sunfire Orbs');
+  applyRecord(wd, atk(2, 'temple_stomp', START + 5000, { markers: [...stripW(0.2), ...stripW(0.8)] })); assert.equal(gd(), 2, 'a Temple Stomp');
+  applyRecord(wd, { kind: 'phase', phase: 2, at: START + 9000 }); assert.equal(gd(), 3, 'a phase');
+  applyRecord(wd, atk(3, 'corona_flare', START + 13000, { markers: [...stripW(0.2), ...stripW(0.8)] })); assert.equal(gd(), 4, 'a Corona Flare');
+  applyRecord(wd, atk(4, 'minion_sentinel', START + 15000)); assert.equal(gd(), 4, 'a Sentinel\'s dart');
+  applyRecord(wd, { kind: 'phase', phase: 3, at: START + 20000 }); assert.equal(gd(), 5, 'a phase');
+  applyRecord(wd, atk(5, 'shadow_meteors', START + 25000)); assert.equal(gd(), 5, 'Shadow Meteors move nothing');
+  applyRecord(wd, { kind: 'mega', at: START + 30000 }); assert.equal(gd(), 6, 'the merge');
+  applyRecord(wd, atk(6, 'black_sun', START + 40000, { markers: [{ k: 'circle', x: X(0.2), r: 1600 }] })); assert.equal(gd(), 7, 'the Black Sun');
+  applyRecord(wd, atk(7, 'sun_chakrams', START + 46000, { markers: pair })); assert.equal(gd(), 8, 'the Sun Chakrams');
+  assert.ok(!MOVES.shadow_meteors, 'the Shadow Meteors are not in MOVES');
+  const wm = (wp, recs, markers) => {
+    const t0 = START + 30000, a = atk(99, wp, t0, { markers });
+    const without = scriptOf('warden', recs), withIt = scriptOf('warden', [...recs, a]);
+    let most = 0;
+    for (let tm = t0 - 2000; tm <= a.a.impactAt + 3000; tm += 10) {
+      const p = poseAt(withIt, tm), q = poseAt(without, tm);
+      most = Math.max(most, Math.abs(p.x01 - q.x01), Math.abs(p.y01 - q.y01));
+      for (const part of PARTS.warden) most = Math.max(most, Math.abs(p.parts[part].x01 - q.parts[part].x01), Math.abs(p.parts[part].y01 - q.parts[part].y01), angle(p.parts[part].rot, q.parts[part].rot));
+    }
+    return most;
+  };
+  const mergeW = (at) => ({ kind: 'mega', at }), mostW = {};
+  const orbsR = [{ k: 'circle', x: X(0.8), r: 700 }, { k: 'circle', x: X(0.85), r: 700 }], orbsL = [{ k: 'circle', x: X(0.15), r: 700 }];
+  for (const [wp, recs, markers, form] of [
+    ['sunfire_orbs', [], orbsR, 'phase 1, facing its side'], ['sunfire_orbs', [], orbsL, 'phase 1, facing away'], ['sunfire_orbs', [ph(3)], orbsL, 'Totality'],
+    ['sunfire_orbs', [ph(3), mergeW(START + 10000)], orbsR, 'the Titan in phase 3'],
+    ['temple_stomp', [], [...stripW(0.2), ...stripW(0.8)], 'phase 1'], ['temple_stomp', [mergeW(START + 10000)], [...stripW(0.2), ...stripW(0.8)], 'the Titan in phase 1'],
+    ['corona_flare', [ph(2)], [...stripW(0.2), ...stripW(0.8)], 'the ascension'], ['corona_flare', [ph(2), mergeW(START + 10000)], [...stripW(0.2), ...stripW(0.8)], 'the Titan in phase 2'],
+    ['black_sun', [mergeW(START + 10000)], [{ k: 'circle', x: X(0.2), r: 1600 }], 'the Titan, the left flank'], ['black_sun', [mergeW(START + 10000)], [{ k: 'circle', x: X(0.8), r: 1600 }], 'the Titan, the right flank'],
+    ['sun_chakrams', [mergeW(START + 10000)], pair, 'the Titan'],
+  ]) {
+    const m = wm(wp, recs, markers);
+    assert.ok(m > 0.01, `${wp} in ${form} plays no beat (the Warden's parts move ${m.toFixed(4)})`);
+    mostW[wp] = Math.max(mostW[wp] || 0, m);
+  }
+  for (const [wp, m] of Object.entries(mostW)) assert.equal(MOVES[wp], true, `${wp} moves the Warden's body or turns a part (${m.toFixed(3)} of the frame or rad), so it must be in MOVES`);
+  for (const [recs, form] of [[[ph(3)], 'Totality'], [[ph(3), mergeW(START + 10000)], 'the Titan']]) {
+    const m = wm('shadow_meteors', recs, [{ k: 'circle', x: X(0.2), r: 600, at: START + 31500 }, { k: 'circle', x: X(0.3), r: 600, at: START + 31900 }]);
+    assert.equal(m, 0, `the Shadow Meteors in ${form} move the Warden (${m})`);
   }
 });
 
@@ -559,7 +628,52 @@ function stormwingRecords() {
   out.push({ kind: 'end', end: { kind: 'defeat', at: S + 96000 } });
   return clientOrder(out);
 }
-const FIGHT = { cratermaw: fightRecords, scorpion: scorpionRecords, hydra: hydraRecords, stormwing: stormwingRecords };
+// The Warden's: Sunfire Orbs in phase 1 at the side it faces, at the other side (it turns to face them
+// and back), at both sides and at a far lane from mid-turn, a Temple Stomp mid-walk, a size step; the
+// ascension: Corona Flares on the figure-eight (both of the art's windows), a Sentinel's dart; Totality:
+// Sunfire Orbs at the side it flies toward and at the other, Shadow Meteors, a size step; the merge; the
+// Black Sun at each flank, the Sun Chakrams, the Titan's phase-3 Sunfire Orbs and Shadow Meteors, a
+// cancel, the end.
+function wardenRecords() {
+  const S = START, out = [];
+  let id = 0;
+  const a = (weapon, t0, markers) => {
+    const W = WEAPONS[weapon], rec = { id: ++id, weapon, t0, markerAt: t0, impactAt: t0 + W.leadMs, markers, seed: id, targets: ['aa'] };
+    if (W.apartMs) { markers.forEach((m, i) => { m.at = t0 + W.leadMs + i * W.apartMs; }); rec.impactAt = Math.max(...markers.map((m) => m.at)); }
+    out.push({ kind: 'atk', a: rec });
+    return rec;
+  };
+  const circle = (x01, r = 700) => ({ k: 'circle', x: X(x01), r });
+  const strip = (x01, len = 2000) => ({ k: 'strip', x0: X(x01) - len / 2, x1: X(x01) + len / 2 });
+  out.push({ kind: 'size', size: 'S', at: OPEN });
+  a('sunfire_orbs', S + 2500, [circle(0.8), circle(0.85)]);                 // facing right at xR: no turn
+  a('temple_stomp', S + 7300, [strip(0.2), strip(0.8)]);                    // walking to the left
+  a('sunfire_orbs', S + 9500, [circle(0.8), circle(0.9)]);                  // facing left: it turns first
+  out.push({ kind: 'size', size: 'M', at: S + 12000 });
+  a('sunfire_orbs', S + 14000, [circle(0.1), circle(0.85), circle(0.9)]);   // both sides: the one it faces
+  a('sunfire_orbs', S + 18500, [circle(-1.5), circle(-1.45)]);              // a far lane, from mid-turn
+  out.push({ kind: 'phase', phase: 2, at: S + 24000 });                     // it ascends: the loop from 26 s
+  a('corona_flare', S + 28000, [strip(0.15, 2400), strip(0.85, 2400)]);
+  out.push({ kind: 'atk', a: { id: 900, weapon: 'minion_sentinel', t0: S + 31000, markerAt: S + 31000, impactAt: S + 31800, markers: [strip(0.4, 500)], seed: 1, targets: ['aa'] } });
+  a('corona_flare', S + 34500, [strip(0.3, 2400), strip(0.7, 2400)]);
+  a('corona_flare', S + 41000, [strip(0.1, 2400), strip(0.9, 2400)]);
+  out.push({ kind: 'phase', phase: 3, at: S + 46000 });                     // Totality: the loop from 48 s
+  a('sunfire_orbs', S + 50000, [circle(0.8), circle(0.85)]);
+  a('shadow_meteors', S + 53500, [circle(0.2, 600), circle(0.3, 600), circle(0.75, 600), circle(0.85, 600)]);
+  out.push({ kind: 'size', size: 'L', at: S + 55000 });
+  a('sunfire_orbs', S + 57000, [circle(0.15), circle(0.2)]);                // flying right: it turns to the left
+  out.push({ kind: 'mega', at: S + 64000 });                                // the Titan's loop from 70 s
+  a('black_sun', S + 72000, [circle(0.2, 1600)]);
+  a('black_sun', S + 80000, [circle(0.8, 1600)]);
+  a('sun_chakrams', S + 86000, [circle(0.35, 500), circle(0.65, 500)]);
+  a('sunfire_orbs', S + 90000, [circle(0.15), circle(0.2)]);
+  a('shadow_meteors', S + 94000, [circle(0.4, 600), circle(0.6, 600), circle(0.1, 600), circle(0.9, 600)]);
+  const g = a('black_sun', S + 100000, [circle(0.75, 1600)]);
+  out.push({ kind: 'atk', a: { ...g, cancel: 1 }, arrive: S + 100600 });
+  out.push({ kind: 'end', end: { kind: 'defeat', at: S + 106000 } });
+  return clientOrder(out);
+}
+const FIGHT = { cratermaw: fightRecords, scorpion: scorpionRecords, hydra: hydraRecords, stormwing: stormwingRecords, warden: wardenRecords };
 
 // ---- 6. purity --------------------------------------------------------------------------------
 t('the same records give the same pose', () => {
@@ -590,7 +704,7 @@ t('the same records give the same pose', () => {
 // Cratermaw: the louvres open after every eruption in phase 3 and the core is
 // exposed for 3 s (spec 3.1; the art opens them 0.5 s after the eruption, k
 // 2.0, and closes them at k 5.2). The Scorpion's plate after each Ceiling Drop
-// (C9b, below); the Warden's Totality (C9e) joins with its boss.
+// (C9b, below), the Warden's Totality (C9e, below).
 t('the weak spot opens when the art says', () => {
   const t0 = START + 30000;
   const first = { id: 1, weapon: 'undermine', t0, markerAt: t0, impactAt: t0 + 4000, markers: [{ k: 'circle', x: X(0.2), r: 700 }], seed: 1, targets: ['aa'], track: [{ h: 'aa', lockAt: t0 + 2500 }] };
@@ -660,6 +774,27 @@ t('the weak spot opens when the art says', () => {
     flanks.add(p.facing);
   }
   assert.equal(flanks.size, 2, 'its weak spot never shows on the other flank');
+
+  // The Eclipse Warden (spec 3.5): the eclipse core in its chest, which "blazes brighter in Totality"
+  // (spec 2.8: exposed more; R16: exposure is in r01): its circle is larger in phase 3 than in phase 1
+  // (by the core's inner light, WEAK_GROW above), exposed in Totality and in the Titan (titanQ's expose
+  // 0.6, its weak spot open, spec 3.0), never in phases 1 and 2; always on the chest.
+  const wd = scriptOf('warden', wardenRecords().map((x) => x.rec)), R = wd.records;
+  const p2At = R.phases.find((p) => p.phase === 2).at, p3At = R.phases.find((p) => p.phase === 3).at;
+  const med = (v) => v.slice().sort((p, q) => p - q)[v.length >> 1];
+  const r1 = [], r3 = [];
+  for (let tm = OPEN; tm < R.end.at; tm += 50) {
+    const w = weakSpotAt(wd, tm), p = poseAt(wd, tm);
+    const inP3 = tm >= p3At && tm < R.megaAt, mega = tm >= R.megaAt;
+    assert.equal(w.exposed, inP3 || mega, `the Warden's core exposed ${w.exposed} at ${tm - START} (phase ${p.phase}, mega ${p.mega})`);
+    const d = Math.hypot((w.x01 - p.x01) * WB_FW, (w.y01 - p.y01) * WB_H);
+    assert.ok(d < p.r01 * WB_H * 0.4 && w.r01 > 0 && w.r01 < p.r01, `the Warden's weak spot is ${d.toFixed(0)} units from its body at ${tm - START} (r ${w.r01})`);
+    // size M in both (phase 1 from 12 s, Totality before the size step at 55 s), standing or flying as approved
+    if (tm >= START + 12000 && tm < p2At) r1.push(w.r01);
+    if (tm >= p3At + TRANSITION_MS && tm < START + 55000) r3.push(w.r01);
+  }
+  assert.ok(med(r3) > 1.25 * med(r1), `the Warden's core is no larger a target in Totality (median r01 ${med(r3).toFixed(5)} against ${med(r1).toFixed(5)} in phase 1)`);
+  note(`the Warden's weak circle: median r01 ${med(r1).toFixed(5)} in phase 1, ${med(r3).toFixed(5)} in Totality (size M)`);
 });
 
 // ---- 8. the stub's shape ---------------------------------------------------------------------
@@ -683,8 +818,8 @@ t('the server\'s stub has the same shape', () => {
   }
   assert.deepEqual(keys(PARTS), keys(STUB.PARTS), 'PARTS names every boss');
   for (const w of Object.keys(STUB.MOVES)) assert.equal(MOVES[w], true, `the stub moves the boss for ${w}`);
-  // the bosses not moved yet cannot fight on made-up poses
-  for (const b of Object.keys(BOSSES)) if (!MOVED.includes(b)) assert.throws(() => createScript({ bossId: b, seed: 1, openAt: OPEN }), /C9e/);
+  // every boss is moved, so none can fight on made-up poses
+  assert.deepEqual([...MOVED].sort(), Object.keys(BOSSES).sort(), 'a boss whose poses are not in the boss script');
   assert.throws(() => createScript({ bossId: 'nobody', seed: 1, openAt: OPEN }), RangeError);
 });
 
@@ -966,6 +1101,47 @@ t('the boss never jumps', () => {
     assert.deepEqual(poseAt(long, moved.impactAt), now, 'a strip changed in place keeps the shift solved for the old strip');
     note(`a plan rebuild after ${N} Carpet Bomb runs: ${med(late).toFixed(3)} ms (a fresh script's first run ${med(first).toFixed(3)} ms)`);
   }
+
+  // The Eclipse Warden: its body and every arm's shoulder (the parts' joints) never jump, through its
+  // walks, its turns to face an attack's side and back, its take-off into the figure-eight, Totality's
+  // smaller loop and the Titan's turns (the size steps grow it about its feet, by design: left out),
+  // and no arm's frame turns in 2 ms more than a quarter past the approved views' own fastest turn
+  // (their records played as the art plays them: the Temple Stomp's slam, about 0.145 rad in 2 ms),
+  // the beats being time-scaled and laid over its walks.
+  {
+    let artRot = 0;
+    for (const [view, V] of Object.entries(fixture('warden').views)) {
+      const { T0, recs } = viewRecords(view, V, 'M'), s = scriptOf('warden', recs);
+      let was = null;
+      for (let tm = T0; tm < T0 + V.loop * 1000; tm += 2) {
+        const p = poseAt(s, tm);
+        if (was) for (const part of PARTS.warden) artRot = Math.max(artRot, angle(p.parts[part].rot, was.parts[part].rot));
+        was = p;
+      }
+    }
+    const wd = scriptOf('warden', wardenRecords().map((x) => x.rec));
+    const MW = wd.records.megaAt, steps = wd.records.size.map((z) => z.at);
+    let was = null, wst = 0, at = 0, rot = 0, atR = 0, wasA = null, turn = 0, atT = 0;
+    for (let tm = OPEN; tm < wd.records.end.at + 1000; tm += 2) {
+      const p = poseAt(wd, tm), A = artPoseAt(wd, tm);
+      if ((tm >= MW && tm <= MW + MERGE_MS) || steps.some((z) => z > tm - 2 && z <= tm)) { was = null; wasA = null; continue; }
+      // its face and its head's (a turn's own rate is at most about 0.017 of the whole swing's 2 in 2 ms,
+      // phase 1's 0.8 s turn time-scaled into a Sunfire Orbs' 1.5 s)
+      if (wasA) { const d = Math.max(Math.abs(A.face - wasA.face), Math.abs(A.headFace - wasA.headFace)); if (d > turn) { turn = d; atT = tm; } }
+      wasA = A;
+      if (was) for (const part of PARTS.warden) {
+        const d = Math.max(Math.abs(p.parts[part].x01 - was.parts[part].x01), Math.abs(p.parts[part].y01 - was.parts[part].y01));
+        if (d > wst) { wst = d; at = tm; }
+        const r = angle(p.parts[part].rot, was.parts[part].rot);
+        if (r > rot) { rot = r; atR = tm; }
+      }
+      was = p;
+    }
+    assert.ok(wst < 0.002, `the Warden moves a joint ${wst.toFixed(5)} of the frame in 2 ms at ${at - START} ms`);
+    assert.ok(turn < 0.03, `the Warden's face or head turns ${turn.toFixed(4)} in 2 ms at ${atT - START} ms`);
+    assert.ok(artRot > 0.1 && rot < 1.25 * artRot, `an arm of the Warden snaps ${rot.toFixed(4)} rad in 2 ms at ${atR - START} ms (the approved views' own fastest ${artRot.toFixed(4)})`);
+    note(`the Warden: a joint moves at most ${wst.toFixed(5)} of the frame, its face or head ${turn.toFixed(4)}, and a part turns at most ${rot.toFixed(4)} rad in 2 ms (the worst at ${atR - START} ms; the approved views' own fastest ${artRot.toFixed(4)})`);
+  }
 });
 
 // ---- 11. the mega form stays on the centre stage (spec 3.0) ----------------------------------
@@ -1021,6 +1197,22 @@ t('the mega form stays on the centre stage', () => {
     assert.ok(p.mega && a.x01 === 0.5 && a.alt === 0.55 && a.act !== 'fly' && a.size === undefined && p.key.startsWith('mega-'), `TEMPEST STORMWING leaves its stage at ${tm - MW} ms: ${JSON.stringify({ x01: a.x01, alt: a.alt, act: a.act, key: p.key })}`);
   }
   assert.ok(wActs.has('attack') && wActs.has('special') && wActs.has('move'), `the mega form's beats never played: ${[...wActs]}`);
+
+  // The ECLIPSE TITAN: floating on its tiers over the stage's middle (its own small sway, x 0.488-0.512),
+  // never flying off (no altitude of its own: titanQ floats it), turning to the flank of its Black Sun
+  // and back, its Sun Chakrams flaring its arms
+  const wd = scriptOf('warden', wardenRecords().map((x) => x.rec));
+  const MD = wd.records.megaAt, ED = wd.records.end.at, dActs = new Set();
+  for (let tm = MD; tm <= ED; tm += 20) {
+    const a = artPoseAt(wd, tm), p = poseAt(wd, tm);
+    dActs.add(p.act);
+    assert.ok(p.mega && a.alt === undefined && a.size === undefined && p.act !== 'fly' && Math.abs(a.x01 - 0.5) <= 0.012 + 1e-9 && p.key.startsWith('mega-'), `the ECLIPSE TITAN leaves its stage at ${tm - MD} ms: ${JSON.stringify({ x01: a.x01, alt: a.alt, act: p.act, key: p.key })}`);
+  }
+  assert.ok(dActs.has('attack') && dActs.has('special') && dActs.has('move') && dActs.has('idle'), `the Titan's beats never played: ${[...dActs]}`);
+  // the fusion's 6 s are its cinema's: a record laid in them plays no beat
+  const fuse = { kind: 'mega', at: START + 10000 }, during = { kind: 'atk', a: { id: 1, weapon: 'black_sun', t0: START + 12000, markerAt: START + 12000, impactAt: START + 15000, markers: [{ k: 'circle', x: X(0.2), r: 1600 }], seed: 1, targets: ['aa'] } };
+  const still = scriptOf('warden', [fuse]), laid = scriptOf('warden', [fuse, during]);
+  for (let tm = START + 10000; tm < START + 20000; tm += 20) assert.deepEqual(artPoseAt(laid, tm), artPoseAt(still, tm), `a Black Sun laid in the fusion moves the Titan at ${tm - START - 10000} ms`);
 });
 
 // ---- 12. an R17 cancel rewrites nothing (C9a fix round 1) ---------------------------------------
@@ -1043,6 +1235,8 @@ t('an R17 cancel changes no pose, shown or still to come', () => {
   const grid = { id: 4, weapon: 'laser_grid', t0, markerAt: t0, impactAt: t0 + WEAPONS.laser_grid.leadMs, markers: [line(0.58, 1), line(0.42, -1)], seed: 4, targets: ['aa'] };
   const bomb = { id: 5, weapon: 'carpet_bomb', t0, markerAt: t0, impactAt: t0 + WEAPONS.carpet_bomb.leadMs, markers: [{ k: 'strip', x0: X(0.3) - 1600, x1: X(0.3) + 1600 }], seed: 5, targets: ['aa'] };
   const rail = { id: 6, weapon: 'railstorm', t0, markerAt: t0, impactAt: t0 + WEAPONS.railstorm.leadMs, markers: [{ k: 'circle', x: X(0.85), r: 650 }], seed: 6, targets: ['aa'], track: [{ h: 'aa', lockAt: t0 + 1000 }] };
+  const sun = { id: 7, weapon: 'black_sun', t0, markerAt: t0, impactAt: t0 + WEAPONS.black_sun.leadMs, markers: [{ k: 'circle', x: X(0.8), r: 1600 }], seed: 7, targets: ['aa'] };
+  const orbs = { id: 8, weapon: 'sunfire_orbs', t0, markerAt: t0, impactAt: t0 + WEAPONS.sunfire_orbs.leadMs, markers: [{ k: 'circle', x: X(0.15), r: 700 }], seed: 8, targets: ['aa'] };
   const p3 = { rec: { kind: 'phase', phase: 3, at: START + 20000 }, at: START + 20000 };
   const cases = [
     // the merge waits 2 s for another attack: the boss is burrowed when the cancel comes (the review's run)
@@ -1067,6 +1261,12 @@ t('an R17 cancel changes no pose, shown or still to come', () => {
       { rec: { kind: 'atk', a: { ...bomb, cancel: 1 } }, at: t0 + 700 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 700 } }, at: t0 + 700 }] },
     { name: 'the end in TEMPEST STORMWING\'s Railstorm', boss: 'stormwing', burrowed: null, recs: [{ rec: { kind: 'mega', at: t0 - 9000 }, at: t0 - 9000 }, { rec: { kind: 'atk', a: rail }, at: t0 },
       { rec: { kind: 'atk', a: { ...rail, cancel: 1 } }, at: t0 + 500 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 500 } }, at: t0 + 500 }] },
+    // the Eclipse Warden (C9e): the end in the Titan's Black Sun as it turns to the flank, and in phase 1's
+    // Sunfire Orbs as it turns to face their side: it freezes mid-turn, the cancel changing nothing
+    { name: 'the end in the ECLIPSE TITAN\'s Black Sun', boss: 'warden', burrowed: null, recs: [{ rec: { kind: 'mega', at: t0 - 9000 }, at: t0 - 9000 }, { rec: { kind: 'atk', a: sun }, at: t0 },
+      { rec: { kind: 'atk', a: { ...sun, cancel: 1 } }, at: t0 + 800 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 800 } }, at: t0 + 800 }] },
+    { name: 'the end in the Warden\'s Sunfire Orbs', boss: 'warden', burrowed: null, recs: [{ rec: { kind: 'atk', a: orbs }, at: t0 },
+      { rec: { kind: 'atk', a: { ...orbs, cancel: 1 } }, at: t0 + 300 }, { rec: { kind: 'end', end: { kind: 'escape', at: t0 + 300 } }, at: t0 + 300 }] },
   ];
   for (const C of cases) {
     const boss = C.boss || 'cratermaw';
@@ -1132,6 +1332,10 @@ t('a phase change never cuts a thrown attack\'s beat', () => {
     // head's beat (its jaw, charge and aim) play on over the transition to the beat's end, 1 s after
     // impactAt (the art's yawTrack), the transition's own turn being none (p1 to p2's start)
     { name: 'the Hydra\'s Neon Darts, phase 2 0.7 s in', boss: 'hydra', base: [], atk: one(1, 'neon_darts', START + 2000, [strip(0.75)]), phase: 2, dt: 700, fields: ['yaw', 'face', 'pose.yaw', 'pose.heads.2'], endAt: START + 2000 + WEAPONS.neon_darts.leadMs + 1000 },
+    // the Eclipse Warden (C9e): phase 1's Sunfire Orbs at the side it faces charge and throw its arms; the
+    // beat's weights and the face it holds play on over the take-off to the beat's end (the throw done
+    // 1.85 of the art's 2.6 s to the impact, time-scaled into the record's 1.5 s)
+    { name: 'the Warden\'s Sunfire Orbs, phase 2 0.7 s in', boss: 'warden', base: [], atk: one(1, 'sunfire_orbs', START + 2500, [circle(0.8)]), phase: 2, dt: 700, fields: ['pose.charge', 'pose.orb', 'pose.throw', 'pose.blaze', 'face'], endAt: START + 2500 + 1060 },
   ];
   for (const C of cases) {
     const a = C.atk.a, ph = { kind: 'phase', phase: C.phase, at: a.t0 + C.dt };
@@ -1416,6 +1620,174 @@ t('Stormwing\'s beats are its art\'s, where the art shows one case', () => {
   for (const [recs, w, markers] of [[[], 'chain_lightning', [{ k: 'chain', h: 'aa' }]], [[], 'railstorm', [{ k: 'circle', x: X(0.3), r: 650 }]], [[p2], 'chain_lightning', [{ k: 'chain', h: 'aa' }]], [[p3], 'broadside', fan(0.2)], [[p3], 'carpet_bomb', [{ k: 'strip', x0: X(0.3) - 1600, x1: X(0.3) + 1600 }]]]) {
     const t0 = START + 9000, a = scriptOf('stormwing', recs), b = scriptOf('stormwing', [...recs, rec(w, t0, markers)]);
     for (let tm = t0; tm < t0 + 4000; tm += 25) assert.deepEqual(plain(artPoseAt(b, tm)), plain(artPoseAt(a, tm)), `${w} after ${JSON.stringify(recs.map((r) => r.phase))} changes the pose`);
+  }
+});
+
+// ---- 17. the Warden's beats where the art shows one case (C9e, the DERIVED list) -------------------
+// Sunfire Orbs (phase 1 and Totality): it throws facing their side; facing away (or at a far lane on the
+// other side) it turns to face them first, at the art's own turn rate, its head leading, then turns back
+// to its loop's face, its walk and its path untouched; at both sides, at the side it faces. A Temple
+// Stomp mid-walk lifts the leg and slams while the walk plays on. The ECLIPSE TITAN: its Black Sun at the
+// right flank turns it right (the art turns it left for the left flank); its Sunfire Orbs play the Black
+// Sun's beat with no orb forming; its Sun Chakrams flare its arms over their 1.6 s; its Corona Flare
+// flares them as the halo spreads; its Temple Stomp slams its body down over its tiers.
+t('the Warden\'s beats are its art\'s, where the art shows one case', () => {
+  const rec = (weapon, t0, markers) => ({ kind: 'atk', a: { id: t0, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: 1, targets: ['aa'] } });
+  const circ = (x01) => ({ k: 'circle', x: X(x01), r: 700 });
+  const stomp = [{ k: 'strip', x0: X(0.2) - 1000, x1: X(0.2) + 1000 }, { k: 'strip', x0: X(0.8) - 1000, x1: X(0.8) + 1000 }];
+  // the throw: the moment its weight first passes half (the orbs leave the hand)
+  const throwOf = (s, t0, f) => { for (let tm = t0; tm < t0 + 3000; tm += 2) if (artPoseAt(s, tm).pose[f] >= 0.5) return tm; return null; };
+  const turnedBy = (s, t0, until) => { for (let tm = t0; tm < until; tm += 2) if (artPoseAt(s, tm).turnStep !== undefined) return true; return false; };
+  const p3 = { kind: 'phase', phase: 3, at: START }, base = (recs) => scriptOf('warden', recs);
+  // phase 1 at loop time 2.5 (at xR facing right) and 9.5 (at xL facing left); Totality at loop time 1
+  // (flying right) and 4 (flying left), its loop from 2 s
+  for (const [recs, dt, markers, side, turns, what] of [
+    [[], 2500, [circ(0.8)], 1, false, 'phase 1, facing them'], [[], 2500, [circ(0.2)], -1, true, 'phase 1, facing away'],
+    [[], 9500, [circ(0.2)], -1, false, 'phase 1, facing them'], [[], 9500, [circ(0.8), circ(0.9)], 1, true, 'phase 1, facing away'],
+    [[], 2500, [circ(0.15), circ(0.85)], 1, false, 'phase 1, at both sides'], [[], 9500, [circ(0.85), circ(0.1)], -1, false, 'phase 1, at both sides'],
+    [[], 2500, [circ(-1.5)], -1, true, 'phase 1, at a far lane'],
+    [[p3], 3000, [circ(0.2)], -1, true, 'Totality, flying away'], [[p3], 6000, [circ(0.2)], -1, false, 'Totality, flying toward them'], [[p3], 6000, [circ(0.8)], 1, true, 'Totality, flying away'],
+    [[p3], 4000, [circ(0.8)], 1, true, 'Totality, its loop turning away from them'],
+  ]) {
+    const t0 = START + dt, s = base([...recs, rec('sunfire_orbs', t0, markers)]), loop = base(recs);
+    const at = throwOf(s, t0, 'throw');
+    assert.ok(at !== null && at < t0 + WEAPONS.sunfire_orbs.leadMs, `${what}: never throws before the impact`);
+    // from the record on, the body turns only toward their side (the beat takes it from its loop's turn)
+    for (let tm = t0; tm < at; tm += 2) {
+      const d0 = Math.abs(side - artPoseAt(s, tm).face), d1 = Math.abs(side - artPoseAt(s, tm + 2).face);
+      assert.ok(d1 <= d0 + 1e-9, `${what}: turns away from their side ${tm - t0} ms after the record (${d0.toFixed(4)} -> ${d1.toFixed(4)})`);
+    }
+    const A = artPoseAt(s, at);
+    assert.ok(A.face === side && A.headFace === side && poseAt(s, at).facing === side && poseAt(s, at).act === 'attack', `${what}: faces ${A.face} (its head ${A.headFace}) at the throw, not ${side}`);
+    assert.equal(turnedBy(s, t0, at), turns, `${what}: turns ${!turns} before the throw`);
+    for (const tm of [t0 + 1000, t0 + 2600]) {
+      const P = artPoseAt(s, tm), Q = artPoseAt(loop, tm);
+      assert.ok(P.x01 === Q.x01 && P.alt === Q.alt && (P.pose.walk || 0) === (Q.pose.walk || 0), `${what}: the beat moves it off its loop at ${tm - t0} ms`);
+    }
+    assert.ok(Math.abs(artPoseAt(s, t0 + 2600).face - artPoseAt(loop, t0 + 2600).face) < 1e-9, `${what}: not turned back to its loop's face after the beat`);
+  }
+  // a Temple Stomp mid-walk (loop time 7.3, walking left): the stomp's lift and slam on the art's own
+  // times (the record's 1.5 s is the art's), the walk going on under it
+  {
+    const t0 = START + 7300, s = base([rec('temple_stomp', t0, stomp)]);
+    const A = artPoseAt(s, t0 + 1200), B = artPoseAt(s, t0 + 1000);
+    assert.ok(A.pose.stomp === 1 && A.pose.walk > 0.99 && A.x01 !== B.x01 && artPoseAt(s, t0 + 1600).pose.slam === 1 && poseAt(s, t0 + 1200).act === 'attack', `the stomp mid-walk: ${JSON.stringify(A.pose)}`);
+  }
+  // the ECLIPSE TITAN (the merge at START, its loop from 6 s)
+  const merge = { kind: 'mega', at: START }, t0 = START + 10000;
+  for (const [x01, side] of [[0.2, -1], [0.8, 1]]) {
+    const s = base([merge, rec('black_sun', t0, [{ k: 'circle', x: X(x01), r: 1600 }])]), at = throwOf(s, t0, 'launch');
+    const A = artPoseAt(s, at);
+    assert.ok(A.face === side && A.headFace === side && turnedBy(s, t0, at), `the Black Sun at ${x01}: the Titan faces ${A.face} at the launch, not ${side}`);
+    assert.ok(Math.abs(artPoseAt(s, t0 + 3000).face - 0.3) < 1e-9, 'the Titan never turns back to its stance');
+  }
+  {
+    const s = base([merge, rec('sunfire_orbs', t0, [circ(0.8)])]), at = throwOf(s, t0, 'launch');
+    assert.ok(at !== null && at < t0 + WEAPONS.sunfire_orbs.leadMs && artPoseAt(s, at).face === 1, 'the Titan\'s Sunfire Orbs: no launch facing their side before the impact');
+    for (let tm = t0; tm < t0 + 3000; tm += 10) assert.equal(artPoseAt(s, tm).pose.orb, 0, 'the Titan\'s Sunfire Orbs form a Black Sun');
+    let charged = 0; for (let tm = t0; tm < at; tm += 10) charged = Math.max(charged, artPoseAt(s, tm).pose.charge);
+    assert.ok(charged > 0.99, 'the Titan\'s Sunfire Orbs: never charged');
+  }
+  {
+    const s = base([merge, rec('sun_chakrams', t0, [circ(0.35), circ(0.65)])]), r = (tm) => artPoseAt(s, tm).pose.reach;
+    assert.ok(r(t0 + 400) === 1 && r(t0 + 1500) === 1 && !(r(t0 + 2200) > 0) && r(t0 + 100) > 0 && r(t0 + 100) < 1 && poseAt(s, t0 + 800).act === 'special', 'the Sun Chakrams do not flare its arms over their 1.6 s');
+  }
+  {
+    const s = base([{ kind: 'phase', phase: 2, at: START }, { kind: 'mega', at: START + 3000 }, rec('corona_flare', START + 12000, stomp)]);
+    let most = 0; for (let tm = START + 12000; tm < START + 15000; tm += 10) most = Math.max(most, artPoseAt(s, tm).pose.reach || 0);
+    assert.ok(most === 1, `the Titan's Corona Flare never flares its arms (${most})`);
+    const q = base([merge, rec('temple_stomp', t0, stomp)]);
+    assert.ok(artPoseAt(q, t0 + 1200).pose.stomp === 1 && artPoseAt(q, t0 + 1600).pose.slam === 1, 'the Titan\'s Temple Stomp never slams');
+  }
+  // The glow (a beat's blaze: its eyes' and its glyphs' light) rides over the pose under it and hands
+  // it back without a pop: a Corona Flare whose beat ends in Totality's move (the move raising the
+  // blaze to Totality's 0.7), and the Titan's, whose own glow (titanQ's 0.4 + 0.6 x charge, :3402)
+  // stays as it is. The phase's own +0.35 (makeQ :3265) comes with the phase record, not with a beat.
+  {
+    const blazeOf = (A) => (A.pose.blaze !== undefined ? A.pose.blaze : A.mega ? 0.4 + 0.6 * c01(A.pose.charge) : 0);
+    const p2 = { kind: 'phase', phase: 2, at: START };
+    for (const [what, recs, from] of [
+      ['a Corona Flare, Totality 1 s in', [p2, rec('corona_flare', START + 5000, stomp), { kind: 'phase', phase: 3, at: START + 6000 }], START + 5000],
+      ['a Corona Flare, Totality 0.2 s in', [p2, rec('corona_flare', START + 5000, stomp), { kind: 'phase', phase: 3, at: START + 5200 }], START + 5000],
+      ['the Titan\'s Corona Flare', [p2, { kind: 'mega', at: START + 3000 }, rec('corona_flare', START + 12000, stomp)], START + 12000],
+    ]) {
+      const s = base(recs);
+      let was = null, worst = 0, at = 0, most = 0;
+      for (let tm = from - 100; tm < from + 6000; tm += 2) {
+        const A = artPoseAt(s, tm), g = blazeOf(A);
+        most = Math.max(most, A.pose.spread || 0, A.pose.reach || 0);
+        if (was !== null && Math.abs(g - was) > worst) { worst = Math.abs(g - was); at = tm - from; }
+        was = g;
+      }
+      assert.ok(most === 1 && worst < 0.05, `${what}: its glow steps ${worst.toFixed(4)} in 2 ms at ${at} ms after the record (the beat at most ${most})`);
+    }
+  }
+});
+
+// ---- 18. an attack thrown in a phase change's move plays its beat over it (ruling C9-F11) --------
+// The server goes on attacking through the boss's 2 s transition (fight.js nextPhase blocks only the
+// merge), so the Warden's beat for an attack thrown mid-move plays over the move: a move does not make
+// the limbs busy. Phase 2's Corona Flare 1 s into the take-off, and Totality's Sunfire Orbs 1 s into
+// its move at each side (turning to face them as it moves). Each with the phase change alone: nothing
+// changes before the record; the beat's weight peaks while the move still plays and passes half before
+// the impact; the orbs are thrown facing their side; the body's path is the move's own (an overlay
+// never carries the body); and no joint jumps (test 10's bound) nor any arm's frame turns faster in 2 ms
+// than the approved views' own fastest step (0.1451 rad, test 10's note: the Temple Stomp's slam).
+t('a Warden attack thrown in a phase change\'s move plays its beat over it', () => {
+  const rec = (weapon, t0, markers) => ({ kind: 'atk', a: { id: t0, weapon, t0, markerAt: t0, impactAt: t0 + WEAPONS[weapon].leadMs, markers, seed: 1, targets: ['aa'] } });
+  const strip = (x01) => ({ k: 'strip', x0: X(x01) - 1200, x1: X(x01) + 1200 }), circ = (x01) => ({ k: 'circle', x: X(x01), r: 700 });
+  const p2 = { kind: 'phase', phase: 2, at: START + 2000 };
+  for (const [what, base, ph, weapon, markers, f, side] of [
+    ['phase 2\'s Corona Flare in the take-off', [], p2, 'corona_flare', [strip(0.15), strip(0.85)], 'spread', null],
+    ['Totality\'s Sunfire Orbs in its move, at the left', [p2], { kind: 'phase', phase: 3, at: START + 30000 }, 'sunfire_orbs', [circ(0.15), circ(0.2)], 'throw', -1],
+    ['Totality\'s Sunfire Orbs in its move, at the right', [p2], { kind: 'phase', phase: 3, at: START + 30000 }, 'sunfire_orbs', [circ(0.85)], 'throw', 1],
+  ]) {
+    const t0 = ph.at + 1000, g1 = ph.at + TRANSITION_MS, r = rec(weapon, t0, markers), impactAt = r.a.impactAt;
+    const only = scriptOf('warden', [...base, ph]), both = scriptOf('warden', [...base, ph, r]);
+    let peak = 0, half = null, wst = 0, rot = 0, was = null;
+    for (let tm = ph.at - 200; tm < impactAt + 3000; tm += 2) {
+      const A = artPoseAt(both, tm), Q = artPoseAt(only, tm), p = poseAt(both, tm);
+      if (tm < t0) assert.deepEqual(A, Q, `${what}: the pose changes ${t0 - tm} ms before the record`);
+      assert.ok(A.x01 === Q.x01 && A.groundY01 === Q.groundY01 && A.alt === Q.alt, `${what}: the beat carries the body off the move's path at ${tm - t0} ms`);
+      if (tm >= t0 && tm < g1) peak = Math.max(peak, A.pose[f] || 0);
+      if (half === null && (A.pose[f] || 0) >= 0.5) half = tm;
+      if (was) for (const part of PARTS.warden) {
+        wst = Math.max(wst, Math.abs(p.parts[part].x01 - was.parts[part].x01), Math.abs(p.parts[part].y01 - was.parts[part].y01));
+        rot = Math.max(rot, angle(p.parts[part].rot, was.parts[part].rot));
+      }
+      was = p;
+    }
+    assert.ok(peak > 0.99, `${what}: the beat never plays over the move (its ${f} at most ${peak.toFixed(4)} before ${g1 - t0} ms)`);
+    assert.ok(half !== null && half > t0 && half < impactAt, `${what}: its ${f} never passes half before the impact`);
+    assert.equal(poseAt(both, half).act, f === 'throw' ? 'attack' : 'special', `${what}: the act at the ${f}`);
+    if (side !== null) {
+      const A = artPoseAt(both, half);
+      assert.ok(A.face === side && A.headFace === side && poseAt(both, half).facing === side, `${what}: thrown facing ${A.face} (its head ${A.headFace}), not ${side}`);
+    }
+    assert.ok(wst < 0.002, `${what}: a joint moves ${wst.toFixed(5)} of the frame in 2 ms`);
+    assert.ok(rot <= 0.1451, `${what}: an arm's frame turns ${rot.toFixed(4)} rad in 2 ms, faster than the approved views' own`);
+    note(`${what}: its ${f} at half ${half - t0} ms after the record (the move ends at ${g1 - t0} ms); a joint at most ${wst.toFixed(5)} of the frame, an arm ${rot.toFixed(4)} rad in 2 ms`);
+  }
+  // And the other way round: Sunfire Orbs thrown facing left in phase 1 (loop time 8.645, at far lanes
+  // on both sides), with the phase change 0.19 s or 1 s after the record: the take-off turns the body
+  // toward the figure-eight's start (facing right) while the beat holds it left, so after the beat it
+  // turns to the move's face, not to the loop's it was thrown over (a random fight found a 0.82 jump
+  // of the face in 2 ms there). Its face and its head's within test 10's bound, its joints and arms too.
+  for (const dt of [189, 1000]) {
+    const t0 = START + 8645, ph = { kind: 'phase', phase: 2, at: t0 + dt };
+    const s = scriptOf('warden', [rec('sunfire_orbs', t0, [{ k: 'circle', x: X(-0.884), r: 700 }, { k: 'circle', x: X(1.9), r: 700 }]), ph]);
+    let turn = 0, at = 0, wst = 0, rot = 0, wasA = null, was = null;
+    for (let tm = t0 - 100; tm < ph.at + TRANSITION_MS + 2000; tm += 2) {
+      const A = artPoseAt(s, tm), p = poseAt(s, tm);
+      if (wasA) { const d = Math.max(Math.abs(A.face - wasA.face), Math.abs(A.headFace - wasA.headFace)); if (d > turn) { turn = d; at = tm; } }
+      if (was) for (const part of PARTS.warden) {
+        wst = Math.max(wst, Math.abs(p.parts[part].x01 - was.parts[part].x01), Math.abs(p.parts[part].y01 - was.parts[part].y01));
+        rot = Math.max(rot, angle(p.parts[part].rot, was.parts[part].rot));
+      }
+      wasA = A; was = p;
+    }
+    assert.ok(artPoseAt(s, t0 + 1000).face === -1, `phase 2 ${dt} ms after Sunfire Orbs facing left: the beat does not hold the face left`);
+    assert.ok(turn < 0.03 && wst < 0.002 && rot <= 0.1451, `phase 2 ${dt} ms after Sunfire Orbs facing left: its face or head turns ${turn.toFixed(4)} in 2 ms at ${at - t0} ms after the record (a joint ${wst.toFixed(5)}, an arm ${rot.toFixed(4)} rad)`);
   }
 });
 

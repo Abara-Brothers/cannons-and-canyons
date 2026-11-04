@@ -9,7 +9,7 @@
 // shared/ files that Track A edits: RL-6), after checking its sha1 against
 // that checkpoint's checkpoints.txt, into headless Chrome, and plays the
 // phase views p1, p2, p3 and the mega view of its own scene() at 30 frames a
-// second for one loop each (12 s; the Hydra's phase 1, 10 s), 1 ms after
+// second for one loop each (10 to 18 s), 1 ms after
 // each frame's start (so that no sample sits on a beat's edge, where
 // floating point could put the art and the script on opposite sides of
 // it), at 874 x 402, labels off, normal motion,
@@ -40,7 +40,7 @@
 //   - facing (the view's near side), hidden (burrow >= 1), r01 = heightPx /
 //     2 / h (ruling C9-F5).
 // The page's derivation reads each boss's own rig (its parts, as its draw
-// returns them); C9e adds the Warden with its views.
+// returns them, or as the rig its draw builds places them).
 // Cratermaw: a size changes only the body height H, and the rig scales
 // every offset from (x, groundY - alt) by H, so the page also draws every
 // pose at S and L and checks that their derived poses are M's rescaled by
@@ -75,6 +75,16 @@
 // chest turbine with the module's own rig. Its perspective camera scales a size about no single point,
 // so the page draws every pose at S, M and L, as the Scorpion's. Its timelines are read from the
 // views' own setup in the page.
+//
+// The Eclipse Warden (C9e): its views hand draw / drawMega the s their figure is drawn from (pose
+// weights, no act), in the pixels of the temple camera, which cranes up (the arena drawn taller, its
+// ground in the frame's pixels, craneFrame); the page reads the ground point in fractions of that
+// craned arena (the crane is the fight camera's, C9-F1), the altitude in tank heights, and places the
+// body, the four arms and the eclipse core with the module's own makeQ / titanQ and wardenRig, as draw
+// and drawMega do. The bobs and the breathing run on the fight's clock (the art row's t, never wrapped).
+// Its per-figure perspective scales the flying altitude about no single point, so every pose is drawn
+// at S, M and L. Its records' moments are the views' own constants, checked against the views' own
+// markers and poses in the page.
 //
 // Each view's timeline, the records that reproduce it (phase starts and
 // attack moments), is written beside its samples. The attack moments are the
@@ -293,6 +303,63 @@ const BOSSES = {
       // viewMega (PG :3677-3729): two Railstorms, the pods locking on (1.35, 7.35) and firing 1.5 s later, the
       // first rail-shell landing 0.3 s after the fire; turns 5.4-6.9, 10.4-11.9
       mega: { T: 12, loop: 12, phase: null, mega: true, edges: [[1.35, 'attack'], [3.75, 'idle'], [5.4, 'move'], [6.9, 'idle'], [7.35, 'attack'], [9.75, 'idle'], [10.4, 'move']] },
+    },
+  },
+  // The Eclipse Warden (C9e). Its views pose it with the s a bare draw / drawMega takes (sceneS :2512-2516,
+  // titanS :3396-3399): pose weights (makeQ :616), never an act. Each record's moments are the view's own
+  // constants, cited to their lines: a is where its beat's first weight starts (the record's t0: nothing
+  // is anticipated, ruling C9-F2), i where the first of its shells lands. The page checks them against the
+  // view's own laid-out markers (S.fx, the marker layer: markerCircle and markerStrip show each 1.5 s
+  // before it lands), both ways (every record's i lands, every marker belongs to a record), and the probe
+  // checks each beat's weight is at rest the frame before a and moves after it (beat: [field, rest]). The
+  // Corona Flares' impacts are their first flare's landing, read from those markers (coronaAt :2721-2742
+  // flies them from the halo); the script reads no Corona Flare marker, so its two strips stand for the
+  // art's ten flares (the server's shape: a strip on each flank). The Shadow Meteors play no beat (the
+  // arms stay raised in Totality's stance): their records are there to show they change no pose.
+  warden: {
+    file: 'boss-warden.js', arena: 'eclipse', sizes: 'warden', extras: [],
+    anchor: '  if (window.__WARDEN_QA) window.__wardenDbg = { fusionState, flyT, FLY, makeQ, palette, wardenRig, relicSockets, titanQ, rampOf, FUS, getScene, wardenState, drawWardenFigure, titanState, drawTitanFigure };\n',
+    inject: '  globalThis.__WB_PROBE_RIG_WARDEN = { makeQ, titanQ, wardenRig, titanRigH, getScene, mv, tP, CAM0, F3, BOSS_S, MEGA_X, SIZE_MUL, battleU };\n',
+    views: {
+      // buildP1 (:2586-2633, a 12 s loop): Sunfire Orbs at the right (charge from 1.95, released at 3.05
+      // from the front hand, the first orb landing tf 1.5 s later; orbVolley :2527-2541, :2611) and at the
+      // left (8.85, 9.95, :2612); a Temple Stomp from xR, its two strips from 4.1 (tS - 1.5) to the slam at
+      // 5.6 (:2614-2618)
+      p1: {
+        T: 12, loop: 12, phase: 1, mega: false,
+        timeline: [
+          { weapon: 'sunfire_orbs', a: 1.95, i: 3.05 + 1.5, markers: [{ k: 'circle', x01: 0.775 }, { k: 'circle', x01: 0.815 }, { k: 'circle', x01: 0.935 }], beat: ['charge', 0] },
+          { weapon: 'temple_stomp', a: 5.6 - 1.5, i: 5.6, markers: [{ k: 'strip', x01: [0.545 - 0.055, 0.30] }, { k: 'strip', x01: [0.545 + 0.055, 0.70] }], beat: ['stomp', 0] },
+          { weapon: 'sunfire_orbs', a: 8.85, i: 9.95 + 1.5, markers: [{ k: 'circle', x01: 0.225 }, { k: 'circle', x01: 0.185 }, { k: 'circle', x01: 0.065 }], beat: ['charge', 0] },
+        ],
+      },
+      // buildP2 (:2700-2779): two Corona Flares, the halo spreading from 1.3 and 8.3, the flares leaving it at
+      // 2.6 and 9.6 (:2743); the Temple Sentinels' summon (raise, 3.7-5.4) is the loop's
+      p2: {
+        T: 24, loop: 12, phase: 2, mega: false,
+        timeline: [
+          { weapon: 'corona_flare', a: 1.3, iFrom: [2.6, 5.6], markers: [{ k: 'strip', x01: [0.05, 0.25] }, { k: 'strip', x01: [0.75, 0.95] }], beat: ['spread', 0] },
+          { weapon: 'corona_flare', a: 8.3, iFrom: [9.6, 12.6], markers: [{ k: 'strip', x01: [0.05, 0.25] }, { k: 'strip', x01: [0.75, 0.95] }], beat: ['spread', 0] },
+        ],
+      },
+      // buildP3 (:2781-2822, a 10 s loop): Shadow Meteors, one every 1.1 s from 0.7 at the tanks' lanes
+      // (TANK_XS :2170, each offset by its share of w), a red circle 1.5 s before each (:2791-2796); quicker
+      // Sunfire Orbs, the arms coming down from 4.0, released at 4.95 at the left (tanks 2 and 1, its side
+      // then), each 1.2 s in the air (:2814-2817)
+      p3: {
+        T: 20, loop: 10, phase: 3, mega: false,
+        timeline: [
+          ...[[0, 0.03], [5, 0], [1, 0], [4, 0.0], [2, 0.045], [3, 0], [0, 0.05], [5, -0.03], [1, 0.04]].map(([ti, off], k) => (
+            { weapon: 'shadow_meteors', a: 0.7 + k * 1.1 - 1.5, i: 0.7 + k * 1.1, markers: [{ k: 'circle', x01: [0.065, 0.145, 0.225, 0.775, 0.855, 0.935][ti] + off }], beat: null })),
+          { weapon: 'sunfire_orbs', a: 4.0, i: 4.95 + 1.2, markers: [{ k: 'circle', x01: 0.225 }, { k: 'circle', x01: 0.145 }], beat: ['raise', 1] },
+        ],
+      },
+      // buildMega (:3403-3473, a 10 s loop): the Black Sun, charged from 0.6 above the crown, the Titan
+      // turning to the left flank (1.45-2.15) and hurling it at 2.25 (x 0.2 w), the burst at 6.0 (:3418-3420)
+      mega: {
+        T: 10, loop: 10, phase: null, mega: true,
+        timeline: [{ weapon: 'black_sun', a: 0.6, i: 6.0, markers: [{ k: 'circle', x01: 0.2 }], beat: ['charge', 0] }],
+      },
     },
   },
 };
@@ -826,6 +893,89 @@ window.__probeStormwing = (arena, view, T, n, loop) => {
   if (view === 'p3') for (const c of L.chains) if (!(at(c.t).charge > 0.999)) throw new Error('p3: the horns are not charged at ' + c.t);
   if (view === 'mega') for (const r of L.rails) if (!(at(r.fire).podAim > 0.71)) throw new Error('mega: the pods are not aimed at ' + r.fire);
   return { out, timeline, r01: B.heights[view === 'mega' ? 'mega' : 'M'] * U / 2 / WH };
+};
+window.__probeWarden = (arena, view, T, n, loop) => {
+  const FW = ${FW}, FH = ${FH}, WW = 12000, WH = 5520, U = Math.min(WH * 0.08, WW * 0.0368);
+  const B = window.WB_BOSSES.warden, R = globalThis.__WB_PROBE_RIG_WARDEN, G = window.__groundY01;
+  const r6 = (v) => Math.round(v * 1e6) / 1e6;
+  const deep = (v) => (Array.isArray(v) ? v.map(deep) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : typeof v === 'number' ? r6(v) : v);
+  const o = { reduced: false, labels: false, ground: (x01) => G(arena, x01) };
+  // The fields of sceneS / titanS: copied as they are but x, groundY and alt (ruling C9-F1). hp, hit,
+  // reduced and u are the drawing page's. A field the probe does not know stops the run.
+  const KEEP = ['face', 'headFace', 'turnStep', 'size', 'phase', 'pose', 'lean', 'tilt', 'oz'];
+  const KNOWN = new Set([...KEEP, 't', 'x', 'groundY', 'u', 'alt', 'hp', 'hit', 'reduced']);
+  const cv = document.createElement('canvas');
+  const capture = (t) => {
+    cv.width = FW; cv.height = FH;
+    const got = [];
+    window.WB_POSE_PROBE = got;
+    try { B.scene(cv.getContext('2d'), FW, FH, t, view, o); } finally { window.WB_POSE_PROBE = null; }
+    if (got.length !== 1) throw new Error(view + ' t ' + t + ': ' + got.length + ' probe entries, not 1');
+    if (got[0].id !== 'warden') throw new Error(view + ' t ' + t + ': an entry of ' + got[0].id);
+    return got[0];
+  };
+  capture(T + 0.001);
+  // the scene just drawn (getScene caches it on o.ground): its layout, the temple camera craned up (the
+  // arena drawn at w x hV, its ground L.G in this frame's pixels, craneFrame :2171-2181), and its markers
+  const S = R.getScene(view, FW, FH, o), L = S.L;
+  if (!(L.hV >= FH)) throw new Error(view + ': no craned frame');
+  if (view !== 'mega' && L.u !== R.battleU(FW, FH)) throw new Error(view + ': the view is not at the fight camera\'s scale');
+  const lands = S.fx.filter((f) => f.layer === 'marker').map((f) => {
+    if (f.dur !== 1.5) throw new Error(view + ': a marker shown ' + f.dur + ' s, not 1.5 s, before it lands');
+    return f.t0 + f.dur;
+  }).sort((p, q) => p - q);
+  const art = (s, t) => {
+    for (const k of Object.keys(s)) if (!KNOWN.has(k)) throw new Error(view + ': the pose has a field the probe does not know: ' + k);
+    if (Math.abs(s.groundY - L.G(s.x)) > 1e-9) throw new Error(view + ' t ' + t + ': the boss does not stand on the view\'s ground');
+    // the ground point: x a fraction of the frame's width, groundY of the craned arena's height (the
+    // crane is the fight camera's, C9-F1); alt in tank heights of the view
+    const a = { t, x01: s.x / FW, groundY01: s.groundY / L.hV };
+    if (s.alt != null) a.alt = s.alt / s.u;
+    for (const k of KEEP) if (s[k] !== undefined) a[k] = k === 'pose' ? Object.assign({}, s.pose) : s[k];
+    return a;
+  };
+  // the pose a at the world frame and a size, as the fight's boss is drawn (the Titan at its own)
+  const worldS = (a, size, mega) => {
+    const s = { t: a.t, x: a.x01 * WW, groundY: a.groundY01 * WH, u: U, hp: 1, reduced: false };
+    for (const k of KEEP) if (a[k] !== undefined) s[k] = k === 'pose' ? Object.assign({}, a.pose) : a[k];
+    if (a.alt !== undefined) s.alt = a.alt * U;
+    if (!mega) s.size = size;
+    return s;
+  };
+  // draw (:3719-3729) and drawMega (:3736-3742) up to the rig they hand the figure (drawWardenFigure
+  // :1309-1316: q.altU = q.alt / K, wardenRig(q)), and figPt (:1331) with its perspective factor
+  const derive = (a, mega, size) => {
+    const s = worldS(a, size, mega);
+    const H = mega ? R.titanRigH(U) : R.BOSS_S * U * R.SIZE_MUL[size];
+    if (!mega && Math.abs(H - B.heights[size] * U) > 1e-9) throw new Error('the module\'s heights are not its rig\'s');
+    const q = mega ? R.titanQ(s, H) : R.makeQ(s, H);
+    if (!mega && s.oz != null) q.oz3 = s.oz;
+    const k = H / 100;
+    q.altU = q.alt / k;
+    const rig = R.wardenRig(q);
+    const P = (p) => { const c = R.mv(R.CAM0, p[0], p[1], p[2]), f = R.F3 / Math.max(R.F3 * 0.25, R.F3 - c[2]); return [s.x + c[0] * f * k, s.groundY + c[1] * f * k, f]; };
+    const fr = (j, b) => { const p = P(j), e = P(b); return [p[0] / WW, p[1] / WH, Math.atan2(e[1] - p[1], e[0] - p[0]), p[2]]; };
+    // the body: the hips' (0, -50, 0) (half way up its standing height, the waddle and the slam in it),
+    // its bone up to (0, -100, 0); each arm (arm1-4 = the rig's UL, UR, LL, LR, :578): its shoulder, its
+    // bone to the hand; the weak spot: the core (:810), its circle the core's gold ring (coreArt :957-958,
+    // R0 7.2, the ring's outer edge 1.42 R0) at its drawn scale, narrowed to the equal area as the housing
+    // turns from the camera (the housing's normal, :811 and :1109)
+    const body = fr(R.tP(rig.hips, 0, -50, 0), R.tP(rig.hips, 0, -100, 0));
+    const arm = (nm) => fr(rig.arms[nm].s, rig.arms[nm].h);
+    const c = P(rig.core), nz = R.mv(R.CAM0, ...R.mv(rig.coreT.m, 0, 0, 1))[2];
+    const wr = 7.2 * 1.42 * k * rig.s3 * c[2] * Math.sqrt(Math.max(0, nz));
+    return [body[0], body[1], q.mw < 0.5 ? 1 : -1, false, ...body, ...arm('UL'), ...arm('UR'), ...arm('LL'), ...arm('LR'),
+      c[0] / WW, c[1] / WH, wr / WH, (mega ? R.MEGA_X : R.BOSS_S * R.SIZE_MUL[size]) * U / 2 / WH];
+  };
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const t = T + i / ${FPS} + 0.001;
+    const e = capture(t);
+    const a = art(e.s, t), lt = ((t % loop) + loop) % loop;
+    const d = e.mega ? [derive(a, true, null)] : ['M', 'S', 'L'].map((z) => derive(a, false, z));
+    out.push({ tau: lt, mega: !!e.mega, a: deep(a), d: d.map(deep) });
+  }
+  return { out, lands, r01: (view === 'mega' ? R.MEGA_X : R.BOSS_S * R.SIZE_MUL.M) * U / 2 / WH };
 };`;
 await ev(IN_PAGE);
 
@@ -899,6 +1049,41 @@ async function probeStorm(id, def, fixture) {
   }
   fixture.sizes = { rule: 'each size drawn: derivedSizes lists the sizes whose derived columns follow the art columns in each row, in that order (the mega form: its own); aim0-4 are that size\'s Broadside barrels (the art row\'s barrels are M\'s)' };
 }
+// The Eclipse Warden (C9e): drawn at every size like the Scorpion (its per-figure perspective scales the
+// flying altitude about no single point), its parts body and arm1-4 (the rig's UL, UR, LL, LR); each
+// record's moments checked against the view's own markers and poses (see its table above).
+const DERIVED_WARDEN = ['x01', 'y01', 'facing', 'hidden', ...['body', 'arm1', 'arm2', 'arm3', 'arm4'].flatMap((p) => ['x01', 'y01', 'rot', 'scale'].map((k) => `${p}.${k}`)), 'weak.x01', 'weak.y01', 'weak.r01', 'r01'];
+async function probeWarden(id, def, fixture) {
+  for (const [view, V] of Object.entries(def.views)) {
+    const r = await ev(`window.__probeWarden(${JSON.stringify(def.arena)}, ${JSON.stringify(view)}, ${V.T}, ${V.loop * FPS}, ${V.loop})`);
+    const samples = r.out;
+    if (samples.some((x) => x.mega !== V.mega)) throw new Error(`${id} ${view}: an entry of the wrong form`);
+    const timeline = [];
+    for (const rec of V.timeline) {
+      const { beat, iFrom, ...x } = rec;
+      // the impact: the first of its markers to land (a Corona Flare's, read from the view's markers)
+      if (iFrom) x.i = Math.min(...r.lands.filter((v) => v > iFrom[0] && v <= iFrom[1]));
+      if (!r.lands.some((v) => Math.abs(v - x.i) < 1e-9)) throw new Error(`${id} ${view}: no marker of the view lands at ${x.i} s (${rec.weapon})`);
+      if (beat) {
+        const [f, rest] = beat, before = samples.filter((s) => s.tau < x.a).pop(), after = samples.filter((s) => s.tau > x.a && s.tau <= x.a + 0.6);
+        if (!before || before.a.pose[f] !== rest) throw new Error(`${id} ${view}: ${rec.weapon}'s ${f} is not at rest (${rest}) just before its moment ${x.a}`);
+        if (!after.some((s) => s.a.pose[f] !== rest)) throw new Error(`${id} ${view}: ${rec.weapon}'s ${f} never moves in the 0.6 s after its moment ${x.a}`);
+      }
+      timeline.push(x);
+    }
+    // every marker the view lays belongs to a record: it lands at the record's impact or within the
+    // 0.24 s its volley's later shells take (orbVolley's j x 0.12), or in a Corona Flare's window
+    for (const v of r.lands) {
+      if (!V.timeline.some((rec) => (rec.iFrom ? v > rec.iFrom[0] && v <= rec.iFrom[1] : v >= rec.i - 1e-9 && v <= rec.i + 0.24 + 1e-9))) throw new Error(`${id} ${view}: a marker landing at ${v} s belongs to no record`);
+    }
+    const artCols = [...new Set(samples.flatMap((x) => Object.keys(x.a)))];
+    const rows = samples.map((x) => [x.tau, ...artCols.map((k) => (x.a[k] === undefined ? null : x.a[k])), ...x.d.flat()]);
+    fixture.views[view] = { loop: V.loop, T: V.T, phase: V.phase, mega: V.mega, timeline, r01: r.r01, artCols, derivedCols: DERIVED_WARDEN, derivedSizes: V.mega ? ['M'] : ['M', 'S', 'L'], rows };
+    console.log(`  ${id} ${view}: ${samples.length} poses, ${r.lands.length} markers`);
+  }
+  fixture.sizes = { rule: 'each size drawn: derivedSizes lists the sizes whose derived columns follow the art columns in each row, in that order (the mega form: its own)' };
+  fixture.clock = 'the art row\'s t is the scene\'s time, never wrapped: the bobs and the breathing run on the fight\'s clock, through the views\' loop wraps (sceneS hands draw the loop time)';
+}
 for (const id of ids) {
   const def = BOSSES[id];
   const fixture = {
@@ -917,6 +1102,12 @@ for (const id of ids) {
   }
   if (def.sizes === 'storm') {
     await probeStorm(id, def, fixture);
+    writeFileSync(join(OUT, `${id}.json`), JSON.stringify(fixture) + '\n');
+    console.log(`wrote test/fixtures/wb-pose-probe/${id}.json`);
+    continue;
+  }
+  if (def.sizes === 'warden') {
+    await probeWarden(id, def, fixture);
     writeFileSync(join(OUT, `${id}.json`), JSON.stringify(fixture) + '\n');
     console.log(`wrote test/fixtures/wb-pose-probe/${id}.json`);
     continue;
