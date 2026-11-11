@@ -11,7 +11,7 @@
 // credit, when an impact happened, the tags a frame returns, a busy fight).
 import assert from 'node:assert/strict';
 import {
-  createFight, applyFrame, arenaT, arenaO, youView, tanksAt, minionsAt, bossBar, finaleStart, addHazard,
+  createFight, applyFrame, arenaT, arenaO, youView, tanksAt, minionsAt, bossBar, finaleStart, addHazard, hazardsAt,
 } from '../public/wb/wb-state.js';
 import { fightClock } from '../public/wb/wb-clock.js';
 import { poseAt } from '../public/wb/boss-script.js';
@@ -158,6 +158,37 @@ t('player hazards come and go', () => {
   assert.equal(g.hazards.length, 1);
   ap(g, tickFrame({ t: SERVER0 + 1000, hp: 8500 }));
   assert.equal(g.hazards.length, 0);
+});
+
+t('a hazard is gone at its time, tick or no tick', () => {
+  // No tick comes after the end (an arena ending gets none), so what is drawn
+  // goes by time: hazardsAt, and the end's own last prune.
+  const f = mk();
+  addHazard(f, { type: 'gas', x: 5000, r: 400, ms: 1000 }, SERVER0);
+  addHazard(f, { type: 'fire', x: 6000, r: 300, ms: 9000 }, SERVER0);
+  assert.equal(hazardsAt(f, SERVER0 + 999).length, 2);
+  assert.deepEqual(hazardsAt(f, SERVER0 + 1000).map((hz) => hz.x), [6000], 'no tick between: the gas is out at at + ms');
+  ap(f, endFrame({ kind: 'escape', at: SERVER0 + 1500 }));
+  assert.deepEqual(f.hazards.map((hz) => hz.x), [6000], 'the end prunes what is out by then');
+  assert.equal(hazardsAt(f, SERVER0 + 8999).length, 1);
+  assert.equal(hazardsAt(f, SERVER0 + 9000).length, 0, 'the fire goes out in the ending with no tick');
+});
+
+t('the end sends the minions away', () => {
+  // fight.js finish -> stopAttacks -> minions.clear: no down frame, and no
+  // tick after the end. A player who joins in the ending gets a snap with no
+  // minions, so every screen shows the same field.
+  const f = ap(mk(), minionFrame({ ev: 'spawn', m: { id: 'm1', kind: 'driller', x: 22620, y: 4300 } }), minionFrame({ ev: 'spawn', m: { id: 'm2', kind: 'driller', x: 26000, y: 4300 } }));
+  ap(f, minionFrame({ ev: 'down', m: { id: 'm1', kind: 'driller', x: 22620, y: 4300 }, by: YOU }));
+  const downs = f.tally.minions;
+  assert.equal(downs, 1, 'the down frame counted');
+  assert.equal(minionsAt(f, SERVER0 + 300).length, 1);
+  const tags = applyFrame(f, endFrame({ kind: 'defeat', at: SERVER0 + 400 }));
+  assert.ok(tags.includes('minions'), 'the end says the minions changed');
+  assert.equal(minionsAt(f, SERVER0 + 500).length, 0);
+  assert.equal(minionsAt(f, SERVER0 + 60000).length, 0, 'none in the replay, the finale or the card');
+  assert.equal(f.tally.minions, downs, 'sent away, not downed');
+  assert.ok(!applyFrame(mk(), endFrame({ kind: 'escape', at: SERVER0 + 400 })).includes('minions'), 'no minions: no minions tag');
 });
 
 t('a fizzled impact changes nothing', () => {

@@ -40,6 +40,7 @@
 //   world      the terrain (wb-world.js); a resume snap keeps the same object
 // and, read by the functions below and by C4 and C12:
 //   hazards    [{type, x, r, ms, at, until}]: players' fires and gas, at most 12
+//              (drawn through hazardsAt, which filters by time, not by ticks)
 //   craters    the newest 32 craters [x, y, r, mode], for their scorch (6.4)
 //   shells     Map id -> {shot, ends: Map k -> endIndex}: shells still to land
 //   lands      [{id, at, x, y}]: where and when each boss attack lands
@@ -590,6 +591,13 @@ export function applyFrame(f, m) {
         applyRecord(b.script, { kind: 'end', end: { kind: m.kind, at: m.at } });
         b.gen++;
       }
+      // The end sends the minions away as the merge does (fight.js finish ->
+      // stopAttacks -> minions.clear): no down frame, no tally, and no tick
+      // follows (an arena ending gets none), so they go here or never. A
+      // player who joins in the ending gets a snap with none, the same field.
+      if (f.minions.size) { f.minions.clear(); tags.add('minions'); }
+      // The last prune: no tick comes after the end.
+      prune(f, m.at, tags);
       tags.add('end'); tags.add('card'); tags.add('boss');
       break;
     }
@@ -618,8 +626,8 @@ function sample(list, s) {
   if (list.length > SAMPLES_KEPT) list.splice(0, list.length - SAMPLES_KEPT);
 }
 
-// What the ticks let go of: events, landings and attacks more than 8 s old,
-// fires and gas past their time, shells that will never land.
+// What the ticks (and, last, the end) let go of: events, landings and attacks
+// more than 8 s old, fires and gas past their time, shells that will never land.
 function prune(f, t, tags) {
   const lo = t - EVENT_MS;
   const n = f.events.length;
@@ -643,6 +651,13 @@ export function addHazard(f, hz, at) {
   }
   f.hazards.push({ type: hz.type, x: hz.x, r: hz.r, ms: hz.ms, at, until: at + hz.ms });
   if (f.hazards.length > HAZARDS_MAX) f.hazards.splice(0, f.hazards.length - HAZARDS_MAX);
+}
+
+// The fires and gas still burning at serverNow: those before their until.
+// The ticks prune f.hazards, but none come after the end (or while a socket
+// waits for one), so what is drawn is filtered by time here, never by ticks.
+export function hazardsAt(f, serverNow) {
+  return f.hazards.filter((hz) => hz.until > serverNow);
 }
 
 // ---- What the screen reads ------------------------------------------------------------
