@@ -2165,6 +2165,285 @@ function sqCodeBlock(code, note) {
 /* ---- screens ---------------------------------------------------------------- */
 const SCREENS = {};
 
+// ---- THE WORLD BOSS BLOCK OF THE SERVICE RECORD (task C21; spec 2.13, 2.14) ----
+// WHY IT LIVES HERE. The Service record is the one place a player sees their
+// World Boss numbers, their ARENA BADGE (the highest level beaten) and the 13
+// World Boss achievements. Everything it shows is the server's record, which
+// app.js (wbRecord) asks for when the screen opens and keeps in localStorage,
+// so this file only reads the last copy and repaints when a newer one lands
+// (cc:wbrecord). With no copy at all every number reads as a dash and the badge
+// is the empty frame: never a guess. It must never write the record, and it
+// draws nothing for any other player: the badge is private to this screen.
+const WBR_LV = [null, ['NORMAL', '#3ce88f'], ['HARD', '#ffd23f'], ['BRUTAL', '#ff8a2e'], ['EXTREME', '#ff4b4b'], ['NIGHTMARE', '#b46bff']];
+// [id, name, how, icon]; the ids, names and lines are wb-const.js ACHIEVEMENTS (a
+// classic script cannot import it; test/wb_ui.mjs c21 holds the two equal). The
+// five approved icons (fang, aim, volley, shield, flame) keep their drawing and
+// stroke weight; the other eight are in the same hand: 24 x 24, round caps,
+// 2.2 strokes. An unearned one is outlined by CSS (fills off, one grey stroke).
+const WBR_IC = {
+  first: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8.6" cy="15.4" r="3" fill="#3ce88f"/><path d="M8.6 8a7.4 7.4 0 017.4 7.4M8.6 2.6a12.8 12.8 0 0112.8 12.8" fill="none" stroke="#3ce88f" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  credit: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#ffd23f" stroke-width="2.2"/><path d="M7.8 12.4l2.9 2.9 5.6-6" fill="none" stroke="#3ce88f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  l1: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2" fill="none" stroke="#3ce88f" stroke-width="2.2"/><path d="M5.6 5.6l2.9 2.9M18.4 5.6l-2.9 2.9M5.6 18.4l2.9-2.9M18.4 18.4l-2.9-2.9" fill="none" stroke="#3ce88f" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="12" r="2.6" fill="#ffb46b"/></svg>',
+  l2: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.4c-2.6-5.2 0-11.2 5.6-12.6S19.4 9.4 18.6 13.4" fill="none" stroke="#ffd23f" stroke-width="2.2" stroke-linecap="round"/><path d="M18.6 14.4l-2.6-4.4h5.2z" fill="#ffd23f"/><circle cx="5.6" cy="20" r="2" fill="#ffd23f"/></svg>',
+  l3: '<svg viewBox="1 1 24 24" aria-hidden="true"><path d="M5 5c0 7 3 11 8 16 5-5 8-9 8-16" fill="none" stroke="#ff8a2e" stroke-width="2.4" stroke-linecap="round"/><path d="M9 6l1.6 6M17 6l-1.6 6" stroke="#ffd23f" stroke-width="2.2" stroke-linecap="round"/><circle cx="13" cy="5.4" r="2.4" fill="#ffd23f"/></svg>',
+  l4: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.4 2.2L5.4 13.4h5.4l-1.6 8.4 9.4-12.2h-5.8z" fill="#ff4b4b" stroke="#ff4b4b" stroke-width="2.2" stroke-linejoin="round"/></svg>',
+  l5: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.4" fill="#b46bff"/><circle cx="13.4" cy="11" r="5.2" fill="#0d1120"/><path d="M12 1.8v2.4M12 19.8v2.4M1.8 12h2.4M19.8 12h2.4M4.8 4.8l1.7 1.7M17.5 17.5l1.7 1.7M19.2 4.8l-1.7 1.7M6.5 17.5l-1.7 1.7" fill="none" stroke="#b46bff" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  mega: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8.8" cy="13" r="5.6" fill="#c9a6ff" fill-opacity=".35" stroke="#c9a6ff" stroke-width="2.2"/><circle cx="15.2" cy="13" r="5.6" fill="#c9a6ff" fill-opacity=".35" stroke="#c9a6ff" stroke-width="2.2"/><path d="M12 1.8v4" fill="none" stroke="#c9a6ff" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  final: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.4" fill="#ffd23f"/><path d="M18 12h4M2 12h4M12 2v4M12 18v4M16.2 16.2l2.9 2.9M7.8 16.2l-2.9 2.9M16.2 7.8l2.9-2.9M7.8 7.8l-2.9-2.9" fill="none" stroke="#ff8a2e" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  sharp: '<svg viewBox="1 1 24 24" aria-hidden="true"><g fill="none" stroke="#ffd23f" stroke-width="2.2" stroke-linecap="round"><circle cx="13" cy="13" r="8"/><circle cx="13" cy="13" r="2.6" fill="#ffd23f"/><path d="M13 1.6v5M13 19.4v5M1.6 13h5M19.4 13h5"/></g></svg>',
+  volley: '<svg viewBox="1 1 24 24" aria-hidden="true"><g fill="#ffd23f"><path d="M5 22l3-12 3 12z"/><path d="M11 22l2-15 2 15z"/><path d="M17 22l3-12 3 12z" opacity=".8"/></g><path d="M3 24h20" stroke="#ff8a2e" stroke-width="2" stroke-linecap="round"/></svg>',
+  held: '<svg viewBox="1 1 24 24" aria-hidden="true"><path d="M13 2l9 3.2v7c0 5.4-3.8 9.4-9 11.4-5.2-2-9-6-9-11.4v-7z" fill="none" stroke="#ffd23f" stroke-width="2.2"/><path d="M8.6 13l3 3 5.8-6" fill="none" stroke="#3ce88f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  streak: '<svg viewBox="1 1 24 24" aria-hidden="true"><path d="M13 23c-4.6 0-7.6-3-7.6-7.2 0-5.4 4.4-7 4.4-12 2.8 1.8 4 4.4 3.6 6.8 2-1.4 3-3 3-5.2 3.2 2.6 4.4 6.2 4.4 9 0 5.6-3.2 8.6-7.8 8.6z" fill="#ff8a2e"/><path d="M13 23c-2.2 0-3.8-1.8-3.8-4 0-2.6 2.2-3.8 3.4-6.4 1.8 2 4 3.4 4 6.2S15.2 23 13 23z" fill="#ffd23f"/></svg>',
+};
+const WBR_ACH = [
+  ['wb_first', 'First Contact', 'Join your first World Boss', 'first'],
+  ['wb_credit', 'Kill Credit', 'Earn kill credit on a World Boss', 'credit'],
+  ['wb_l1', 'Cratermaw Slayer', 'Defeat a Level 1 with kill credit', 'l1'],
+  ['wb_l2', 'Scorpion Slayer', 'Defeat a Level 2 with kill credit', 'l2'],
+  ['wb_l3', 'Hydra Slayer', 'Defeat a Level 3 with kill credit', 'l3'],
+  ['wb_l4', 'Stormwing Slayer', 'Defeat a Level 4 with kill credit', 'l4'],
+  ['wb_l5', 'Warden Slayer', 'Defeat a Level 5 with kill credit', 'l5'],
+  ['wb_mega', 'Mega Slayer', 'Defeat a mega form with kill credit', 'mega'],
+  ['wb_final', 'Final Blow', 'Land the shot that defeats a World Boss', 'final'],
+  ['wb_sharp', 'Sharpshooter', '10 weak-spot hits in one fight', 'sharp'],
+  ['wb_volley', 'Volley Crew', 'Be in 3 volleys in one fight', 'volley'],
+  ['wb_held', 'Held the Line', 'Join in the first minute and stay to the end (defeat or escape)', 'held'],
+  ['wb_streak', 'On a Roll', 'A 5-day streak', 'streak'],
+];
+// The last copy of the record app.js kept (null: never fetched, or not an object).
+const wbrRec = () => { try { return fn('wbCachedRecord') ? fn('wbCachedRecord')() : null; } catch { return null; } };
+const wbrLevel = (rec) => { const n = rec ? Math.floor(Number(rec.best_level)) : 0; return n >= 1 && n <= 5 ? n : 0; };
+const wbrNum = (rec, k) => (rec && Number.isFinite(Number(rec[k])) ? Math.max(0, Math.floor(Number(rec[k]))) : null);
+const wbrFmt = (n) => (n === null ? '—' : n.toLocaleString('en-US'));
+function wbrBlock() {
+  const rec = wbrRec(), lv = wbrLevel(rec);
+  // The badge shows the level it has been turned to, which is the record's the
+  // first time and afterwards whatever wbmFrame has reached (a turn in
+  // progress still shows the old face, and the old words until it has turned
+  // away); a LOWER level (another account's copy, or none) is just the badge.
+  if (wbm.shown === null || (!wbm.t0 && lv < wbm.shown)) { wbm.shown = lv; wbm.capLv = lv; }
+  const cap = wbm.capLv, col = cap ? WBR_LV[cap][1] : '#9dadd0';
+  const c1 = cap ? 'LVL ' + cap : 'No badge', c2 = cap ? WBR_LV[cap][0] : 'yet';
+  const cell = (k, v, unit) => '<div class="wbr-k"><span>' + k + '</span><b>' + v + (unit ? ' <small>' + unit + '</small>' : '') + '</b></div>';
+  const days = (n) => (n === null ? '' : n === 1 ? 'day' : 'days');
+  const st = wbrNum(rec, 'streak'), bs = wbrNum(rec, 'best_streak');
+  const have = rec && rec.achievements && typeof rec.achievements === 'object' ? rec.achievements : {};
+  let earned = 0;
+  const icons = WBR_ACH.map((a) => { const got = !!have[a[0]]; if (got) earned++;
+    return '<span class="wba' + (got ? ' got' : '') + '" role="listitem" data-ach="' + a[0] + '" title="' + esc(a[1] + ' - ' + a[2]) + '" aria-label="' + esc(a[1] + ', ' + (got ? 'earned' : 'not yet earned') + '. ' + a[2]) + '">' + WBR_IC[a[3]] + '</span>'; }).join('');
+  return '<div class="wbr-h"><span class="wbr-t">World Boss</span><span class="wbr-s">Arena badge: the highest level you have beaten</span></div>'
+    + '<div class="card wbr-card" data-wbr>'
+    + '<div class="wbm" role="img" data-lv="' + cap + '" style="--lc:' + col + '" aria-label="' + (cap ? 'Arena badge: Level ' + cap + ' ' + WBR_LV[cap][0] + ', the highest World Boss level beaten' : 'No arena badge yet') + '">'
+    +   '<canvas width="198" height="186" aria-hidden="true"></canvas><span class="c1">' + c1 + '</span><span class="c2">' + c2 + '</span></div>'
+    + '<div class="wbr-r"><div class="wbr-g">'
+    +   cell('World Bosses joined', wbrFmt(wbrNum(rec, 'joined'))) + cell('Kills', wbrFmt(wbrNum(rec, 'kills'))) + cell('Best damage', wbrFmt(wbrNum(rec, 'best_damage')))
+    +   cell('Weak-spot hits', wbrFmt(wbrNum(rec, 'weak_hits'))) + cell('Daily streak', wbrFmt(st), days(st)) + cell('Best streak', wbrFmt(bs), days(bs))
+    + '</div><div class="wbr-a"><span class="wbr-i" role="list" aria-label="World Boss achievements">' + icons + '</span><b class="wbr-n">' + earned + ' of ' + WBR_ACH.length + '</b></div>'
+    + '<span class="wbr-c">Kills count when you deal 1%+ of its health.</span></div></div>';
+}
+
+// THE ARENA BADGE, drawn live (ported from the approved screens.js, section E):
+// a chunky shield medal in the level's colour, a bevelled rim, dark enamel, that
+// level's boss mark and five pips filled to the level, solid with thickness,
+// turned in perspective by a yaw about its vertical axis, lit from the upper
+// left, with a contact shadow that squeezes with the turn. THE 3D MOTION RULE:
+// when a higher level arrives it TURNS OVER (a rotation with an overshoot, never
+// a flat squash through zero) and the words change when the old face has turned
+// away; under reduced motion the old badge fades into the new one and nothing
+// turns. It sways gently at rest (still under reduced motion).
+const wbmTAU = Math.PI * 2;
+const wbmC = (v, a, b) => Math.min(b, Math.max(a, v));
+const wbmRgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const wbmShade = (hex, k) => 'rgb(' + wbmRgb(hex).map((v) => Math.round(wbmC(v * k, 0, 255))).join(',') + ')';
+const wbmMix = (a, b, t) => { const A = wbmRgb(a), B = wbmRgb(b); return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join(''); };
+const wbmKey = (() => { const v = [-0.42, -0.62, 0.66], m = Math.hypot(v[0], v[1], v[2]); return v.map((x) => x / m); })();
+function wbmSolid(ctx, o) {
+  const cx = o.x, cy = o.y, pts = o.pts, T = o.T, F = o.F || 160, cs = Math.cos(o.yaw), sn = Math.sin(o.yaw), n = pts.length;
+  const P = (x, y, z) => { const X = x * cs + z * sn, Z = -x * sn + z * cs, s = F / (F - Z); return [cx + X * s, cy + y * s, Z, s]; };
+  let gx = 0, gy = 0; for (const p of pts) { gx += p[0]; gy += p[1]; } gx /= n; gy /= n;
+  ctx.save(); ctx.lineJoin = 'round';
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    let nx = b[1] - a[1], ny = -(b[0] - a[0]); const len = Math.hypot(nx, ny) || 1; nx /= len; ny /= len;
+    if (((a[0] + b[0]) / 2 - gx) * nx + ((a[1] + b[1]) / 2 - gy) * ny < 0) { nx = -nx; ny = -ny; }
+    const rnx = nx * cs, rnz = -nx * sn, mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, X = mx * cs, Z = -mx * sn;
+    if (rnx * -X + ny * -my + rnz * (F - Z) <= 0) continue;
+    const d = rnx * wbmKey[0] + ny * wbmKey[1] + rnz * wbmKey[2];
+    const p1 = P(a[0], a[1], T / 2), p2 = P(b[0], b[1], T / 2), p3 = P(b[0], b[1], -T / 2), p4 = P(a[0], a[1], -T / 2);
+    ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.lineTo(p3[0], p3[1]); ctx.lineTo(p4[0], p4[1]); ctx.closePath();
+    const col = wbmShade(o.rim, 0.5 + 0.72 * Math.max(0, d) + 0.18 * Math.pow(Math.max(0, d), 8));
+    ctx.fillStyle = col; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 0.5; ctx.stroke();
+  }
+  for (const z of [T / 2, -T / 2]) {
+    const nz = z > 0 ? 1 : -1, rnx = nz * sn, rnz = nz * cs;
+    if (rnx * -(z * sn) + rnz * (F - z * cs) <= 0) continue;
+    const tex = z > 0 ? o.front : o.back, mirror = z < 0;
+    if (tex) {
+      const N = o.strips || 30, tw = tex.width, th = tex.height, W = o.W, H = o.H;
+      for (let i = 0; i < N; i++) {
+        const xa = -W / 2 + (i / N) * W, xb = -W / 2 + ((i + 1) / N) * W, A = P(xa, 0, z), B = P(xb, 0, z), sm = (A[3] + B[3]) / 2;
+        const dx = Math.min(A[0], B[0]), dw = Math.abs(B[0] - A[0]); if (dw < 0.02) continue;
+        const col = mirror ? N - 1 - i : i;
+        ctx.drawImage(tex, col * tw / N, 0, tw / N, th, dx - 0.2, cy - (H / 2) * sm, dw + 0.4, H * sm);
+      }
+    }
+    const d = rnx * wbmKey[0] + rnz * wbmKey[2], d0 = wbmKey[2];
+    ctx.beginPath(); pts.forEach((p, i) => { const q = P(p[0], p[1], z); if (i) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }); ctx.closePath();
+    if (d < d0) { ctx.fillStyle = 'rgba(4,6,14,' + Math.min(0.72, (d0 - d) * 0.95).toFixed(3) + ')'; ctx.fill(); }
+    else if (d > d0) { ctx.fillStyle = 'rgba(255,238,214,' + Math.min(0.16, (d - d0) * 0.55).toFixed(3) + ')'; ctx.fill(); }
+    const L0 = P(-o.W / 2, 0, z), R0 = P(o.W / 2, 0, z), uu = wbmC(0.5 - 0.95 * nz * sn, -0.3, 1.3);
+    const gr = ctx.createLinearGradient(L0[0], cy - o.H / 2, R0[0], cy + o.H / 2), a = 0.26 * Math.max(0, d), st = (v) => wbmC(v, 0, 1);
+    gr.addColorStop(0, 'rgba(255,246,228,0)'); gr.addColorStop(st(uu - 0.16), 'rgba(255,246,228,0)'); gr.addColorStop(st(uu), 'rgba(255,246,228,' + a.toFixed(3) + ')');
+    gr.addColorStop(st(uu + 0.16), 'rgba(255,246,228,0)'); gr.addColorStop(1, 'rgba(255,246,228,0)');
+    ctx.save(); ctx.clip(); ctx.globalCompositeOperation = 'screen'; ctx.fillStyle = gr; ctx.fillRect(Math.min(L0[0], R0[0]) - 2, cy - o.H, Math.abs(R0[0] - L0[0]) + 4, o.H * 2); ctx.restore();
+  }
+  ctx.restore();
+}
+function wbmPath(ctx, pts, k, dx, dy) { ctx.beginPath(); pts.forEach((p, i) => { const x = p[0] * (k || 1) + (dx || 0), y = p[1] * (k || 1) + (dy || 0); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }); ctx.closePath(); }
+function wbmHex(ctx, x, y, r, fill, stroke) {
+  ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3, px = x + Math.cos(a) * r, py = y + Math.sin(a) * r * 0.92; if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); } ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 0.7; ctx.stroke(); }
+}
+const WBM_SHIELD = [[-19, -27], [19, -27], [23, -23], [23, -1], [21.4, 6.5], [17, 14], [10, 21.4], [0, 27], [-10, 21.4], [-17, 14], [-21.4, 6.5], [-23, -1], [-23, -23]];
+const WBM = { W: 46, H: 54, T: 5.2, k: 5 };
+const WBM_EMBLEM = {
+  1(ctx, C, L) {   // CRATERMAW: the drill maw, a ring of blunt teeth round a hot core
+    ctx.beginPath(); ctx.arc(0, 0, 9.2, 0, wbmTAU); ctx.fillStyle = C; ctx.fill();
+    ctx.beginPath(); ctx.arc(0, 0, 6.3, 0, wbmTAU); ctx.fillStyle = '#0d1120'; ctx.fill();
+    for (let i = 0; i < 8; i++) { const a = i * wbmTAU / 8 + 0.2; ctx.beginPath(); ctx.moveTo(Math.cos(a - 0.26) * 6.4, Math.sin(a - 0.26) * 6.4); ctx.lineTo(Math.cos(a) * 3.3, Math.sin(a) * 3.3); ctx.lineTo(Math.cos(a + 0.26) * 6.4, Math.sin(a + 0.26) * 6.4); ctx.closePath(); ctx.fillStyle = L; ctx.fill(); }
+    ctx.beginPath(); ctx.arc(0, 0, 1.9, 0, wbmTAU); ctx.fillStyle = '#ffb46b'; ctx.fill();
+    ctx.beginPath(); ctx.arc(-2.8, -6.6, 1.5, 0, wbmTAU); ctx.fillStyle = L; ctx.fill();
+  },
+  2(ctx, C, L, D) {   // CRYSTAL SCORPION: the segmented tail arching over its back, a crystal stinger, a claw
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const seg = [[-5.4, 9], [-8.6, 4], [-8.4, -2], [-5, -7], [0.4, -9.2], [5.6, -7.6]];
+    for (let i = 0; i < seg.length - 1; i++) { ctx.beginPath(); ctx.moveTo(seg[i][0], seg[i][1]); ctx.lineTo(seg[i + 1][0], seg[i + 1][1]); ctx.strokeStyle = C; ctx.lineWidth = 4.8 - i * 0.5; ctx.stroke(); }
+    for (let i = 1; i < seg.length - 1; i++) { ctx.beginPath(); ctx.arc(seg[i][0], seg[i][1], 1.05, 0, wbmTAU); ctx.fillStyle = D; ctx.fill(); }
+    ctx.beginPath(); ctx.moveTo(5, -9.2); ctx.lineTo(9.8, -4.4); ctx.lineTo(7.2, 2.6); ctx.lineTo(3.8, -3.8); ctx.closePath(); ctx.fillStyle = L; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(5, -9.2); ctx.lineTo(7.2, 2.6); ctx.strokeStyle = C; ctx.lineWidth = 0.8; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(1, 9.4); ctx.quadraticCurveTo(2.2, 3.6, 8.4, 4.6); ctx.quadraticCurveTo(4.6, 5.8, 4.4, 7.4); ctx.quadraticCurveTo(7.6, 7.2, 9, 9.6); ctx.quadraticCurveTo(4, 11, 1, 9.4); ctx.closePath(); ctx.fillStyle = C; ctx.fill();
+  },
+  3(ctx, C, L, D) {   // NEON HYDRA: three serpent necks from one coil, the middle head up, the outer two turned out
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const necks = [[-1.6, 8.4, -9.4, 3, -7.2, -4.4, -1], [0, 8.4, 2.6, 1.6, 0, -6.6, 0], [1.6, 8.4, 9.4, 3, 7.2, -4.4, 1]];
+    for (const [bx, by, qx, qy, hx, hy] of necks) { ctx.beginPath(); ctx.moveTo(bx, by); ctx.quadraticCurveTo(qx, qy, hx, hy); ctx.strokeStyle = D; ctx.lineWidth = 4.4; ctx.stroke(); ctx.strokeStyle = C; ctx.lineWidth = 3; ctx.stroke(); }
+    for (const [, , , , hx, hy, dir] of necks) {
+      ctx.save(); ctx.translate(hx, hy); ctx.rotate(dir * 0.75);
+      ctx.beginPath(); ctx.moveTo(-2.8, 1.6); ctx.quadraticCurveTo(-3.2, -2.4, 0, -4.2); ctx.quadraticCurveTo(3.2, -2.4, 2.8, 1.6); ctx.quadraticCurveTo(0, 2.6, -2.8, 1.6); ctx.closePath(); ctx.fillStyle = C; ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-1.8, -1.2); ctx.lineTo(1.8, -1.2); ctx.strokeStyle = L; ctx.lineWidth = 1.1; ctx.stroke();
+      ctx.restore();
+    }
+    ctx.beginPath(); ctx.ellipse(0, 9, 5.6, 1.7, 0, 0, wbmTAU); ctx.fillStyle = C; ctx.fill();
+  },
+  4(ctx, C, L, D) {   // STORMWING: a jet-turbine dragon wing (leading spar, three swept vanes) and a lightning bolt
+    ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(-10, 4.6); ctx.quadraticCurveTo(-2, -9.6, 10, -9); ctx.lineTo(8, -6.4); ctx.quadraticCurveTo(-1, -6, -7.6, 6.4); ctx.closePath(); ctx.fillStyle = L; ctx.fill();
+    const vanes = [[[-6.6, 4.2], [7.6, -6.6], [5.8, -2.2], [-5, 6.8]], [[-5.2, 6.6], [5.2, -1.6], [3.4, 2.6], [-3.6, 8.6]], [[-3.8, 8.4], [2.8, 3.2], [1.6, 6.8], [-2.4, 10]]];
+    vanes.forEach((q, i) => { wbmPath(ctx, q); ctx.fillStyle = i === 1 ? wbmMix(C, '#0d1120', 0.18) : C; ctx.fill(); ctx.strokeStyle = D; ctx.lineWidth = 0.6; ctx.stroke(); });
+    ctx.beginPath(); ctx.moveTo(6.6, -2.4); ctx.lineTo(3.4, 3.4); ctx.lineTo(5.8, 3.4); ctx.lineTo(3.4, 9.8); ctx.lineTo(9.6, 1.6); ctx.lineTo(7.2, 1.6); ctx.lineTo(9.2, -2.4); ctx.closePath();
+    ctx.fillStyle = '#fff1a8'; ctx.fill(); ctx.strokeStyle = '#0d1120'; ctx.lineWidth = 0.6; ctx.stroke();
+  },
+  5(ctx, C, L) {   // ECLIPSE WARDEN: the eclipse, a black sun in a burning corona
+    for (let i = 0; i < 12; i++) { const a = i * wbmTAU / 12; ctx.beginPath(); ctx.moveTo(Math.cos(a - 0.13) * 8.6, Math.sin(a - 0.13) * 8.6); ctx.lineTo(Math.cos(a) * (i % 2 ? 11 : 12.2), Math.sin(a) * (i % 2 ? 11 : 12.2)); ctx.lineTo(Math.cos(a + 0.13) * 8.6, Math.sin(a + 0.13) * 8.6); ctx.closePath(); ctx.fillStyle = C; ctx.fill(); }
+    ctx.beginPath(); ctx.arc(0, 0, 8.6, 0, wbmTAU); ctx.fillStyle = L; ctx.fill();
+    ctx.beginPath(); ctx.arc(0.9, -0.5, 7.2, 0, wbmTAU); ctx.fillStyle = '#07080f'; ctx.fill();
+    ctx.beginPath(); ctx.arc(0.9, -0.5, 7.2, Math.PI * 0.62, Math.PI * 1.12); ctx.strokeStyle = 'rgba(255,240,255,.5)'; ctx.lineWidth = 0.7; ctx.stroke();
+  },
+};
+const wbmCache = new Map();
+function wbmTex(lv) {
+  if (wbmCache.has(lv)) return wbmCache.get(lv);
+  const k = WBM.k, W = WBM.W, H = WBM.H;
+  const C = lv ? WBR_LV[lv][1] : '#56637f', L = wbmMix(C, '#fff6e0', 0.45), D = wbmMix(C, '#0b0f1c', 0.55);
+  const mk = () => { const c = document.createElement('canvas'); c.width = W * k; c.height = H * k; const x = c.getContext('2d'); x.setTransform(k, 0, 0, k, W * k / 2, H * k / 2); return [c, x]; };
+  const [front, f] = mk(), [back, b] = mk();
+  wbmPath(f, WBM_SHIELD);
+  let g = f.createLinearGradient(-20, -26, 18, 26); g.addColorStop(0, L); g.addColorStop(0.45, C); g.addColorStop(1, D); f.fillStyle = g; f.fill();
+  wbmPath(f, WBM_SHIELD, 0.86, 0, -0.4); f.fillStyle = D; f.fill();
+  wbmPath(f, WBM_SHIELD, 0.8, 0, -0.6);
+  g = f.createRadialGradient(-4, -10, 2, 0, -2, 30); g.addColorStop(0, lv ? '#1d2440' : '#1a2032'); g.addColorStop(1, '#0a0e1b'); f.fillStyle = g; f.fill();
+  f.strokeStyle = lv ? wbmMix(C, '#0b0f1c', 0.25) : '#3a4560'; f.lineWidth = 0.9; if (!lv) f.setLineDash([2, 1.6]); f.stroke(); f.setLineDash([]);
+  if (lv) { f.save(); f.translate(0, -4.6); f.scale(1.02, 1.02); WBM_EMBLEM[lv](f, C, L, D); f.restore(); }
+  else { f.beginPath(); f.arc(0, -4.6, 7.4, 0, wbmTAU); f.strokeStyle = '#4b587c'; f.lineWidth = 1.4; f.setLineDash([2.2, 1.8]); f.stroke(); f.setLineDash([]); }
+  for (let i = 0; i < 5; i++) wbmHex(f, -10.4 + i * 5.2, 12.6, 1.9, lv && i < lv ? C : 'rgba(10,14,27,.9)', lv && i < lv ? L : '#56637f');
+  f.save(); wbmPath(f, WBM_SHIELD); f.clip(); g = f.createLinearGradient(-23, -27, 4, 2); g.addColorStop(0, 'rgba(255,255,255,.2)'); g.addColorStop(0.5, 'rgba(255,255,255,0)'); f.fillStyle = g; f.fillRect(-23, -27, 46, 30); f.restore();
+  // the back is plain cast steel, the same for every level, so a turn never pops
+  const S = '#6a7794';
+  wbmPath(b, WBM_SHIELD); g = b.createLinearGradient(-20, -26, 18, 26); g.addColorStop(0, wbmMix(S, '#151a2a', 0.3)); g.addColorStop(1, wbmMix(S, '#07090f', 0.68)); b.fillStyle = g; b.fill();
+  wbmPath(b, WBM_SHIELD, 0.78, 0, -0.6); b.strokeStyle = 'rgba(0,0,0,.45)'; b.lineWidth = 1.2; b.stroke();
+  wbmPath(b, WBM_SHIELD, 0.78, 0.4, -0.2); b.strokeStyle = 'rgba(255,255,255,.12)'; b.lineWidth = 0.6; b.stroke();
+  for (const [x, y] of [[-14, -20], [14, -20], [-12, 6], [12, 6]]) { b.beginPath(); b.arc(x, y, 1.4, 0, wbmTAU); b.fillStyle = wbmMix(S, '#ffffff', 0.25); b.fill(); }
+  b.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 2.6 : 6.2, x = Math.cos(a) * r, y = -4 + Math.sin(a) * r; if (i) b.lineTo(x, y); else b.moveTo(x, y); } b.closePath();
+  b.fillStyle = 'rgba(0,0,0,.28)'; b.fill();
+  const out = { front, back, rim: lv ? wbmMix(C, '#1a2030', 0.35) : '#3d4863' };
+  wbmCache.set(lv, out); return out;
+}
+function wbmDraw(ctx, x, y, sc, lv, yaw, lift, rim) {
+  const m = wbmTex(lv), l = lift || 0;
+  const w = (WBM.W * 0.5) * sc * (0.55 + 0.45 * Math.abs(Math.cos(yaw))) * (1 - l * 0.03), a = 0.42 * (1 - l * 0.05);
+  const gr = ctx.createRadialGradient(x, y + 29 * sc, 0, x, y + 29 * sc, w * 1.2);
+  gr.addColorStop(0, 'rgba(0,0,0,' + a.toFixed(3) + ')'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.save(); ctx.translate(x, y + 29 * sc); ctx.scale(1, 0.24); ctx.translate(-x, -(y + 29 * sc)); ctx.fillStyle = gr; ctx.fillRect(x - w * 1.3, y + 29 * sc - w * 1.3, w * 2.6, w * 2.6); ctx.restore();
+  ctx.save(); ctx.translate(x, y - l); ctx.scale(sc, sc);
+  wbmSolid(ctx, { x: 0, y: 0, pts: WBM_SHIELD, W: WBM.W, H: WBM.H, T: WBM.T, F: 190, yaw, front: m.front, back: m.back, rim: rim || m.rim, strips: 34 });
+  ctx.restore();
+}
+// The state the loop and the markup share: `shown` is the level the badge has
+// been turned to, `capLv` the level whose words are on screen, `from`/`to`/`t0`
+// the turn in progress (t0 0 = none).
+const wbm = { shown: null, capLv: null, from: 0, to: 0, t0: 0, raf: 0 };
+const WBM_TURN_MS = 1150, WBM_FADE_MS = 420;
+const wbmEaseIO = (f) => { f = wbmC(f, 0, 1); return f < 0.5 ? 4 * f * f * f : 1 - Math.pow(-2 * f + 2, 3) / 2; };
+const wbmEase = (f) => { f = wbmC(f, 0, 1); return f * f * (3 - 2 * f); };
+// a turn that eases in, overshoots a few degrees and settles, like a slab on a pivot
+const wbmTurn = (p) => (p < 0.82 ? 1.03 * wbmEaseIO(p / 0.82) : 1.03 - 0.03 * wbmEase((p - 0.82) / 0.18));
+const wbmCalm = () => G.MOTION_OK === false;
+function wbmWords(el, lv) {
+  const col = lv ? WBR_LV[lv][1] : '#9dadd0';
+  el.style.setProperty('--lc', col); el.dataset.lv = String(lv);
+  el.querySelector('.c1').textContent = lv ? 'LVL ' + lv : 'No badge'; el.querySelector('.c2').textContent = lv ? WBR_LV[lv][0] : 'yet';
+  el.setAttribute('aria-label', lv ? 'Arena badge: Level ' + lv + ' ' + WBR_LV[lv][0] + ', the highest World Boss level beaten' : 'No arena badge yet');
+}
+function wbmFrame(now) {
+  wbm.raf = 0;
+  const el = document.querySelector('#bay .wbm'), cv = el && el.querySelector('canvas'), host = $('bay');
+  if (!cv || current !== 'career' || !host || !host.classList.contains('active')) return;
+  const target = wbrLevel(wbrRec());
+  // A higher level arrived: turn over to it. A lower or equal one (another
+  // account's copy, a reset) simply is the badge, with no turn.
+  if (!wbm.t0 && target !== wbm.shown) {
+    if (target > wbm.shown) { wbm.from = wbm.shown; wbm.to = target; wbm.t0 = now; }
+    else { wbm.shown = target; wbm.capLv = target; wbmWords(el, target); }
+  }
+  const calm = wbmCalm(), c = cv.getContext('2d'), W = cv.width, H = cv.height;
+  c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, W, H); c.setTransform(W / 66, 0, 0, H / 62, 0, 0);
+  const rest = calm ? -0.36 : -0.32 + 0.24 * Math.sin(now / 1000 * wbmTAU / 7);
+  let yaw = rest;
+  if (wbm.t0) {
+    const dur = calm ? WBM_FADE_MS : WBM_TURN_MS, p = wbmC((now - wbm.t0) / dur, 0, 1), e = wbmTurn(p);
+    const cap = calm ? (p < 0.5 ? wbm.from : wbm.to) : (wbmTAU * e < Math.PI && p < 1 ? wbm.from : wbm.to);
+    if (cap !== wbm.capLv) { wbm.capLv = cap; wbmWords(el, cap); }
+    if (calm) {
+      el.dataset.turn = 'fade'; el.dataset.yaw = String(rest);
+      c.globalAlpha = 1 - p; wbmDraw(c, 33, 27, 0.92, wbm.from, rest, 0);
+      c.globalAlpha = p; wbmDraw(c, 33, 27, 0.92, wbm.to, rest, 0); c.globalAlpha = 1;
+    } else {
+      const turned = p < 1 ? wbmTAU * e : 0, lv = p < 1 && turned < Math.PI ? wbm.from : wbm.to, lift = p < 1 ? 4 * Math.sin(Math.PI * wbmC(p * 1.08, 0, 1)) : 0;
+      yaw = rest + turned; el.dataset.turn = 'rotateY'; el.dataset.yaw = String(yaw);
+      wbmDraw(c, 33, 27, 0.92, lv, yaw, lift, p < 1 ? wbmMix(wbmTex(wbm.from).rim, wbmTex(wbm.to).rim, wbmC(e, 0, 1)) : null);
+    }
+    if (p >= 1) { wbm.shown = wbm.to; wbm.capLv = wbm.to; wbm.t0 = 0; delete el.dataset.turn; wbmWords(el, wbm.to); }
+  } else {
+    delete el.dataset.turn; el.dataset.yaw = String(yaw);
+    wbmDraw(c, 33, 27, 0.92, wbm.shown, yaw, 0);
+  }
+  // Calm and at rest: one drawn frame is the badge; nothing sways.
+  if (!(calm && !wbm.t0)) wbm.raf = requestAnimationFrame(wbmFrame);
+}
+// Started after every draw of the Service record (render), once: a frame
+// already pending is that loop.
+function wbmKick() { if (!wbm.raf) wbm.raf = requestAnimationFrame(wbmFrame); }
+
 // 6 -- SERVICE RECORD. Every number is the real career; rank and streak are the
 // two new fields (streak is written by app.js at game over).
 SCREENS.career = function () {
@@ -2207,7 +2486,7 @@ SCREENS.career = function () {
     +   '<div class="wlc"><b style="color:#ffb46b">' + streak + '</b><span class="lbl">Streak</span></div></div></div>'
     + '<div style="width:' + u(224) + ';display:flex;flex-direction:column">' + stats + '<div style="margin-top:' + u(12) + '"><span class="lbl">Wins by mode</span>' + bars + '</div>'
     +   '<div style="flex:1"></div><button class="ghost" style="justify-content:center;height:' + u(34) + ';font-size:' + u(13) + '" data-go="paint">Paint shop</button></div>'
-    + '<div class="achc"><span class="lbl" style="margin-bottom:' + u(6) + '">Challenges</span><div class="achs" role="list" aria-label="Challenges">' + rows + '</div></div>'
+    + '<div class="achc">' + wbrBlock() + '<span class="lbl" style="margin-bottom:' + u(6) + '">Challenges</span><div class="achs" role="list" aria-label="Challenges">' + rows + '</div></div>'
     + '</div>';
   return chrome('Service record', esc(s.name) + ' &middot; ' + earned + ' of ' + achs.length + ' challenges cleared', esc(rank), body, '');
 };
@@ -4218,6 +4497,12 @@ function render(name) {
   // screen and the read model is eight round trips. socialNeed() is idempotent
   // and does nothing for a guest, so this costs a signed-out player nothing.
   if (entering && current === 'settings' && fn('socialNeed')) socialNeed();
+  // THE SERVICE RECORD ASKS FOR ITS WORLD BOSS NUMBERS ON ENTRY ONLY (task C21),
+  // like the two screens above: a repaint of it must not ask again. The answer
+  // comes back as cc:wbrecord; with no socket the last copy stands. The badge's
+  // loop (re)starts after every draw of the screen.
+  if (entering && current === 'career' && fn('wbRecord')) wbRecord();
+  if (current === 'career') wbmKick();
   // The Friends screen shows the same read model, and a GUEST's blocked list
   // comes from its own frame. Asked on ENTRY, exactly like Bay controls, and
   // idempotent — a refusal leaves the snapshot null on purpose, so coming back
@@ -4719,6 +5004,12 @@ document.addEventListener('cc:wb', () => {
   if (wbd.open && !wbdRole()) wbdClose();
   else if (wbd.open && wbd.pane === 'spawn' && !wbd.ask) wbdPaint(false);
   if (host && host.classList.contains('active') && current === 'settings') render(current);
+});
+// A newer copy of the World Boss record landed (app.js, cc:wbrecord): the
+// Service record redraws in place, and the badge turns over if its level rose.
+document.addEventListener('cc:wbrecord', () => {
+  const host = $('bay');
+  if (host && host.classList.contains('active') && current === 'career') render(current);
 });
 if (fn('showScreen')) { const orig2 = showScreen; showScreen = function (name) { if (name === 'game') wbdClose(); return orig2.apply(this, arguments); }; }
 

@@ -33,9 +33,11 @@ const BODY = SRC.slice(at + HEAD.length, end);
 // the panel bay.js draws it in (window.Bay.showData). Everything the player
 // would see or get is recorded: Blobs made, links clicked, toasts said.
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const run = new AsyncFunction('Cloud', 'savedName', 'progressionSnapshot', 'Blob', 'document', 'URL', 'setTimeout', 'showToast', 'window', 'IS_NATIVE', BODY);
+const run = new AsyncFunction('Cloud', 'savedName', 'progressionSnapshot', 'wbRecord', 'Blob', 'document', 'URL', 'setTimeout', 'showToast', 'window', 'IS_NATIVE', BODY);
 
-async function exportRun({ social, blocked, name = 'Iron Hare', who = { anonymous: false, google: true, apple: false, email: 'a@b.c' }, native = false, bay = true }) {
+// `wb` is what wbRecord() answers: a record object, null (the server never
+// answered), or the string 'throw' (wbRecord itself failing).
+async function exportRun({ social, blocked, name = 'Iron Hare', who = { anonymous: false, google: true, apple: false, email: 'a@b.c' }, native = false, bay = true, wb = null }) {
   const seen = { text: null, blobs: 0, clicks: [], toasts: [], shown: [] };
   class StubBlob { constructor(parts) { seen.blobs++; seen.text = parts.join(''); } }
   const doc = { createElement: () => { const a = { click() { seen.clicks.push(a.download); }, remove() {} }; return a; }, body: { appendChild() {} } };
@@ -45,7 +47,8 @@ async function exportRun({ social, blocked, name = 'Iron Hare', who = { anonymou
   if (social !== undefined) win.CC_SOCIAL = social;   // absent = a player who never opened Friends
   if (blocked !== undefined) win.CC_SOCIAL_BLOCKED = blocked;  // bay.js's guest-only blocked-list size
   if (bay) win.Bay = { showData: (t) => { seen.shown.push(t); } };
-  await run(Cloud, () => name, () => ({ career: { wins: 7 } }), StubBlob, doc, url, () => {}, (m) => { seen.toasts.push(m); }, win, native);
+  const wbRecord = async () => { if (wb === 'throw') throw new Error('socket gone'); return wb; };
+  await run(Cloud, () => name, () => ({ career: { wins: 7 } }), wbRecord, StubBlob, doc, url, () => {}, (m) => { seen.toasts.push(m); }, win, native);
   return seen;
 }
 async function exportWith(opts) {
@@ -55,7 +58,7 @@ async function exportWith(opts) {
 }
 
 const SNAP = { friends: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], requests: { in: [], out: [] }, blocked: [{ id: 'z' }], friendCode: 'K7M2QP', callsign: 'Iron Hare' };
-const KEYS = ['exported_at', 'account_id', 'account_type', 'sign_in', 'callsign', 'friend_code', 'friends_count', 'blocked_count', 'cloud_profile', 'local_progression', 'not_included'];
+const KEYS = ['exported_at', 'account_id', 'account_type', 'sign_in', 'callsign', 'friend_code', 'friends_count', 'blocked_count', 'cloud_profile', 'local_progression', 'world_boss', 'not_included'];
 
 // 1. the whole shape, in order — privacy.html names these one by one
 {
@@ -131,6 +134,35 @@ const KEYS = ['exported_at', 'account_id', 'account_type', 'sign_in', 'callsign'
   }
 }
 
+// 6b. THE WORLD BOSS RECORD (spec 7.7). With the server's answer the file holds
+//    it verbatim, between local_progression and not_included, and says what is
+//    NOT in it (the per-fight rows). Without one (no socket, an older server,
+//    WORLD_BOSS=off, the migration not applied: wbRecord() is null) the key is
+//    still there, null, and not_included says it was not loaded, so a null is
+//    never read as "no World Boss history". Neither may throw: the download is
+//    a rights mechanism.
+{
+  const REC = { joined: 31, kills: 12, kills_l1: 4, kills_l2: 3, kills_l3: 3, kills_l4: 2, kills_l5: 0, mega_kills: 1, final_blows: 2, best_damage: 4812,
+    weak_hits: 143, volleys: 9, minions: 77, streak: 5, best_streak: 9, last_day: '2026-10-30', best_level: 4, achievements: { wb_first: '2026-10-01T00:00:00Z', wb_l1: '2026-10-02T00:00:00Z' } };
+  const d = await exportWith({ social: SNAP, wb: REC });
+  if (JSON.stringify(Object.keys(d)) === JSON.stringify(KEYS)) ok('with a record: the keys hold, world_boss between local_progression and not_included');
+  else fail('keys with a record: ' + Object.keys(d).join(', '));
+  if (JSON.stringify(d.world_boss) === JSON.stringify(REC)) ok('with a record: world_boss is the record verbatim');
+  else fail('world_boss: ' + JSON.stringify(d.world_boss));
+  if (d.not_included.world_boss_results === 'one row per World Boss fight (on request)') ok('not_included.world_boss_results says the per-fight rows are on request');
+  else fail('world_boss_results: ' + JSON.stringify(d.not_included.world_boss_results));
+  if (!('world_boss' in d.not_included)) ok('with a record: no "not loaded" note');
+  else fail('a record was loaded but not_included.world_boss says: ' + d.not_included.world_boss);
+  const WANT = 'Not loaded on this device when you exported; request it via https://abarabrothers.com/support';
+  for (const [what, wb] of [['no answer', null], ['wbRecord throwing', 'throw']]) {
+    let e = null, n = null;
+    try { n = await exportWith({ social: SNAP, wb }); } catch (x) { e = x; }
+    if (e) { fail(what + ': the export threw: ' + e.message); continue; }
+    if (JSON.stringify(Object.keys(n)) === JSON.stringify(KEYS) && n.world_boss === null && n.not_included.world_boss === WANT && n.not_included.world_boss_results === 'one row per World Boss fight (on request)')
+      ok(what + ': world_boss is null, the note says it was not loaded, the keys hold');
+    else fail(what + ': ' + JSON.stringify({ k: Object.keys(n), w: n.world_boss, ni: n.not_included.world_boss }));
+  }
+}
 // 7. ON THE WEB, A DOWNLOAD, AS ALWAYS: one Blob, one click on a link that
 //    saves cannons-and-canyons-data.json, then "Data downloaded", and the panel
 //    is never asked for.

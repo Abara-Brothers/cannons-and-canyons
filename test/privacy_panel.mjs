@@ -550,7 +550,7 @@ try {
   // link it clicks: a click on a download link is recorded and not followed,
   // so nothing is saved on this machine.
   {
-    const KEYS = ['exported_at', 'account_id', 'account_type', 'sign_in', 'callsign', 'friend_code', 'friends_count', 'blocked_count', 'cloud_profile', 'local_progression', 'not_included'];
+    const KEYS = ['exported_at', 'account_id', 'account_type', 'sign_in', 'callsign', 'friend_code', 'friends_count', 'blocked_count', 'cloud_profile', 'local_progression', 'world_boss', 'not_included'];
     const HEARD = `(() => { window.__said = []; window.showToast = (m) => { window.__said.push(String(m)); };
       window.__links = []; const real = HTMLAnchorElement.prototype.click;
       HTMLAnchorElement.prototype.click = function () { window.__links.push({ download: this.download || '', href: String(this.href || '').slice(0, 5) }); if (!this.download) return real.call(this); };

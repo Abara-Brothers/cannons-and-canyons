@@ -2856,6 +2856,39 @@ body.dock-learned #dock.collapsed .dock-tab { animation: dtBeckon 2s ease-in-out
   #bay .b-ach .ad{color:#b3c0de}
   #bay .b-ach .ar{color:#ffb46b;font-weight:600}
 
+  /* ------------------------------------------- the World Boss block (C21) --
+     The top of the Challenges column: the approved block (screens E), in the
+     game's own card and type. Every word is at least 13u (names 15u); the six
+     facts sit in three columns and "World Bosses joined" may wrap to a second
+     line rather than be cut. The badge is a canvas drawn live (bay.js wbm);
+     its words are text so a reader of the screen gets them. An icon of the
+     achievements row is shown in colour when earned and OUTLINED when not:
+     the fills are switched off and one grey stroke is laid over every part. */
+  #bay .wbr-h{flex:none;display:flex;align-items:baseline;justify-content:space-between;gap:calc(8 * var(--u));margin-bottom:calc(3 * var(--u));white-space:nowrap}
+  #bay .wbr-t{font-family:Rajdhani,system-ui,sans-serif;font-weight:700;font-size:calc(15 * var(--u));letter-spacing:.14em;text-transform:uppercase;color:#9dadd0}
+  #bay .wbr-s{font-family:Barlow,system-ui,sans-serif;font-weight:500;font-size:calc(13 * var(--u));color:#b3c0de}
+  #bay .wbr-card{flex:none;display:flex;gap:calc(10 * var(--u));align-items:stretch;padding:calc(7 * var(--u)) calc(12 * var(--u)) calc(7 * var(--u)) calc(9 * var(--u));margin-bottom:calc(7 * var(--u))}
+  #bay .wbm{flex:none;width:calc(84 * var(--u));display:flex;flex-direction:column;align-items:center;justify-content:center;gap:calc(2 * var(--u));
+     text-transform:uppercase;font-family:Rajdhani,system-ui,sans-serif;font-weight:700;line-height:1}
+  #bay .wbm canvas{display:block;flex:none;width:calc(80 * var(--u));aspect-ratio:66 / 62;height:auto}
+  #bay .wbm .c1,#bay .wbm .c2{font-size:calc(15 * var(--u));white-space:nowrap;color:var(--lc,#9dadd0)}
+  #bay .wbm .c1{letter-spacing:.05em}
+  #bay .wbm .c2{letter-spacing:.04em;font-weight:600}
+  #bay .wbm[data-lv="0"] .c2{color:#7f8fb5}
+  #bay .wbr-r{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:calc(5 * var(--u))}
+  #bay .wbr-g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:calc(6 * var(--u)) calc(10 * var(--u))}
+  #bay .wbr-k{min-width:0}
+  #bay .wbr-k span{display:block;font-family:Rajdhani,system-ui,sans-serif;font-weight:600;font-size:calc(13 * var(--u));line-height:1.05;letter-spacing:.02em;text-transform:uppercase;color:#9dadd0}
+  #bay .wbr-k b{display:block;margin-top:calc(2 * var(--u));font-family:Rajdhani,system-ui,sans-serif;font-weight:700;font-size:calc(21 * var(--u));line-height:1;color:#eef3ff;white-space:nowrap}
+  #bay .wbr-k small{font-family:Barlow,system-ui,sans-serif;font-weight:600;font-size:calc(13 * var(--u));color:#b3c0de}
+  #bay .wbr-a{display:flex;align-items:center;justify-content:space-between;gap:calc(6 * var(--u))}
+  #bay .wbr-i{display:flex;gap:calc(3 * var(--u));min-width:0}
+  #bay .wba{flex:none;width:calc(19 * var(--u));height:calc(19 * var(--u));display:block}
+  #bay .wba svg{display:block;width:100%;height:100%}
+  #bay .wba:not(.got) svg *{fill:none;stroke:#7a89b0;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
+  #bay .wbr-n{flex:none;font-family:Rajdhani,system-ui,sans-serif;font-weight:700;font-size:calc(15 * var(--u));letter-spacing:.04em;color:#eef3ff;white-space:nowrap}
+  #bay .wbr-c{display:block;font-family:Barlow,system-ui,sans-serif;font-weight:500;font-size:calc(13 * var(--u));line-height:1.25;color:#b3c0de}
+
   /* ----------------------------------------------------------- paint page -- */
   #bay .swg{display:grid;grid-template-columns:1fr 1fr;gap:calc(9 * var(--u));margin-top:calc(8 * var(--u))}
   #bay .sw{position:relative;height:calc(60 * var(--u));border-radius:calc(6 * var(--u));border:1px solid rgba(140,168,214,.22);display:flex;

@@ -782,5 +782,293 @@ if (want('c20')) {
   }
 }
 
+// ---- c21: the Service record's World Boss block, the carry key --------------
+// WHY C21 EXISTS. The Service record is where a player sees what the World Boss
+// has made of them: six numbers, the ARENA BADGE (the highest level beaten, in
+// that level's colour, turning over in 3D when a higher one arrives) and 13
+// achievements. And a guest account that signs out to sign in to another keeps
+// its World Boss history only if the one-time carry key goes across. Failures
+// that would be invisible until a player met them: a block that pushes the
+// Challenges list off a small phone, a badge that flat-squashes (or turns for a
+// player who asked for calm), a Service record that asks the server on every
+// repaint, a carry key sent by a guest's own hello, kept past ten minutes or
+// sent twice.
+if (want('c21')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  const VIEWS = [
+    { name: '667x375', w: 667, h: 375 }, { name: '812x375', w: 812, h: 375 }, { name: '874x402', w: 874, h: 402 },
+    { name: '874x402 iPhone 17 safe areas', w: 874, h: 402, css: ':root{--sa-l:62px;--sa-r:62px;--sa-b:21px;--sa-t:0px}' },
+    { name: '932x430', w: 932, h: 430 }, { name: '568x320', w: 568, h: 320 }, { name: '1194x834 iPad', w: 1194, h: 834 }, { name: '834x1194 iPad portrait', w: 834, h: 1194 },
+  ];
+  const REC = { joined: 31, kills: 12, kills_l1: 4, kills_l2: 3, kills_l3: 3, kills_l4: 2, kills_l5: 0, mega_kills: 1, final_blows: 2, best_damage: 4812, weak_hits: 143,
+    volleys: 9, minions: 77, streak: 5, best_streak: 9, last_day: '2026-10-30', best_level: 3,
+    achievements: { wb_first: '2026-10-01T00:00:00Z', wb_l3: '2026-10-05T00:00:00Z', wb_sharp: '2026-10-06T00:00:00Z', wb_streak: '2026-10-09T00:00:00Z' } };
+  const text = (sel) => cdp.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return e ? e.textContent.replace(/\\s+/g, ' ').trim() : null; })()`);
+  const texts = (sel) => cdp.ev(`[...document.querySelectorAll(${JSON.stringify(sel)})].map((e) => e.textContent.replace(/\\s+/g, ' ').trim())`);
+  const wbTx = () => cdp.ev('window.__tx.filter((f) => f.type === "wb")');
+  const setRec = (rec) => cdp.ev(`(${rec ? `localStorage.setItem('cc_wb_record', ${JSON.stringify(JSON.stringify(rec))})` : `localStorage.removeItem('cc_wb_record')`}, true)`);
+  const reply = (rec) => inject(cdp, [{ type: 'wb', op: 'record', rec }]);
+  const fresh = async (opts = {}) => {
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, ...opts });
+    await stubSocket(cdp);
+    await cdp.ev(`(() => { const s = document.createElement('style'); s.textContent = '*,*::before,*::after{transition:none !important;animation:none !important}'; document.head.appendChild(s); return true; })()`);
+  };
+  // The badge's own samples over `ms`: [turn mode, yaw, the words] every frame.
+  const watch = (ms) => cdp.ev(`new Promise((done) => { const out = []; const t0 = performance.now();
+    const f = () => { const b = document.querySelector('#bay .wbm'); if (b && b.dataset.yaw) out.push([b.dataset.turn || '', Number(b.dataset.yaw), b.querySelector('.c1').textContent]);
+      if (performance.now() - t0 < ${ms}) requestAnimationFrame(f); else done(out); }; requestAnimationFrame(f); })`, ms + 5000);
+  try {
+    await fresh();
+    await setRec(null);
+
+    await t('c21 the World Boss block', async () => {
+      await setRec(REC);
+      await cdp.ev(`(Bay.show('career'), true)`);
+      assert.deepEqual(await texts('#bay .wbr-k span'), ['World Bosses joined', 'Kills', 'Best damage', 'Weak-spot hits', 'Daily streak', 'Best streak']);
+      assert.deepEqual(await texts('#bay .wbr-k b'), ['31', '12', '4,812', '143', '5 days', '9 days']);
+      assert.equal(await text('#bay .wbm .c1'), 'LVL 3');
+      assert.equal(await text('#bay .wbm .c2'), 'BRUTAL');
+      assert.equal(await cdp.ev(`getComputedStyle(document.querySelector('#bay .wbm .c1')).color`), 'rgb(255, 138, 46)');
+      assert.equal(await cdp.ev(`getComputedStyle(document.querySelector('#bay .wbm .c2')).color`), 'rgb(255, 138, 46)');
+      assert.equal(await text('#bay .wbr-n'), '4 of 13');
+      assert.match(await text('#bay .wbr-h'), /^World Boss\s*Arena badge: the highest level you have beaten$/);
+      const GREY = 'rgb(122, 137, 176)';
+      const icons = await cdp.ev(`[...document.querySelectorAll('#bay .wba')].map((e) => { const parts = [...e.querySelectorAll('svg > *, svg g > *')].filter((x) => x.tagName !== 'g').map((x) => { const c = getComputedStyle(x); return [c.fill, c.stroke]; });
+        return { id: e.dataset.ach, got: e.classList.contains('got'), parts, vb: e.querySelector('svg').getAttribute('viewBox').split(' ').slice(2).join(' '), title: e.title }; })`);
+      assert.equal(icons.length, 13);
+      assert.ok(icons.every((i) => i.vb === '24 24'), 'an icon is not on a 24 x 24 view box');
+      for (const i of icons) {
+        assert.ok(i.parts.length > 0, i.id + ' has no drawing');
+        if (['wb_first', 'wb_l3', 'wb_sharp', 'wb_streak'].includes(i.id)) {
+          assert.ok(i.got, i.id + ' not earned');
+          assert.ok(i.parts.some(([f, s]) => (f !== 'none' && f !== GREY) || (s !== 'none' && s !== GREY)), i.id + ' earned but not in colour');
+          assert.ok(!i.parts.every(([f, s]) => f === 'none' && s === GREY), i.id + ' earned but outlined');
+        } else {
+          assert.ok(!i.got, i.id + ' earned');
+          assert.ok(i.parts.every(([f, s]) => f === 'none' && s === GREY), i.id + ' not outlined: ' + JSON.stringify(i.parts));
+        }
+      }
+      // Names, lines and ids are wb-const.js's (the block cannot import it).
+      const twin = await cdp.ev(`import('/wb/wb-const.js').then((m) => ({ ach: m.ACHIEVEMENTS.map((a) => [a[0], a[1] + ' - ' + a[2]]), lv: m.LEVELS.slice(1).map((l) => [l.word, l.color]) }))`);
+      assert.deepEqual(icons.map((i) => [i.id, i.title]), twin.ach);
+      // Every level's words and colour, and the empty frame.
+      for (let n = 0; n <= 5; n++) {
+        await setRec({ ...REC, best_level: n });
+        await cdp.ev(`(Bay.show('home'), Bay.show('career'), true)`);
+        await sleep(100);   // a raised level turns over first; wait for it to land
+        assert.ok(await cdp.until(`!document.querySelector('#bay .wbm').dataset.turn`, 4000), 'a turn never ended');
+        if (n) {
+          assert.equal(await text('#bay .wbm .c1'), 'LVL ' + n); assert.equal(await text('#bay .wbm .c2'), twin.lv[n - 1][0]);
+          const want = twin.lv[n - 1][1], rgb = [1, 3, 5].map((k) => parseInt(want.slice(k, k + 2), 16)).join(', ');
+          assert.equal(await cdp.ev(`getComputedStyle(document.querySelector('#bay .wbm .c2')).color`), 'rgb(' + rgb + ')');
+        } else { assert.equal(await text('#bay .wbm .c1'), 'No badge'); assert.equal(await text('#bay .wbm .c2'), 'yet'); }
+      }
+      // The badge is really drawn: the canvas has pixels.
+      assert.ok((await pixelHash(cdp, `document.querySelector('#bay .wbm canvas')`)).lit > 500, 'the badge canvas is empty');
+    });
+
+    await t('c21 offline shows the last copy', async () => {
+      await fresh();   // a page that has not shown a badge yet (the shown level is per page)
+      await setRec({ ...REC, kills: 7, best_level: 2 });
+      await cdp.ev(`(S.ws = null, S.connected = false, window.__tx = [], Bay.show('home'), Bay.show('career'), true)`);
+      assert.deepEqual(await texts('#bay .wbr-k b'), ['31', '7', '4,812', '143', '5 days', '9 days']);
+      assert.equal(await text('#bay .wbm .c1'), 'LVL 2');
+      assert.equal(await cdp.ev(`window.__tx.length`), 0);
+      // Nothing cached and no socket: dashes and the empty frame, never zeros.
+      await setRec(null);
+      await cdp.ev(`(Bay.show('home'), Bay.show('career'), true)`);
+      assert.deepEqual(await texts('#bay .wbr-k b'), ['—', '—', '—', '—', '—', '—']);
+      assert.equal(await text('#bay .wbm .c1'), 'No badge');
+      assert.equal(await text('#bay .wbr-n'), '0 of 13');
+      // And wbRecord() itself answers null at once, with a frame in neither direction.
+      assert.equal(await cdp.ev(`wbRecord().then((r) => r)`), null);
+    });
+
+    await t('c21 opening the Service record asks once', async () => {
+      await stubSocket(cdp);
+      await setRec(null);
+      await reply(null);   // frees any ask a block before this one left waiting
+      await cdp.ev(`(Bay.show('home'), window.__tx.length = 0, Bay.show('career'), true)`);
+      assert.deepEqual(await wbTx(), [{ type: 'wb', op: 'record' }]);
+      // The answer repaints in place, caches, and does not ask again; neither does a repaint.
+      await reply(REC);
+      await cdp.ev(`(Bay.show('career'), true)`);
+      assert.equal((await wbTx()).length, 1, 'a repaint asked again');
+      assert.deepEqual(await texts('#bay .wbr-k b'), ['31', '12', '4,812', '143', '5 days', '9 days']);
+      assert.equal(await cdp.ev(`JSON.parse(localStorage.getItem('cc_wb_record')).best_damage`), 4812);
+      // Two askers in a breath share one frame and one answer.
+      await cdp.ev(`(window.__tx.length = 0, window.__both = [wbRecord(5000), wbRecord(5000)], true)`);
+      assert.equal((await wbTx()).length, 1);
+      await reply({ ...REC, kills: 13 });
+      assert.deepEqual(await cdp.ev(`Promise.all(window.__both).then((r) => r.map((x) => x && x.kills))`), [13, 13]);
+      // No answer in time: null, and the last copy is untouched.
+      assert.equal(await cdp.ev(`wbRecord(150)`, 5000), null);
+      assert.equal(await cdp.ev(`JSON.parse(localStorage.getItem('cc_wb_record')).kills`), 13);
+      // An empty answer (the server could not read it) does not wipe the copy.
+      await reply(null);
+      assert.equal(await cdp.ev(`JSON.parse(localStorage.getItem('cc_wb_record')).kills`), 13);
+    });
+
+    await t('c21 the badge turns in 3D when it rises', async () => {
+      await fresh();
+      await setRec({ ...REC, best_level: 2 });
+      await cdp.ev(`(Bay.show('home'), Bay.show('career'), true)`);
+      await sleep(300);
+      assert.equal(await text('#bay .wbm .c1'), 'LVL 2');
+      // At rest it sways a little and never turns over.
+      const rest = await watch(500);
+      assert.ok(rest.every((r) => r[0] === '' && Math.abs(r[1] + 0.32) <= 0.26), 'the resting badge turned or swung too far');
+      assert.ok(rest.every((r) => r[2] === 'LVL 2'));
+      await cdp.ev(`(window.__w = (${'(ms) => new Promise((done) => { const out = []; const t0 = performance.now(); const f = () => { const b = document.querySelector("#bay .wbm"); if (b && b.dataset.yaw) out.push([b.dataset.turn || "", Number(b.dataset.yaw), b.querySelector(".c1").textContent]); if (performance.now() - t0 < ms) requestAnimationFrame(f); else done(out); }; requestAnimationFrame(f); })'})(1900), true)`);
+      await reply({ ...REC, best_level: 3 });
+      const run = await cdp.ev(`window.__w`, 8000);
+      const turning = run.filter((r) => r[0] === 'rotateY');
+      assert.ok(turning.length > 20, 'no rotateY turn (' + turning.length + ' frames)');
+      const yaws = turning.map((r) => r[1]);
+      assert.ok(Math.max(...yaws) - Math.min(...yaws) >= 5.5, 'the badge did not turn over (a full turn is 2 pi): ' + (Math.max(...yaws) - Math.min(...yaws)).toFixed(2));
+      // It turns through the edge-on view in small steps, never a jump.
+      for (let i = 1; i < yaws.length; i++) assert.ok(Math.abs(yaws[i] - yaws[i - 1]) < 0.6, 'a yaw jump of ' + (yaws[i] - yaws[i - 1]).toFixed(2));
+      // The old words stay until the old face has turned away (half a turn), then the new ones.
+      const flip = turning.findIndex((r) => r[2] === 'LVL 3');
+      assert.ok(flip > 0 && turning.slice(0, flip).every((r) => r[2] === 'LVL 2'), 'the words did not change once, mid-turn');
+      assert.ok(yaws[flip] - yaws[0] >= 3.0, 'the words changed before the old face turned away: ' + (yaws[flip] - yaws[0]).toFixed(2));
+      assert.equal(run[run.length - 1][2], 'LVL 3');
+      assert.equal(run[run.length - 1][0], '', 'the turn never ended');
+      assert.equal(await text('#bay .wbm .c2'), 'BRUTAL');
+      // No turn for the same level, or a lower one.
+      const calm = await cdp.ev(`window.__w = null, true`);
+      await reply({ ...REC, best_level: 3 });
+      const again = await watch(400);
+      assert.ok(again.every((r) => r[0] === ''));
+      await reply({ ...REC, best_level: 1 });
+      await sleep(150);
+      assert.equal(await text('#bay .wbm .c1'), 'LVL 1');
+    });
+
+    await t('c21 the badge fades under reduced motion', async () => {
+      await fresh({ reduced: true });
+      await setRec({ ...REC, best_level: 2 });
+      await cdp.ev(`(Bay.show('home'), Bay.show('career'), true)`);
+      await sleep(300);
+      await cdp.ev(`(window.__w = (${'(ms) => new Promise((done) => { const out = []; const t0 = performance.now(); const f = () => { const b = document.querySelector("#bay .wbm"); if (b && b.dataset.yaw) out.push([b.dataset.turn || "", Number(b.dataset.yaw), b.querySelector(".c1").textContent]); if (performance.now() - t0 < ms) requestAnimationFrame(f); else done(out); }; requestAnimationFrame(f); })'})(1200), true)`);
+      await reply({ ...REC, best_level: 3 });
+      const run = await cdp.ev(`window.__w`, 8000);
+      assert.ok(run.some((r) => r[0] === 'fade'), 'no fade');
+      assert.ok(run.every((r) => r[0] !== 'rotateY'), 'the badge turned for a player who asked for calm');
+      assert.ok(run.every((r) => r[1] === -0.36), 'the badge swayed or turned: ' + JSON.stringify([...new Set(run.map((r) => r[1]))]));
+      assert.equal(run[run.length - 1][2], 'LVL 3');
+      assert.equal(run[run.length - 1][0], '');
+    });
+
+    await t('c21 the carry key goes across a sign-out', async () => {
+      await fresh();
+      // A page whose Cloud is stubbed: the sign-out and the hello are under test, not the network.
+      const JWT = (claims) => 'e30.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.sig';
+      await cdp.ev(`(() => { window.__order = [];
+        window.Cloud.signOut = async () => { window.__order.push('signOut'); window.__tx.push({ type: 'SIGNOUT' }); };
+        window.Cloud.enabled = () => true;
+        window.confirm = () => true;
+        localStorage.removeItem('cc_wb_carry'); return true; })()`);
+      const tx = () => cdp.ev('window.__tx.map((f) => f.type === "wb" ? "wb:" + f.op : f.type)');
+      // A LINKED account's sign-out sends no carry.
+      await cdp.ev(`(window.CC_ACCOUNT = { anonymous: false }, window.__tx.length = 0, document.getElementById('accSignOutBtn').click(), true)`);
+      await cdp.until(`window.__order.length === 1`, 5000);
+      assert.ok(!(await tx()).includes('wb:carry'), 'a linked account asked for a carry key');
+      // A GUEST's does, before Cloud.signOut, and the key waits at most 1.5 s.
+      await cdp.ev(`(window.CC_ACCOUNT = { anonymous: true }, window.__order.length = 0, window.__tx.length = 0, document.getElementById('accSignOutBtn').click(), true)`);
+      assert.ok(await cdp.until(`window.__tx.some((f) => f.type === 'wb' && f.op === 'carry')`, 3000), 'no carry frame');
+      assert.equal(await cdp.ev(`window.__order.length`), 0, 'signed out before the key came');
+      const before = await cdp.ev(`Date.now()`);
+      await inject(cdp, [{ type: 'wb', op: 'carry', key: 'k1' }]);
+      assert.ok(await cdp.until(`window.__order.length === 1`, 3000), 'never signed out');
+      const order = await tx();
+      assert.ok(order.indexOf('wb:carry') >= 0 && order.indexOf('wb:carry') < order.indexOf('SIGNOUT'), 'carry not before the sign-out: ' + order.join(','));
+      const c = await cdp.ev(`JSON.parse(localStorage.getItem('cc_wb_carry'))`);
+      assert.equal(c.key, 'k1');
+      assert.ok(c.until >= before + 599000 && c.until <= before + 611000, 'until is not now + 10 minutes: ' + (c.until - before));
+      // No key in 1.5 s: the sign-out goes ahead, nothing is stored.
+      await cdp.ev(`(localStorage.removeItem('cc_wb_carry'), window.CC_ACCOUNT = { anonymous: true }, window.__order.length = 0, window.__tx.length = 0, document.getElementById('accSignOutBtn').click(), true)`);
+      const t0 = Date.now();
+      assert.ok(await cdp.until(`window.__order.length === 1`, 4000), 'the sign-out waited past its limit');
+      const waited = Date.now() - t0;
+      assert.ok(waited >= 1300 && waited < 2600, 'waited ' + waited + ' ms');
+      assert.equal(await cdp.ev(`localStorage.getItem('cc_wb_carry')`), null);
+
+      // THE HELLOS, through the real sendHello. After a reload the key is still there.
+      await fresh();
+      await cdp.ev(`(() => { window.Cloud.enabled = () => true; window.__tok = null; window.Cloud.token = async () => window.__tok; return true; })()`);
+      const hello = async (claims) => {
+        await cdp.ev(`(window.__tok = ${JSON.stringify(JWT(claims))}, window.__tx.length = 0, sendHello(S.ws))`, 8000);
+        return cdp.ev(`window.__tx.filter((f) => f.type === 'hello' && f.token)`);
+      };
+      const put = (key, until) => cdp.ev(`(localStorage.setItem('cc_wb_carry', ${JSON.stringify(JSON.stringify({ key, until }))}), true)`);
+      const left = () => cdp.ev(`localStorage.getItem('cc_wb_carry')`);
+      await put('k1', Date.now() + 599000);
+      // A guest's hello never carries it.
+      let h = await hello({ is_anonymous: true });
+      assert.equal(h.length, 1); assert.ok(!('wbCarry' in h[0]), 'a guest hello carried the key');
+      // A linked account's carries it once, then the key is gone.
+      h = await hello({ is_anonymous: false });
+      assert.equal(h.length, 1); assert.equal(h[0].wbCarry, 'k1');
+      assert.equal(await left(), null, 'the key stayed after it was sent');
+      h = await hello({ is_anonymous: false });
+      assert.ok(!('wbCarry' in h[0]), 'a second hello carried a key');
+      // An expired key is removed unsent.
+      await put('k2', Date.now() - 1000);
+      h = await hello({ is_anonymous: false });
+      assert.ok(!('wbCarry' in h[0]), 'an expired key was sent');
+      assert.equal(await left(), null, 'an expired key was kept');
+      // A key longer than the hello allows is never sent.
+      await put('x'.repeat(65), Date.now() + 599000);
+      h = await hello({ is_anonymous: false });
+      assert.ok(!('wbCarry' in h[0]));
+    });
+
+    await t('c21 the block fits', async () => {
+      const worst = [];
+      for (const v of VIEWS) {
+        await openGame(cdp, srv.port, { w: v.w, h: v.h, dpr: 2 });
+        if (v.css) await cdp.ev(`(() => { const s = document.createElement('style'); s.textContent = ${JSON.stringify(v.css)}; document.head.appendChild(s); return true; })()`);
+        await stubSocket(cdp);
+        await setRec(REC);
+        await cdp.ev(`(() => { const s = document.createElement('style'); s.textContent = '*,*::before,*::after{transition:none !important;animation:none !important}'; document.head.appendChild(s); Bay.show('career'); return true; })()`);
+        await sleep(200);
+        const g = await cdp.ev(`(() => {
+          const len = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:absolute;width:' + css; document.body.appendChild(d); const w = d.getBoundingClientRect().width; d.remove(); return w; };
+          const u = len('calc(var(--u) * 1000)') / 1000;
+          const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom, w: b.width, h: b.height }; };
+          const q = (s) => document.querySelector(s);
+          const card = q('#bay .wbr-card'), col = q('#bay .achc');
+          const words = [];
+          for (const e of card.querySelectorAll('.c1,.c2,.wbr-k span,.wbr-k b,.wbr-k small,.wbr-n,.wbr-c')) words.push([e.textContent.trim().slice(0, 24), parseFloat(getComputedStyle(e).fontSize) / u]);
+          const spill = [];
+          for (const e of card.querySelectorAll('*')) { if (![...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) continue;
+            const rg = document.createRange(); rg.selectNodeContents(e); const w = rg.getBoundingClientRect(), cb = card.getBoundingClientRect();
+            if (w.right > cb.right - 1 || w.left < cb.left + 1 || w.bottom > cb.bottom - 1 || w.top < cb.top + 1) spill.push(e.textContent.trim().slice(0, 24)); }
+          const head = q('#bay .wbr-h');
+          return { u, card: box(card), col: box(col), cv: box(q('#bay .wbm canvas')), achs: box(q('#bay .achs')), head: box(head), stage: box(q('#bay .stage')), words, spill,
+            icons: [...document.querySelectorAll('#bay .wba')].map(box), headCut: head.scrollWidth > head.clientWidth + 0.5, cut: [...document.querySelectorAll('#bay .wbr-k b,#bay .wbr-c,#bay .wbr-n')].filter((e) => e.scrollWidth > e.clientWidth + 0.5).map((e) => e.textContent) };
+        })()`);
+        const V = v.name, e = 0.6;
+        assert.ok(g.card.l >= g.col.l - e && g.card.r <= g.col.r + e, V + ': the card is wider than its column ' + JSON.stringify([g.card, g.col]));
+        assert.ok(g.card.t >= g.stage.t - e && g.card.b <= g.stage.b + e, V + ': the card is off the page');
+        assert.ok(g.cv.l >= g.card.l - e && g.cv.r <= g.card.r + e && g.cv.t >= g.card.t - e && g.cv.b <= g.card.b + e, V + ': the badge spills out of the card');
+        assert.ok(g.icons.every((i) => i.r <= g.card.r + e && i.l >= g.card.l - e), V + ': an icon runs out of the card');
+        assert.deepEqual(g.spill, [], V + ': text spills out of the card');
+        assert.deepEqual(g.cut, [], V + ': a line is cut short');
+        assert.equal(g.headCut, false, V + ': the heading line is cut short');
+        assert.ok(g.words.every((w) => w[1] >= 12.99), V + ': text under 13u ' + JSON.stringify(g.words.filter((w) => w[1] < 12.99)));
+        assert.ok(g.achs.b <= g.col.b + e && g.achs.h >= 60 * g.u, V + ': the Challenges list has ' + Math.round(g.achs.h / g.u) + 'u left');
+        worst.push(V + ' achs ' + Math.round(g.achs.h / g.u) + 'u');
+      }
+      console.log('    ' + worst.join('; '));
+    });
+    await t('c21 no page errors', () => { assert.deepEqual(cdp.errors, []); });
+  } finally {
+    cdp.close(); srv.stop();
+  }
+}
+
 clearTimeout(watchdog);
 process.exit(failed ? 1 : 0);

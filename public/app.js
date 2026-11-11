@@ -1641,7 +1641,14 @@ $('accSignOutBtn').onclick = async () => {
   if (!confirm('Sign out? Progress saved to this account stays with it; this device starts a fresh guest.')) return;
   // The name the account was shown under, read before anything hands it back.
   const accountName = ($('nameInput').value || '').trim();
+  // A GUEST ACCOUNT ABOUT TO BE ABANDONED asks the server for its World Boss
+  // carry key first (spec 7.4 step 4): once the sign-out below has made this
+  // socket nobody, the server can no longer say which account the rows belong
+  // to. Only a guest's; a linked account keeps its own record.
+  if (window.CC_ACCOUNT && window.CC_ACCOUNT.anonymous === true) await wbCarryAsk();
   await Cloud.signOut();
+  // The Service record's offline copy belonged to the account just left.
+  try { localStorage.removeItem(WB_RECORD_KEY); } catch {}
   // Tell the server this socket is nobody now, or it keeps the old identity
   // and this device carries on getting that account's turn nudges.
   sendMsg({ type: 'hello', token: null });
@@ -1685,6 +1692,13 @@ async function exportMyData() {
   // Friends, is offline, or is a guest (a guest is refused the friends frame
   // altogether, so their snapshot never arrives and their counts stay null).
   const social = window.CC_SOCIAL || null;
+  // The World Boss part of the Service record (spec 7.7), asked of the server
+  // now: null when it could not be fetched (no socket, an older server, the
+  // event switched off, the migration not applied), and the file then says so
+  // instead of passing a guess off as the record. A failure here must never
+  // refuse the export, so nothing it throws gets out.
+  let wb = null;
+  try { wb = await wbRecord(); } catch { wb = null; }
   const data = {
     exported_at: new Date().toISOString(),
     account_id: Cloud.userId(),
@@ -1699,12 +1713,15 @@ async function exportMyData() {
       : typeof window.CC_SOCIAL_BLOCKED === 'number' ? window.CC_SOCIAL_BLOCKED : null,
     cloud_profile: row,
     local_progression: progressionSnapshot(),
+    world_boss: wb,
     not_included: {
       push_subscriptions: 'Stored against your account but not readable by the app; '
         + 'request them via https://abarabrothers.com/support',
       crash_reports: 'Anonymous and not linked to your account; deleted after 30 days',
       friends_list: 'The counts above are in this file, but not who your friends are; '
         + 'request that via https://abarabrothers.com/support',
+      world_boss_results: 'one row per World Boss fight (on request)',
+      ...(wb ? {} : { world_boss: 'Not loaded on this device when you exported; request it via https://abarabrothers.com/support' }),
       // AND WHAT A GUEST'S NULL ACTUALLY MEANS. The old sentence explained every
       // null as "had not loaded", which is false for a guest: they are refused
       // the friends frame outright, so friends_count and friend_code can never
@@ -2580,7 +2597,7 @@ async function sendHello(ws) {
     if (!window.Cloud || !Cloud.enabled()) return;
     const token = await Cloud.token(false);
     if (token && S.ws === ws && ws.readyState === 1 && !S.local) {
-      sendMsg({ type: 'hello', token });
+      sendMsg(helloFor(token));
       ws.ccHello = true;
       introduced = true;
     } else if (!token && typeof Cloud.hasSession === 'function' && Cloud.hasSession()) late = true;
@@ -2707,7 +2724,7 @@ function claimLater(ws, account = claimAccount) {
     try {
       const token = window.Cloud && Cloud.enabled() ? await Cloud.token(false) : null;
       if (S.ws !== ws || ws.readyState !== 1 || S.local) return;
-      if (token) { sendMsg({ type: 'hello', token }); ws.ccHello = true; sendClaim(ws, true); }
+      if (token) { sendMsg(helloFor(token)); ws.ccHello = true; sendClaim(ws, true); }
       else if (window.Cloud && typeof Cloud.hasSession === 'function' && Cloud.hasSession()) claimLater(ws, null);
       else sendClaim(ws, false);
     } catch { claimLater(ws, null); }
@@ -3458,6 +3475,95 @@ wbReplyTo.dev = (m) => {
   clearTimeout(w.timer);
   w.done(m);
 };
+
+// THE SERVICE RECORD'S WORLD BOSS NUMBERS (task C21; spec 2.13, 5.9, 7.7).
+// wbRecord() asks the server for the player's record and resolves with it, or
+// null when it could not be had (no socket, no answer in timeoutMs, an older
+// server that never answers, an identity-less socket the server answers null).
+// The answer is kept in localStorage (cc_wb_record) so the Service record can
+// show the last copy offline, and `cc:wbrecord` tells bay.js to repaint, even
+// for an answer that arrived after the asker gave up: it is the newer truth.
+// Callers that arrive while one ask is out share its answer, so opening the
+// screen twice in a breath sends one frame. It never rejects.
+const WB_RECORD_KEY = 'cc_wb_record';
+const WB_CARRY_KEY = 'cc_wb_carry';
+const WB_CARRY_TTL_MS = 600000;            // 7.4: the server keeps the key ten minutes
+const WB_CARRY_WAIT_MS = 1500;
+const WB_CARRY_MAX_LEN = 64;               // the hello's wbCarry bound (5.2)
+const wbRecWait = [];
+function wbCachedRecord() {
+  try { const r = JSON.parse(localStorage.getItem(WB_RECORD_KEY)); return r && typeof r === 'object' && !Array.isArray(r) ? r : null; } catch { return null; }
+}
+function wbRecord(timeoutMs = 2000) {
+  return new Promise((done) => {
+    if (!(S.ws && S.ws.readyState === 1)) { done(null); return; }
+    const w = { done, timer: 0 };
+    w.timer = setTimeout(() => {
+      const i = wbRecWait.indexOf(w);
+      if (i >= 0) wbRecWait.splice(i, 1);
+      done(null);
+    }, timeoutMs);
+    const first = !wbRecWait.length;
+    wbRecWait.push(w);
+    if (first) sendMsg({ type: 'wb', op: 'record' });
+  });
+}
+wbReplyTo.record = (m) => {
+  const rec = m && m.rec && typeof m.rec === 'object' && !Array.isArray(m.rec) ? m.rec : null;
+  if (rec) {
+    try { localStorage.setItem(WB_RECORD_KEY, JSON.stringify(rec)); } catch {}
+    document.dispatchEvent(new Event('cc:wbrecord'));
+  }
+  for (const w of wbRecWait.splice(0)) { clearTimeout(w.timer); w.done(rec); }
+};
+// A GUEST ACCOUNT'S WAY ACROSS A SIGN-OUT (spec 7.4 step 4). wbCarryAsk() sends
+// `carry` and waits at most 1.5 s for the key; the key is kept ten minutes
+// (it must survive the sign-in redirect, which reloads the page) and helloFor()
+// puts it on the next verified hello of a LINKED account, once. An expired key
+// is deleted unsent, a guest's own hello never carries it (the server would
+// refuse it, and the key is still wanted by the account it was made for), and
+// an unreadable token carries nothing. The server decides whether the key
+// works; this only carries it.
+const wbCarryWait = [];
+function wbCarryAsk() {
+  return new Promise((done) => {
+    if (!(S.ws && S.ws.readyState === 1)) { done(false); return; }
+    const w = { done, timer: 0 };
+    w.timer = setTimeout(() => {
+      const i = wbCarryWait.indexOf(w);
+      if (i >= 0) wbCarryWait.splice(i, 1);
+      done(false);
+    }, WB_CARRY_WAIT_MS);
+    wbCarryWait.push(w);
+    sendMsg({ type: 'wb', op: 'carry' });
+  });
+}
+wbReplyTo.carry = (m) => {
+  const key = m && typeof m.key === 'string' && m.key && m.key.length <= WB_CARRY_MAX_LEN ? m.key : null;
+  if (key) { try { localStorage.setItem(WB_CARRY_KEY, JSON.stringify({ key, until: Date.now() + WB_CARRY_TTL_MS })); } catch {} }
+  for (const w of wbCarryWait.splice(0)) { clearTimeout(w.timer); w.done(!!key); }
+};
+function tokenIsGuest(token) {
+  // The access token is a JWT whose payload says whether the account is a
+  // guest's (is_anonymous). null = cannot tell.
+  try {
+    const p = String(token).split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const j = JSON.parse(atob(p + '='.repeat((4 - p.length % 4) % 4)));
+    return typeof j === 'object' && j ? j.is_anonymous === true : null;
+  } catch { return null; }
+}
+function helloFor(token) {
+  const hello = { type: 'hello', token };
+  let c = null;
+  try { c = JSON.parse(localStorage.getItem(WB_CARRY_KEY)); } catch {}
+  if (!c || typeof c !== 'object') return hello;
+  const drop = () => { try { localStorage.removeItem(WB_CARRY_KEY); } catch {} };
+  if (typeof c.key !== 'string' || !c.key || c.key.length > WB_CARRY_MAX_LEN || !(c.until > Date.now())) { drop(); return hello; }
+  if (tokenIsGuest(token) !== false) return hello;
+  drop();
+  hello.wbCarry = c.key;
+  return hello;
+}
 
 function handle(m) {
   switch (m.type) {
