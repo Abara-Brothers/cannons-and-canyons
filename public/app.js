@@ -3426,6 +3426,39 @@ function wbFrame(m) {
   }
 }
 
+// THE DEVELOPER MENU'S ASK (task C20; spec 5.11). bay.js's Developer sheet
+// sends one command and waits for its reply, so this is a promise: wbDev(cmd,
+// args) sends {type: 'wb', op: 'dev', cmd, ...args} and resolves with the
+// server's {cmd, ok, error?, data?, warn?} reply, matched by cmd (the server
+// answers every command, in order, so the oldest waiter for a cmd is the
+// asker). It never rejects: a socket that is down, or a reply that never comes
+// (10 s), resolves as {ok: false, error: 'offline' | 'timeout'}, which the
+// sheet words as a sentence, so a developer is never left looking at a button
+// that did nothing. The frame's own type, op and cmd are set last, so no arg
+// can change what is asked. The server decides who may; this only carries it.
+const WB_DEV_WAIT_MS = 10000;
+const wbDevWait = [];
+function wbDev(cmd, args) {
+  return new Promise((done) => {
+    if (!(S.ws && S.ws.readyState === 1)) { done({ cmd, ok: false, error: 'offline' }); return; }
+    const w = { cmd, done, timer: 0 };
+    w.timer = setTimeout(() => {
+      const i = wbDevWait.indexOf(w);
+      if (i >= 0) wbDevWait.splice(i, 1);
+      done({ cmd, ok: false, error: 'timeout' });
+    }, WB_DEV_WAIT_MS);
+    wbDevWait.push(w);
+    sendMsg({ ...(args || {}), type: 'wb', op: 'dev', cmd });
+  });
+}
+wbReplyTo.dev = (m) => {
+  const i = wbDevWait.findIndex((w) => w.cmd === m.cmd);
+  if (i < 0) return;                       // nobody is waiting: a late reply to a timed-out ask
+  const [w] = wbDevWait.splice(i, 1);
+  clearTimeout(w.timer);
+  w.done(m);
+};
+
 function handle(m) {
   switch (m.type) {
     case 'wb': wbFrame(m); break;

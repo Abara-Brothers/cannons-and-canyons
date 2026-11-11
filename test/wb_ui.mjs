@@ -528,5 +528,235 @@ if (want('c11')) {
   }
 }
 
+// ---- c20: Bay controls' Arena detail row and the Developer sheet -------------
+// WHY C20 EXISTS. Arena detail is a device setting the player must be able to
+// see and change in Bay controls (spec 2.17), and the two developer accounts
+// reach the test-boss tools through a sheet whose every command is a frame the
+// server answers (5.11). Three failures would be invisible until a developer
+// tried them: a seventh row that pushes Bay controls off a small phone, a
+// Developer button an ordinary player can see, and a spawn move or End that
+// goes out without the confirmation 2.15 promises.
+if (want('c20')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  const HOME_FIT_VIEWS = [
+    { name: '667x375', w: 667, h: 375 }, { name: '812x375', w: 812, h: 375 }, { name: '874x402', w: 874, h: 402 },
+    { name: '874x402 iPhone 17 safe areas', w: 874, h: 402, css: ':root{--sa-l:62px;--sa-r:62px;--sa-b:21px;--sa-t:0px}' },
+    { name: '932x430', w: 932, h: 430 }, { name: '568x320', w: 568, h: 320 }, { name: '1194x834 iPad', w: 1194, h: 834 }, { name: '834x1194 iPad portrait', w: 834, h: 1194 },
+  ];
+  const click = (sel) => cdp.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('no element ' + ${JSON.stringify(sel)}); e.click(); return true; })()`);
+  const text = (sel) => cdp.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return e ? e.textContent.replace(/\\s+/g, ' ').trim() : null; })()`);
+  const texts = (sel) => cdp.ev(`[...document.querySelectorAll(${JSON.stringify(sel)})].map((e) => e.textContent.replace(/\\s+/g, ' ').trim())`);
+  const sent = () => cdp.ev('window.__tx.filter((f) => f.type === "wb")');
+  const lastWb = async () => { const a = await sent(); return a[a.length - 1]; };
+  const STATE = (dev, extra = {}) => ({ type: 'wb', op: 'state', on: true, next: Date.now() + 2 * 3600e3, live: null, ...(dev ? { dev } : {}), now: Date.now(), ...extra });
+  const LIVE = () => ({ lv: 3, boss: 'hydra', arena: 'skyline', mega: false, ends: Date.now() + 462000, players: 23, full: false });
+  const reply = (cmd, rest) => inject(cdp, [{ type: 'wb', op: 'dev', cmd, ...rest }]);
+  try {
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2 });
+    await stubSocket(cdp);
+    await cdp.ev(`(() => { try { localStorage.removeItem('cc_wb_detail'); localStorage.removeItem('cc_wb_detail_auto'); } catch {} Bay.show('settings'); return true; })()`);
+
+    await t('c20 the Arena detail row', async () => {
+      const row = () => cdp.ev(`(() => { const r = document.querySelector('#bay .wbr'); if (!r) return null;
+        return { name: r.querySelector('.rn2').textContent, line: r.querySelector('.rd').textContent,
+          segs: [...r.querySelectorAll('.wbseg button')].map((b) => [b.textContent, b.getAttribute('aria-pressed')]), store: localStorage.getItem('cc_wb_detail') }; })()`);
+      let r = await row();
+      assert.ok(r, 'no Arena detail row in Bay controls');
+      assert.equal(r.name, 'Arena detail');
+      assert.deepEqual(r.segs, [['Auto', 'true'], ['High', 'false'], ['Medium', 'false'], ['Low', 'false']]);
+      assert.equal(r.line, 'Auto: picked for this phone (now High)');
+      await click('#bay .wbseg [data-wbdetail="medium"]');
+      r = await row();
+      assert.equal(r.store, 'medium');
+      assert.deepEqual(r.segs, [['Auto', 'false'], ['High', 'false'], ['Medium', 'true'], ['Low', 'false']]);
+      await click('#bay .wbseg [data-wbdetail="auto"]');
+      await cdp.ev(`(localStorage.setItem('cc_wb_detail_auto', JSON.stringify({ level: 0, p90: 20, R: 16.7 })), Bay.show('settings'), true)`);
+      assert.equal((await row()).line, 'Auto: picked for this phone (now Low)');
+      await cdp.ev(`(localStorage.setItem('cc_wb_detail_auto', JSON.stringify({ level: 1 })), Bay.show('settings'), true)`);
+      assert.equal((await row()).line, 'Auto: picked for this phone (now Medium)');
+      // An unreadable history is High, as the fight's own start is.
+      await cdp.ev(`(localStorage.setItem('cc_wb_detail_auto', '{nope'), Bay.show('settings'), true)`);
+      assert.equal((await row()).line, 'Auto: picked for this phone (now High)');
+      // The names are wb-detail.js's (the row cannot import the module).
+      const twin = await cdp.ev(`import('/wb/wb-detail.js').then((m) => [m.LEVELS[0].name, m.LEVELS[1].name, m.LEVELS[2].name])`);
+      assert.deepEqual(twin, ['Low', 'Medium', 'High']);
+      await cdp.ev(`(localStorage.removeItem('cc_wb_detail_auto'), localStorage.removeItem('cc_wb_detail'), true)`);
+    });
+
+    await t('c20 the Developer button only for developers', async () => {
+      const rail = () => texts('#wbd .wbd-rail button');
+      const shut = () => cdp.ev(`(() => { const e = document.getElementById('wbd'); if (e && !e.hidden) document.querySelector('#wbd [data-wbd-close]').click(); return true; })()`);
+      await inject(cdp, [STATE(null)]);
+      await cdp.ev(`(Bay.show('settings'), true)`);
+      assert.equal(await cdp.ev(`!!document.querySelector('#bay .wbdev')`), false, 'a player sees the Developer button');
+      await inject(cdp, [STATE({ role: 'dev', lv: 2, boss: 'scorpion', arena: 'crystal' })]);
+      assert.equal(await text('#bay .wbdev'), 'Developer', 'the button did not appear in place when the state came');
+      await click('#bay .wbdev');
+      assert.equal(await cdp.ev(`!document.getElementById('wbd').hidden`), true);
+      assert.deepEqual(await rail(), ['Test boss', 'Test crowd', 'Server status', 'Spawn controls', 'Send test alert']);
+      await shut();
+      await inject(cdp, [STATE({ role: 'review' })]);
+      await click('#bay .wbdev');
+      assert.deepEqual(await rail(), ['Test boss', 'Test crowd']);
+      // The role going away closes the open sheet and takes the button.
+      await inject(cdp, [STATE(null)]);
+      assert.equal(await cdp.ev(`document.getElementById('wbd').hidden`), true, 'the sheet stayed open for a non-developer');
+      assert.equal(await cdp.ev(`!!document.querySelector('#bay .wbdev')`), false);
+      assert.equal(await cdp.ev(`document.getElementById('bay').inert`), false, 'the bay stayed inert');
+    });
+
+    await t('c20 developer frames', async () => {
+      await inject(cdp, [STATE({ role: 'dev', lv: 2, boss: 'scorpion', arena: 'crystal' }, { live: LIVE() })]);
+      await cdp.ev(`(Bay.show('settings'), window.__tx.length = 0, true)`);
+      await click('#bay .wbdev');
+      // Test boss: level 3 with the Mega form.
+      await click('#wbd [data-lv="3"]');
+      await click('#wbd [data-mega]');
+      assert.equal(await cdp.ev(`document.querySelector('#wbd [data-mega]').getAttribute('aria-checked')`), 'true');
+      await click('#wbd [data-start]');
+      assert.deepEqual(await lastWb(), { type: 'wb', op: 'dev', cmd: 'testBoss', lv: 3, mega: true });
+      await reply('testBoss', { ok: false, error: 'limit' });
+      assert.match(await text('#wbd [data-st]'), /Two test arenas are already running/);
+      assert.equal(await cdp.ev(`!document.getElementById('wbd').hidden`), true, 'a refused start closed the sheet');
+      await reply('testBoss', { ok: true });   // nobody is waiting: dropped
+      await click('#wbd [data-start]');
+      await reply('testBoss', { ok: true });
+      assert.equal(await cdp.ev(`document.getElementById('wbd').hidden`), true, 'a started test boss left the sheet open');
+      await click('#bay .wbdev');
+      // Test crowd: 14 computer tanks + you = 15 = MEGA.
+      await click('#wbd [data-pane="crowd"]');
+      const setCrowd = (n) => cdp.ev(`(() => { const r = document.querySelector('#wbd [data-crowd]'); r.value = ${n}; r.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      const sizes = () => cdp.ev(`[...document.querySelectorAll('#wbd [data-sz].on')].map((b) => b.textContent)`);
+      assert.equal(await text('#wbd .wbd-sz'), 'S / M / L / MEGA (they fuse)');
+      for (const [n, want] of [[0, 'S'], [3, 'S'], [4, 'M'], [8, 'M'], [9, 'L'], [13, 'L'], [14, 'MEGA'], [49, 'MEGA']]) {
+        await setCrowd(n);
+        assert.deepEqual(await sizes(), [want], `${n} computer tanks`);
+      }
+      await setCrowd(14);
+      await click('#wbd [data-addcrowd]');
+      assert.deepEqual(await lastWb(), { type: 'wb', op: 'dev', cmd: 'testCrowd', n: 14 });
+      await reply('testCrowd', { ok: true, data: { n: 14, size: 'MEGA' } });
+      assert.match(await text('#wbd [data-st]'), /Added 14 computer tanks/);
+      // Server status.
+      await cdp.ev('window.__tx.length = 0');
+      await click('#wbd [data-pane="status"]');
+      assert.deepEqual(await sent(), [{ type: 'wb', op: 'dev', cmd: 'status' }]);
+      await reply('status', { ok: true, data: { state: 'live', sockets: 214, players: 23, arenas: 1, testArenas: 0, rssMB: 412, heapMB: 190, lagP99Ms: 7, outboundMB: 3, roomCap: 400, roomCapOffset: 0,
+        pushesQueued: 0, writesPending: 0, migration: 'ok', next: { at: Date.now() + 7200e3, lv: 2, boss: 'scorpion' }, freeze: { on: false, from: Date.now() + 3600e3 }, label: 'PLAYERS CANNOT SEE THIS' } });
+      const rows = await texts('#wbd .wbd-stat');
+      assert.ok(rows.some((r) => r.startsWith('Players in World Boss') && r.endsWith('23')), JSON.stringify(rows));
+      const nx = rows.find((r) => r.startsWith('Next spawn'));
+      assert.ok(nx && nx.includes('PLAYERS CANNOT SEE THIS') && nx.includes('LVL 2 Crystal Scorpion') && nx.includes('Crystal Geode'), String(nx));
+      // Spawn controls.
+      await click('#wbd [data-pane="spawn"]');
+      assert.match(await text('#wbd .wbd-pane'), /Live now: NEON HYDRA, LVL 3, 23 players, 7:\d\d left\./);
+      await click('#wbd [data-mv="-10"]');
+      const tm = await text('#wbd [data-tm]');
+      assert.match(tm, /^\d\d:\d\d$/);
+      await cdp.ev('window.__tx.length = 0');
+      await click('#wbd [data-ask="move"]');
+      assert.equal(await text('#wbd [data-cf="move"] p'), `Move the next World Boss to ${tm} Brisbane time?`);
+      assert.deepEqual(await sent(), [], 'a moveSpawn frame went out before the confirmation');
+      assert.deepEqual(await texts('#wbd [data-cf="move"] button'), ['Cancel', 'Move']);
+      await click('#wbd [data-no]');
+      assert.deepEqual(await sent(), [], 'Cancel sent a frame');
+      assert.equal(await cdp.ev(`!!document.querySelector('#wbd [data-cf]')`), false);
+      await click('#wbd [data-ask="move"]');
+      await click('#wbd [data-yes="move"]');
+      const mv = await lastWb();
+      assert.equal(mv.cmd, 'moveSpawn');
+      assert.deepEqual(Object.keys(mv).sort(), ['at', 'cmd', 'op', 'type']);
+      const hm = await cdp.ev(`(() => { const d = new Date(${mv.at} + 10 * 3600000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); })()`);
+      assert.equal(hm, tm, 'the frame moved to a different time than the one confirmed');
+      await reply('moveSpawn', { ok: false, error: 'alert_sent' });
+      assert.equal(await text('#wbd .wbd-pane [data-st]'), 'The alert for this spawn has gone out, so it can no longer be moved.');
+      await click('#wbd [data-ask="move"]');
+      await click('#wbd [data-yes="move"]');
+      await reply('moveSpawn', { ok: true, data: { at: mv.at }, warn: 'gap' });
+      assert.match(await text('#wbd [data-st]'), /Under 8 hours after the previous World Boss\.$/);
+      // The picker stays in its range: never earlier than six minutes ahead.
+      for (let i = 0; i < 30; i++) await click('#wbd [data-mv="-60"]');
+      const lo = await cdp.ev(`(() => { const tm = document.querySelector('#wbd [data-tm]').textContent; return tm; })()`);
+      assert.match(lo, /^\d\d:\d\d$/);
+      // End the live boss.
+      await cdp.ev('window.__tx.length = 0');
+      await click('#wbd [data-ask="end"]');
+      assert.equal(await text('#wbd [data-cf="end"] p'), 'End the live NEON HYDRA now? 23 players are fighting. It ends as ESCAPED and nobody gets rewards.');
+      assert.deepEqual(await sent(), [], 'endLive went out before the confirmation');
+      await click('#wbd [data-yes="end"]');
+      assert.deepEqual(await lastWb(), { type: 'wb', op: 'dev', cmd: 'endLive' });
+      await reply('endLive', { ok: true, data: { arenas: 1, players: 23 } });
+      assert.match(await text('#wbd [data-st]'), /ended as ESCAPED/);
+      // Test alert: the reply's text is shown as sent, as text.
+      await cdp.ev('window.__tx.length = 0');
+      await click('#wbd [data-pane="alert"]');
+      await click('#wbd [data-send="5min"]');
+      assert.deepEqual(await lastWb(), { type: 'wb', op: 'dev', cmd: 'testAlert', kind: '5min' });
+      await reply('testAlert', { ok: true, data: { kind: '5min', text: 'World Boss in 5 minutes - <i>Tap</i> to get ready.' } });
+      assert.equal(await text('#wbd [data-st]'), 'Sent: World Boss in 5 minutes - <i>Tap</i> to get ready.');
+      assert.equal(await cdp.ev(`!!document.querySelector('#wbd [data-st] i')`), false, 'a reply text became markup');
+      await click('#wbd [data-send="mega"]');
+      assert.deepEqual(await lastWb(), { type: 'wb', op: 'dev', cmd: 'testAlert', kind: 'mega' });
+      // A socket that is down says so at once, and sends nothing.
+      await cdp.ev('(window.__tx.length = 0, S.ws.readyState = 3, true)');
+      await click('#wbd [data-send="5min"]');
+      assert.match(await text('#wbd [data-st]'), /not reachable/);
+      assert.deepEqual(await sent(), []);
+      await cdp.ev('(S.ws.readyState = 1, true)');
+      // Escape puts the sheet away and gives the focus back to the button.
+      await cdp.ev(`(document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })), true)`);
+      assert.equal(await cdp.ev(`document.getElementById('wbd').hidden`), true);
+      assert.equal(await cdp.ev(`document.activeElement && document.activeElement.classList.contains('wbdev')`), true, 'the focus did not return to the Developer button');
+    });
+
+    await t('c20 Bay controls still fits', async () => {
+      const worst = [];
+      for (const v of HOME_FIT_VIEWS) {
+        await openGame(cdp, srv.port, { w: v.w, h: v.h, dpr: 2 });
+        if (v.css) await cdp.ev(`(() => { const s = document.createElement('style'); s.textContent = ${JSON.stringify(v.css)}; document.head.appendChild(s); return true; })()`);
+        await stubSocket(cdp);
+        await inject(cdp, [STATE({ role: 'dev', lv: 2, boss: 'scorpion', arena: 'crystal' })]);
+        await cdp.ev(`(() => { const s = document.createElement('style'); s.textContent = '*,*::before,*::after{transition:none !important;animation:none !important}'; document.head.appendChild(s); Bay.show('settings'); return true; })()`);
+        await sleep(200);
+        const g = await cdp.ev(`(() => {
+          const len = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:absolute;width:' + css; document.body.appendChild(d); const w = d.getBoundingClientRect().width; d.remove(); return w; };
+          const u = len('calc(var(--u) * 1000)') / 1000;
+          const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; };
+          const stage = box(document.querySelector('#bay .stage'));
+          const rows = [...document.querySelectorAll('#bay .set .row')].map(box);
+          const cols = [...document.querySelectorAll('#bay .set > div')].map((c) => [...c.children].map((e) => box(e)));
+          const fs = (sel) => [...document.querySelectorAll(sel)].map((e) => parseFloat(getComputedStyle(e).fontSize) / u);
+          const head = { dev: box(document.querySelector('#bay .wbdev')), pm: box(document.querySelector('#bay .pm')), bk: box(document.querySelector('#bay .bk')), title: box(document.querySelector('#bay .phead > span')) };
+          const seg = [...document.querySelectorAll('#bay .wbseg button')].map(box);
+          return { u, stage, rows, cols, head, seg, rd: fs('#bay .set .row .rd'), rn: fs('#bay .set .row .rn2'), sg: fs('#bay .wbseg button'), dv: fs('#bay .wbdev'),
+            cut: [...document.querySelectorAll('#bay .set .row .rd')].filter((e) => e.scrollWidth > e.clientWidth + 0.5).map((e) => e.textContent),
+            iw: innerWidth, ih: innerHeight };
+        })()`);
+        const V = v.name, e = 0.6;
+        assert.equal(g.rows.length, 12, V + ': the row count changed (' + g.rows.length + ')');
+        // Inside the 932 x 430u frame, which is the page: the seventh row of the
+        // left column ends at 424u (the body's top is 60u on this screen).
+        for (const r of g.rows) assert.ok(r.t >= g.stage.t - e && r.b <= g.stage.b + e && r.l >= g.stage.l - e && r.r <= g.stage.r + e, V + ': a row is outside the page ' + JSON.stringify([r, g.stage]));
+        assert.ok(Math.max(...g.cols[0].map((c) => c.b)) <= g.stage.t + 428 * g.u, V + ': the left column ends past 428u');
+        for (const col of g.cols) col.forEach((c, i) => { if (i) assert.ok(c.t >= col[i - 1].b - e, V + ': rows overlap'); });
+        assert.ok(g.cols[0].every((c) => c.r <= g.cols[1][0].l + e), V + ': the columns overlap');
+        const meet = (a, b) => a.l < b.r - e && b.l < a.r - e && a.t < b.b - e && b.t < a.b - e;
+        assert.ok(!meet(g.head.dev, g.head.pm) && !meet(g.head.dev, g.head.bk) && !meet(g.head.dev, g.head.title), V + ': the Developer button overlaps the header ' + JSON.stringify(g.head));
+        assert.ok(g.head.dev.t >= g.stage.t - e && g.head.dev.r <= g.stage.r + e, V + ': the Developer button is outside the page');
+        g.seg.forEach((s, i) => { if (i) assert.ok(s.l >= g.seg[i - 1].r - e, V + ': segments overlap'); });
+        assert.equal(g.seg.length, 4);
+        assert.ok(g.rd.every((s) => s >= 12.99) && g.sg.every((s) => s >= 12.99) && g.dv.every((s) => s >= 13.99) && g.rn.every((s) => s >= 14.99), V + ': text under 13u ' + JSON.stringify([g.rd, g.sg, g.rn]));
+        assert.deepEqual(g.cut, [], V + ': a line is cut short');
+        worst.push(V + ' ' + Math.round(Math.max(...g.rows.map((r) => r.b)) - g.stage.t) + '/' + Math.round(g.stage.b - g.stage.t));
+      }
+      console.log('    bottoms: ' + worst.join('; '));
+    });
+    await t('c20 no page errors', () => { assert.deepEqual(cdp.errors, []); });
+  } finally {
+    cdp.close(); srv.stop();
+  }
+}
+
 clearTimeout(watchdog);
 process.exit(failed ? 1 : 0);

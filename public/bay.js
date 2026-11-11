@@ -461,13 +461,13 @@ function stage(skinId, o) {
 }
 
 /* ---- inner-page chrome: same room, different station ------------------------ */
-function chrome(title, sub, meta, body, foot) {
+function chrome(title, sub, meta, body, foot, lead) {
   const s = state();
   return '<div class="bay"><img class="pgart" src="' + art(s.mode.art) + '" alt="">' + deco() + beams() + dust() + '<div class="vig"></div>'
     + '<div class="stage">'
     + '<div class="phead"><button class="bk" data-back aria-label="Back">' + IC.back + '</button>'
     +   '<span style="display:block"><span class="pt">' + title + '</span><span class="ps">' + sub + '</span></span>'
-    +   '<span class="grow"></span><span class="pm">' + meta + '</span></div>'
+    +   '<span class="grow"></span>' + (lead || '') + '<span class="pm">' + meta + '</span></div>'
     + '<div class="pbody"' + (foot ? '' : ' style="bottom:' + u(14) + '"') + '>' + body + '</div>'
     + (foot ? '<div class="pfoot">' + foot + '</div>' : '')
     + '</div></div>';
@@ -2337,9 +2337,9 @@ SCREENS.settings = function () {
     // footer, and this column had 88u spare where the other had none. See the
     // Friends row above for why the room had to come from here. It opens the
     // policy inside the game (docOpen), never a browser.
-    '<div class="set" style="height:' + u(300) + '"><div style="flex:1">' + T
+    '<div class="set" style="height:' + u(300) + '"><div style="flex:1">' + T + wbdRow()
     +   row('Privacy policy', 'What the game stores, and why', 'Open', 'data-doc="privacy.html"')
-    + '</div><div style="flex:1">' + right + '</div></div>', '');
+    + '</div><div style="flex:1">' + right + '</div></div>', '', wbdButton());
 };
 
 /* ---- Set callsign: opening, submitting, and the on-screen keyboard -------- */
@@ -4186,6 +4186,7 @@ function render(name) {
   // "+ Add friend" and the page's friend requests open: Back returns to the
   // sheet the player left.
   if (next === 'squad' && current !== 'squad' && current !== 'friends') { sq.sheet = ''; sq.joinOpen = false; }
+  if (wbd.open && next !== 'settings') wbdClose();
   const entering = !host.firstChild || next !== current;
   // CLEARED BEFORE THE MARKUP IS BUILT. This reset used to sit below, AFTER the
   // html had already been generated from the old state, so a stale red sentence
@@ -4278,7 +4279,7 @@ function sqLockWhy(k, v) {
 }
 document.addEventListener('click', (e) => {
   const host = $('bay'); if (!host || !host.classList.contains('active')) return;
-  const t = e.target.closest('[data-go],[data-back],[data-set],[data-toggle],[data-launch],[data-rdy],[data-pick],[data-old],[data-skin],[data-solo],[data-cs],[data-fr],[data-sq],[data-doc]');
+  const t = e.target.closest('[data-go],[data-back],[data-set],[data-toggle],[data-launch],[data-rdy],[data-pick],[data-old],[data-skin],[data-solo],[data-cs],[data-fr],[data-sq],[data-doc],[data-wbdetail],[data-wbdev]');
   if (!t || !host.contains(t)) return;
   if (has('Audio')) Audio.ensure();
   // The lobby's Back IS Cancel. Leaving any other way strands a queued create
@@ -4293,6 +4294,8 @@ document.addEventListener('click', (e) => {
   if ('solo' in t.dataset) { if (fn('playSolo')) playSolo(); return; }
   if (t.dataset.old) { const b = $(t.dataset.old); if (!b) return; if (typeof b.onclick === 'function') b.onclick(); else b.click(); return; }
   if (t.dataset.doc) { docOpen(t.dataset.doc); return; }   // a page of our own, read inside the game
+  if (t.dataset.wbdetail) { wbdPick(t.dataset.wbdetail); return; }
+  if ('wbdev' in t.dataset) { wbdOpen(t); return; }
   if (t.dataset.skin) {
     const id = t.dataset.skin, ok = fn('skinUnlocked') ? skinUnlocked(id) : false;
     if (!ok) { const sk = G.SKINS && SKINS[id]; if (fn('showToast')) showToast('LOCKED — ' + ((sk && sk.how) || 'earn it in the field') + ' to unlock this paint.'); return; }
@@ -4404,6 +4407,320 @@ function reopenView() {
     mode: typeof v.mode === 'string' && MODES.some((m) => m.id === v.mode) ? v.mode : '',
   };
 }
+
+/* ---- World Boss: Arena detail and the Developer sheet (Plan C, task C20) ---- */
+// WHY THIS LIVES HERE. Bay controls is where the player sets how much a World
+// Boss fight draws, and where the two developer accounts reach the tools that
+// test one (spec 2.17, 5.11, 9.3). The fight itself is its own module world
+// (public/wb/); this is only the two controls in the bay, and what they send.
+//
+// ARENA DETAIL is a device setting (spec 6.10): cc_wb_detail holds 'auto'
+// (the default), 'high', 'medium' or 'low', and cc_wb_detail_auto the level
+// Auto last settled on ({level: 0|1|2, ...}), which the fight writes. The row
+// only reads and writes the first and reads the second; a manual choice stays
+// until changed, and nothing here ever changes it for the player.
+const WBD_CHOICES = [['auto', 'Auto'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']];
+const WBD_NAMES = ['Low', 'Medium', 'High'];      // by level number: wb-detail.js LEVELS (c20 pins the twin)
+const wbdChoice = () => { try { const v = localStorage.getItem('cc_wb_detail'); return v === 'high' || v === 'medium' || v === 'low' ? v : 'auto'; } catch { return 'auto'; } };
+// High until a fight has judged this phone; a stored level that does not read
+// as one (a hand-edited or older value) is High too, the start Auto itself uses.
+const wbdAutoLevel = () => {
+  try { const o = JSON.parse(localStorage.getItem('cc_wb_detail_auto')); return o && Number.isInteger(o.level) && o.level >= 0 && o.level <= 2 ? o.level : 2; } catch { return 2; }
+};
+// The row sits in the LEFT column of Bay controls. The spec lets it move to the
+// right column when the left no longer fits (9.3); the right column is fuller
+// still (five rows and the credit card), and at the eight home_fit viewports
+// seven rows fit on the left once the body's top comes up 8u (styles.css, the
+// task C20 block), which test c20 holds.
+function wbdRow() {
+  const cur = wbdChoice();
+  const line = cur === 'auto' ? 'Auto: picked for this phone (now ' + WBD_NAMES[wbdAutoLevel()] + ')'
+    : WBD_NAMES[['low', 'medium', 'high'].indexOf(cur)] + ' stays until you change it';
+  return '<div class="row wbr"><span class="rn2">Arena detail</span><div class="wbseg" role="group" aria-label="Arena detail">'
+    + WBD_CHOICES.map((c) => '<button type="button" data-wbdetail="' + c[0] + '" aria-pressed="' + (cur === c[0]) + '"' + (cur === c[0] ? ' class="on"' : '') + '>' + c[1] + '</button>').join('')
+    + '</div><span class="rd">' + line + '</span></div>';
+}
+function wbdPick(v) {
+  if (!WBD_CHOICES.some((c) => c[0] === v)) return;
+  try { localStorage.setItem('cc_wb_detail', v); } catch {}
+  render(current);
+}
+
+// THE DEVELOPER BUTTON: only while the server's state frame says this account
+// is a developer or the App Review account (window.CC_WB.dev, app.js). The
+// server decides who is one, on every frame; this only shows the way in.
+const wbdRole = () => { const d = window.CC_WB && window.CC_WB.dev; return d && (d.role === 'dev' || d.role === 'review') ? d.role : ''; };
+const WBD_ICON = {
+  wrench: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.6 3.2a5.2 5.2 0 0 0-5.3 6.9l-6.1 6.1a2.1 2.1 0 0 0 3 3l6.1-6.1a5.2 5.2 0 0 0 6.9-5.3l-3 3-3.1-.6-.6-3.1z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
+  x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  boss: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9L3 3.4l4 3.6 2.2-4.2L12 6.4l2.8-3.6L17 7l4-3.6L20 9z" fill="currentColor"/><path d="M4.6 10h14.8v5.4c0 3.4-3.3 6.2-7.4 6.2s-7.4-2.8-7.4-6.2z" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8 13.6h3l-.8 2H8.6zM13 13.6h3l-.6 2h-1.6z" fill="currentColor"/></svg>',
+  crowd: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="14.6" width="8" height="3" rx="1.5" fill="currentColor"/><rect x="13.8" y="14.6" width="8" height="3" rx="1.5" fill="currentColor"/><rect x="8" y="9.6" width="8" height="3" rx="1.5" fill="currentColor" opacity=".7"/></svg>',
+  status: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.6"/><rect x="3" y="14" width="18" height="6" rx="1.6"/><path d="M7 7h.01M7 17h.01"/></svg>',
+  spawn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.6 1.6M9.6 2.6h4.8M19 5l1.6-1.6"/></svg>',
+  alert: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6c-3.2 0-5.4 2.4-5.4 5.7v3.4c0 1.2-.5 2.3-1.5 3.1l-.9.8h15.6l-.9-.8c-1-.8-1.5-1.9-1.5-3.1V9.3c0-3.3-2.2-5.7-5.4-5.7z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M9.7 19a2.4 2.4 0 0 0 4.6 0" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.6l14 8.4-14 8.4z" fill="currentColor"/></svg>',
+};
+function wbdButton() {
+  return wbdRole() ? '<button type="button" class="wbdev" data-wbdev>' + WBD_ICON.wrench + '<span>Developer</span></button>' : '';
+}
+
+// The five levels (spec 3, 4.1): the boss, its level word and its own arena,
+// and the level colours of the approved screens.
+const WBD_LV = [null, ['Cratermaw', 'Normal', 'Lunar Rim', '#3ce88f'], ['Crystal Scorpion', 'Hard', 'Crystal Geode', '#ffd23f'], ['Neon Hydra', 'Brutal', 'Skyline Nine', '#ff8a2e'],
+  ['Stormwing', 'Extreme', 'Sky Citadel', '#ff4b4b'], ['Eclipse Warden', 'Nightmare', 'Eclipse Temple', '#b46bff']];
+const WBD_PANES = [['boss', 'Test boss', 'boss'], ['crowd', 'Test crowd', 'crowd'], ['status', 'Server status', 'status'], ['spawn', 'Spawn controls', 'spawn'], ['alert', 'Send test alert', 'alert']];
+// The App Review account may start a test boss and its crowd and nothing else
+// (5.11); the server refuses the rest, and the sheet does not offer it.
+const wbdPanes = () => (wbdRole() === 'review' ? WBD_PANES.slice(0, 2) : WBD_PANES);
+// One sentence per refusal code the server can send (dev.js, index.js). A code
+// this build has never heard of gets the last one, never the code itself.
+const WBD_ERR = {
+  offline: 'The game server is not reachable. Try again when it is back.',
+  timeout: 'The server did not answer. Try again.',
+  forbidden: 'This account cannot do that.',
+  slow_down: 'Too many commands. Wait a minute and try again.',
+  input: 'The server did not accept that value.',
+  limit: 'Two test arenas are already running. Leave one first.',
+  none: 'No World Boss is live right now.',
+  elsewhere: 'Another server is running the fight. Ask again in a moment.',
+  range: 'That time is outside the allowed range.',
+  alert_sent: 'The alert for this spawn has gone out, so it can no longer be moved.',
+  unavailable: 'Alerts are not available on this server.',
+  _: 'The server refused that.',
+};
+const WBD_GAP = 'Under 8 hours after the previous World Boss.';
+const wbdAsk = {
+  move: (hm) => 'Move the next World Boss to ' + hm + ' Brisbane time?',
+  end: (boss, n) => 'End the live ' + boss + ' now? ' + n + (n === 1 ? ' player is' : ' players are') + ' fighting. It ends as ESCAPED and nobody gets rewards.',
+};
+// Brisbane has no daylight saving: UTC+10 all year (spec 5.3).
+const BNE_MS = 10 * 3600000, DAY_MS = 86400000, MIN_MS = 60000;
+const p2 = (n) => String(n).padStart(2, '0');
+const bneHM = (ms) => { const d = new Date(ms + BNE_MS); return p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()); };
+const bneDay = (ms) => Math.floor((ms + BNE_MS) / DAY_MS) * DAY_MS - BNE_MS;   // that day's first moment, as a time
+const wbdNow = () => Date.now() + ((window.CC_WB && window.CC_WB.offset) || 0);
+// The times a spawn may move to (5.11): from six minutes ahead (its own alert,
+// five minutes before it, must still be ahead) to the last minute of the day
+// the spawn is in, and never before that day begins. null when no spawn is
+// known or it is too late in its day.
+function wbdRange() {
+  const nx = window.CC_WB && Number.isFinite(window.CC_WB.next) ? window.CC_WB.next : null;
+  if (nx === null) return null;
+  const day = bneDay(nx);
+  const min = Math.max(Math.ceil((wbdNow() + 6 * MIN_MS) / MIN_MS) * MIN_MS, day), max = day + DAY_MS - MIN_MS;
+  return min <= max ? { min, max, next: nx } : null;
+}
+const wbdClamp = (v, r) => Math.min(r.max, Math.max(r.min, v));
+
+const wbd = { open: false, pane: 'boss', lv: 3, mega: false, n: 14, at: 0, ask: '', st: {}, stat: null, from: null, el: null, seq: 0 };
+const wbdSize = (players) => (players >= 15 ? 'MEGA' : players >= 10 ? 'L' : players >= 5 ? 'M' : 'S');
+const wbdSet = (pane, text, warn) => { wbd.st[pane] = text ? { text, warn: !!warn } : null; };
+const wbdStatus = (pane) => { const s = wbd.st[pane]; return '<p class="wbd-st' + (s && s.warn ? ' warn' : '') + '" data-st role="status" aria-live="polite">' + (s ? esc(s.text) : '') + '</p>'; };
+const wbdErr = (r) => WBD_ERR[r && r.error] || WBD_ERR._;
+
+function wbdPaneHtml() {
+  const p = wbd.pane;
+  if (p === 'boss') {
+    const L = WBD_LV[wbd.lv];
+    return '<h3>Test boss</h3><p>Start any boss in a private arena, just for you. It never counts for rewards or stats.</p>'
+      + '<div class="wbd-lv" role="radiogroup" aria-label="Level">' + WBD_LV.slice(1).map((b, i) => '<button type="button" role="radio" aria-checked="' + (i + 1 === wbd.lv) + '" data-k="lv' + (i + 1) + '" data-lv="' + (i + 1) + '" style="--lc:' + b[3] + '"><i>LVL ' + (i + 1) + '</i><b>' + b[0] + '</b><span>' + b[1] + '</span></button>').join('') + '</div>'
+      + '<div class="wbd-r2"><button type="button" class="wbd-tg" data-k="mega" data-mega role="switch" aria-checked="' + wbd.mega + '"><span class="k"></span>Mega form</button><p>' + (wbd.mega ? 'It fuses into its mega form at the start, without waiting for 15 players.' : 'Arena: ' + L[2] + ', its own.') + '</p></div>'
+      + '<div class="wbd-r2"><button type="button" class="wbd-go" data-k="start" data-start>Start test boss' + WBD_ICON.play + '</button></div>' + wbdStatus(p);
+  }
+  if (p === 'crowd') {
+    const players = wbd.n + 1, size = wbdSize(players);
+    return '<h3>Test crowd</h3><p>Add computer tanks to your test arena to check how the boss scales and to trigger the 15-player merge.</p>'
+      + '<div class="wbd-rng"><div class="wbd-top"><span class="wbd-big" data-cv>' + wbd.n + '</span><p data-cl>computer tanks, so <b>' + players + ' players</b> with you.</p></div>'
+      + '<input type="range" min="0" max="49" step="1" value="' + wbd.n + '" aria-label="Computer tanks" data-k="crowd" data-crowd>'
+      + '<p class="wbd-sz" data-sizes>' + ['S', 'M', 'L', 'MEGA'].map((z) => '<b data-sz="' + z + '"' + (z === size ? ' class="on" aria-current="true"' : '') + '>' + z + '</b>').join(' / ') + ' (they fuse)</p></div>'
+      + '<div class="wbd-r2"><button type="button" class="wbd-sb" data-k="addcrowd" data-addcrowd>Add to my test arena</button></div>' + wbdStatus(p);
+  }
+  if (p === 'status') {
+    const d = wbd.stat, row = (k, v, cls) => '<div class="wbd-stat' + (cls || '') + '"><span class="k">' + k + '</span><span class="v">' + v + '</span></div>';
+    const num = (v, unit) => (Number.isFinite(v) ? esc(v) + (unit ? ' ' + unit : '') : 'not measured');
+    let body = '<p>Live numbers from the game server.</p>';
+    if (d) {
+      const nx = d.next, L = nx && WBD_LV[nx.lv];
+      const fz = d.freeze && d.freeze.on ? 'On' : 'Off' + (d.freeze && Number.isFinite(d.freeze.from) ? ' (starts ' + bneHM(d.freeze.from) + ')' : '');
+      body += '<div class="wbd-stats">'
+        + row('State', esc(d.state)) + row('Connected sockets', num(d.sockets)) + row('Players in World Boss', num(d.players)) + row('Arenas', num(d.arenas)) + row('Test arenas', num(d.testArenas))
+        + row('Memory', num(d.rssMB, 'MB') + ' (heap ' + num(d.heapMB, 'MB') + ')') + row('Event loop lag p99', num(d.lagP99Ms, 'ms')) + row('Outbound', num(d.outboundMB, 'MB'))
+        + row('Room cap', num(d.roomCap)) + row('Pushes queued', num(d.pushesQueued)) + row('Writes pending', num(d.writesPending)) + row('Database', esc(d.migration)) + row('Deploy freeze', esc(fz))
+        + (nx ? row('Next spawn<em class="wbd-secret">PLAYERS CANNOT SEE THIS</em>', bneHM(nx.at) + ' Brisbane &middot; LVL ' + esc(nx.lv) + (L ? ' ' + esc(L[0]) + ' <small>' + esc(L[2]) + '</small>' : ''), ' wide')
+          : row('Next spawn<em class="wbd-secret">PLAYERS CANNOT SEE THIS</em>', 'none scheduled', ' wide'))
+        + '</div>';
+    } else body += '<p class="wbd-st" role="status">' + (wbd.statBusy ? 'Asking the server.' : 'Nothing yet.') + '</p>';
+    return '<h3>Server status</h3>' + body + '<div class="wbd-r2"><button type="button" class="wbd-sb" data-k="refresh" data-refresh>Refresh</button></div>' + wbdStatus(p);
+  }
+  if (p === 'spawn') {
+    const live = window.CC_WB && window.CC_WB.live, rg = wbdRange(), L = live && WBD_LV[live.lv];
+    const left = live && Number.isFinite(live.ends) ? Math.max(0, Math.round((live.ends - wbdNow()) / 1000)) : 0;
+    const liveLine = live && L ? 'Live now: <b>' + esc(L[0].toUpperCase()) + '</b>, LVL ' + live.lv + ', ' + live.players + ' player' + (live.players === 1 ? '' : 's') + ', ' + Math.floor(left / 60) + ':' + p2(left % 60) + ' left.' : 'No World Boss is live right now.';
+    if (rg) wbd.at = wbdClamp(wbd.at || rg.next, rg);
+    const mv = (n, lab) => '<button type="button" class="wbd-sb" data-k="mv' + n + '" data-mv="' + n + '"' + (rg ? '' : ' disabled') + '>' + lab + '</button>';
+    const cfMove = wbd.ask === 'move' && rg ? '<div class="wbd-cf mild" data-cf="move"><p>' + esc(wbdAsk.move(bneHM(wbd.at))) + '</p><div class="wbd-r2"><button type="button" class="wbd-sb" data-k="no" data-no>Cancel</button><button type="button" class="wbd-go" data-k="yes" data-yes="move">Move</button></div></div>' : '';
+    const cfEnd = wbd.ask === 'end' && live && L ? '<div class="wbd-cf" data-cf="end"><p>' + esc(wbdAsk.end(L[0].toUpperCase(), live.players)) + '</p><div class="wbd-r2"><button type="button" class="wbd-sb" data-k="no" data-no>Keep it running</button><button type="button" class="wbd-sb danger solid" data-k="yes" data-yes="end">End it now</button></div></div>' : '';
+    return '<h3>Spawn controls</h3><p class="wbd-warn">These change the live game for everyone, so each one asks you first.</p><p>' + liveLine + '</p>'
+      + '<div class="wbd-r2"><span class="wbd-lab">Next spawn</span><span class="wbd-tp">' + mv(-60, '-1 h') + mv(-10, '-10 min') + '<b data-tm>' + (rg ? bneHM(wbd.at) : '--:--') + '</b>' + mv(10, '+10 min') + mv(60, '+1 h') + '</span></div>'
+      + (rg ? '' : '<p>' + (window.CC_WB && Number.isFinite(window.CC_WB.next) ? 'It is too late in the day to move the next spawn.' : 'No next spawn is known yet.') + '</p>')
+      + '<div class="wbd-r2"><button type="button" class="wbd-sb" data-k="askmove" data-ask="move"' + (rg ? '' : ' disabled') + '>Move the spawn</button><button type="button" class="wbd-sb danger" data-k="askend" data-ask="end"' + (live && L ? '' : ' disabled') + '>End the live boss</button></div>'
+      + cfMove + cfEnd + wbdStatus(p);
+  }
+  return '<h3>Send test alert</h3><p>Sends a World Boss alert to your own phone only, to check it arrives. Your World Boss alerts must be on. Real players get the MEGA alert at most once a day, and only if they are not already fighting.</p>'
+    + '<div class="wbd-r2"><button type="button" class="wbd-go" data-k="send5" data-send="5min">Send to my phone' + WBD_ICON.play + '</button><button type="button" class="wbd-sb" data-k="sendm" data-send="mega">Send the MEGA alert</button></div>' + wbdStatus(p);
+}
+function wbdPaint(whole) {
+  const el = wbd.el; if (!el || !wbd.open) return;
+  const key = document.activeElement && el.contains(document.activeElement) ? document.activeElement.dataset.k : '';
+  if (whole) {
+    el.innerHTML = '<div class="wbd-sh"><div class="wbd-h">' + WBD_ICON.wrench + '<span class="wbd-t"><b id="wbdH">Developer</b><span>'
+      + (wbdRole() === 'review' ? 'Test bosses never count for rewards or stats.' : 'Only developer accounts see this menu. Test bosses never count for rewards or stats.') + '</span></span>'
+      + '<button type="button" class="wbd-x" data-k="close" data-wbd-close aria-label="Close">' + WBD_ICON.x + '</button></div>'
+      + '<div class="wbd-b"><div class="wbd-rail" role="tablist" aria-label="Developer tools">'
+      + wbdPanes().map((r) => '<button type="button" role="tab" data-k="pane-' + r[0] + '" data-pane="' + r[0] + '" aria-selected="' + (wbd.pane === r[0]) + '">' + WBD_ICON[r[2]] + r[1] + '</button>').join('')
+      + '</div><div class="wbd-pane" role="tabpanel">' + wbdPaneHtml() + '</div></div></div>';
+  } else {
+    const pane = el.querySelector('.wbd-pane'); if (pane) pane.innerHTML = wbdPaneHtml();
+  }
+  if (key) { const f = el.querySelector('[data-k="' + key + '"]'); if (f && !f.disabled) f.focus(); }
+}
+function wbdOpen(from) {
+  if (!wbdRole()) return;
+  if (!wbd.el) {
+    const el = document.createElement('div');
+    el.id = 'wbd'; el.className = 'wbd'; el.hidden = true;
+    el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'wbdH');
+    el.addEventListener('click', wbdClick);
+    el.addEventListener('input', wbdInput);
+    ($('app') || document.body).appendChild(el);
+    wbd.el = el;
+  }
+  wbd.from = from || (document.activeElement !== document.body ? document.activeElement : null);
+  if (!wbdPanes().some((r) => r[0] === wbd.pane)) wbd.pane = 'boss';
+  wbd.open = true; wbd.ask = ''; wbd.at = 0;
+  wbd.el.hidden = false;
+  // The bay under the sheet takes no tap and no focus while it is up, so a
+  // keyboard's Tab cannot wander into Bay controls behind it.
+  const bay = $('bay'); if (bay) bay.inert = true;
+  wbdPaint(true);
+  const t = wbd.el.querySelector('[role=tab][aria-selected=true]'); if (t) t.focus();
+}
+function wbdClose() {
+  if (!wbd.open) return;
+  wbd.open = false; wbd.seq++;
+  if (wbd.el) { wbd.el.hidden = true; wbd.el.innerHTML = ''; }
+  const bay = $('bay'); if (bay) bay.inert = false;
+  const back = wbd.from; wbd.from = null;
+  if (back && back.isConnected && typeof back.focus === 'function') back.focus();
+}
+// One ask: the sheet shows the answer under the pane it was asked from, even
+// if the developer has gone to another pane meanwhile (it is waiting there).
+// A sheet closed and reopened (seq) never shows an answer to an older ask.
+function wbdSend(pane, cmd, args, done) {
+  const ask = fn('wbDev'); const seq = wbd.seq;
+  if (!ask) { wbdSet(pane, WBD_ERR.offline, true); wbdPaint(false); return; }
+  ask(cmd, args).then((r) => {
+    if (seq !== wbd.seq || !wbd.open) return;
+    done(r || { ok: false, error: 'timeout' });
+    wbdPaint(false);
+  });
+}
+function wbdClick(e) {
+  const t = e.target;
+  if (t === wbd.el || (t.closest && t.closest('[data-wbd-close]'))) { wbdClose(); return; }
+  const c = (sel) => t.closest && t.closest(sel);
+  let b;
+  if ((b = c('[data-pane]'))) {
+    wbd.pane = b.dataset.pane; wbd.ask = '';
+    wbdPaint(true);
+    if (wbd.pane === 'status') wbdStatusAsk();
+    return;
+  }
+  if ((b = c('[data-lv]'))) { wbd.lv = +b.dataset.lv; wbdPaint(false); return; }
+  if (c('[data-mega]')) { wbd.mega = !wbd.mega; wbdPaint(false); return; }
+  if (c('[data-start]')) {
+    wbdSet('boss', 'Starting.'); wbdPaint(false);
+    wbdSend('boss', 'testBoss', { lv: wbd.lv, mega: wbd.mega }, (r) => {
+      if (r.ok) { wbdClose(); if (fn('showToast')) showToast('Test boss started'); return; }
+      wbdSet('boss', wbdErr(r), true);
+    });
+    return;
+  }
+  if (c('[data-addcrowd]')) {
+    wbdSet('crowd', 'Adding.'); wbdPaint(false);
+    wbdSend('crowd', 'testCrowd', { n: wbd.n }, (r) => {
+      const d = r.ok && r.data;
+      wbdSet('crowd', r.ok ? 'Added ' + (d && Number.isInteger(d.n) ? d.n : wbd.n) + ' computer tanks. The boss is now size ' + (d && typeof d.size === 'string' ? d.size : wbdSize(wbd.n + 1)) + '.' : wbdErr(r), !r.ok);
+    });
+    return;
+  }
+  if (c('[data-refresh]')) { wbdStatusAsk(); return; }
+  if ((b = c('[data-mv]'))) {
+    const rg = wbdRange(); if (!rg) return;
+    wbd.at = wbdClamp(wbd.at + (+b.dataset.mv) * MIN_MS, rg); wbd.ask = ''; wbdSet('spawn', ''); wbdPaint(false); return;
+  }
+  if ((b = c('[data-ask]'))) { wbd.ask = b.dataset.ask; wbdSet('spawn', ''); wbdPaint(false); const y = wbd.el.querySelector('[data-yes]'); if (y) y.scrollIntoView({ block: 'nearest' }); return; }
+  if (c('[data-no]')) { wbd.ask = ''; wbdSet('spawn', 'Nothing changed.'); wbdPaint(false); return; }
+  if ((b = c('[data-yes]'))) {
+    const what = b.dataset.yes; wbd.ask = '';
+    if (what === 'move') {
+      const rg = wbdRange(); if (!rg) { wbdPaint(false); return; }
+      const at = wbdClamp(wbd.at, rg);
+      wbdSet('spawn', 'Moving.'); wbdPaint(false);
+      wbdSend('spawn', 'moveSpawn', { at }, (r) => {
+        if (!r.ok) { wbdSet('spawn', wbdErr(r), true); return; }
+        // The 8-hour gap is shown, not enforced (5.11): the move went through.
+        wbdSet('spawn', 'Moved to ' + bneHM(at) + ' Brisbane time.' + (r.warn === 'gap' ? ' ' + WBD_GAP : ''), r.warn === 'gap');
+      });
+    } else {
+      wbdSet('spawn', 'Ending.'); wbdPaint(false);
+      wbdSend('spawn', 'endLive', {}, (r) => wbdSet('spawn', r.ok ? 'The live boss has ended as ESCAPED.' : wbdErr(r), !r.ok));
+    }
+    return;
+  }
+  if ((b = c('[data-send]'))) {
+    const kind = b.dataset.send;
+    wbdSet('alert', 'Sending.'); wbdPaint(false);
+    wbdSend('alert', 'testAlert', { kind }, (r) => {
+      const text = r.ok && r.data && typeof r.data.text === 'string' ? r.data.text : '';
+      wbdSet('alert', r.ok ? 'Sent: ' + (text || 'the alert') : wbdErr(r), !r.ok);
+    });
+  }
+}
+function wbdStatusAsk() {
+  wbd.statBusy = true; wbdPaint(false);
+  wbdSend('status', 'status', {}, (r) => {
+    wbd.statBusy = false;
+    if (r.ok && r.data && typeof r.data === 'object') { wbd.stat = r.data; wbdSet('status', 'Updated just now.'); } else wbdSet('status', wbdErr(r), true);
+  });
+}
+// The crowd slider updates its number and the size line IN PLACE: repainting
+// the pane under a thumb being dragged would drop the drag.
+function wbdInput(e) {
+  const r = e.target.closest && e.target.closest('[data-crowd]'); if (!r) return;
+  wbd.n = Math.max(0, Math.min(49, Math.round(+r.value) || 0));
+  const players = wbd.n + 1, size = wbdSize(players), pane = wbd.el.querySelector('.wbd-pane');
+  pane.querySelector('[data-cv]').textContent = wbd.n;
+  pane.querySelector('[data-cl]').innerHTML = 'computer tanks, so <b>' + players + ' players</b> with you.';
+  pane.querySelectorAll('[data-sz]').forEach((b) => { const on = b.dataset.sz === size; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+}
+// Escape puts away this sheet and nothing else, taken in the capture phase like
+// the match-gone notice's, and only while the sheet is up.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !wbd.open) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  wbdClose();
+}, true);
+// A state frame landed (app.js, cc:wb): Bay controls shows or hides the
+// Developer button in place, and a sheet whose account stopped being a
+// developer's closes; one still open repaints its live line.
+document.addEventListener('cc:wb', () => {
+  const host = $('bay');
+  if (wbd.open && !wbdRole()) wbdClose();
+  else if (wbd.open && wbd.pane === 'spawn' && !wbd.ask) wbdPaint(false);
+  if (host && host.classList.contains('active') && current === 'settings') render(current);
+});
+if (fn('showScreen')) { const orig2 = showScreen; showScreen = function (name) { if (name === 'game') wbdClose(); return orig2.apply(this, arguments); }; }
 
 window.Bay = { show: render, go, back, state, tankURL, MODES, haptic, rankFor, applyMotion, landSquad, where, showData: dataOpen };
 
