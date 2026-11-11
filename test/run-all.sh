@@ -309,6 +309,13 @@ run wb_world node test/wb_world.mjs
 # never changing before its record and never jumping. Headless: only
 # committed files, no browser.
 run wb_script node test/wb_script.mjs
+# The World Boss client's fight state (spec 5.9, 6.4, 6.5, 6.14, 4.2-4.7):
+# one reducer for every server frame (test/fixtures/wb-frames.mjs), the boss
+# bar kept through growth and filled in the merge, your share and kill credit
+# as the server counts them, other tanks and the minions 250 ms behind, the
+# arena's events of the last 8 s, the finale's start. Headless:
+# public/wb/wb-state.js is pure.
+run wb_state node test/wb_state.mjs
 # The World Boss's database (spec 5.3, 5.10, 7.2-7.6): the probe of every
 # migration column, day rows two processes race to make, the alert claims and
 # the lease won once, a spawn never moved after its alert, results written
