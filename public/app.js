@@ -245,18 +245,21 @@ const Audio = {
     g.gain.setValueAtTime(0.18, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
     o.connect(g).connect(c.destination); o.start(t); o.stop(t + 0.22);
   },
-  boom(r) {
+  // `vol` scales both gains: a World Boss fight plays other players' blasts
+  // quieter than your own (spec 6.7). The default leaves every turn-based
+  // boom exactly as loud as it was.
+  boom(r, vol = 1) {
     const c = this.ensure(); if (!c) return;
     const t = c.currentTime, dur = Math.min(1.1, 0.35 + r / 900);
     const n = c.createBufferSource(), buf = c.createBuffer(1, Math.max(1, Math.floor(c.sampleRate * dur)), c.sampleRate);
     const d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
     n.buffer = buf; const lp = c.createBiquadFilter(); lp.type = 'lowpass';
     lp.frequency.setValueAtTime(900, t); lp.frequency.exponentialRampToValueAtTime(120, t + dur);
-    const ng = c.createGain(); ng.gain.setValueAtTime(Math.min(0.5, 0.25 + r / 1400), t); ng.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    const ng = c.createGain(); ng.gain.setValueAtTime(Math.min(0.5, 0.25 + r / 1400) * vol, t); ng.gain.exponentialRampToValueAtTime(0.001, t + dur);
     n.connect(lp).connect(ng).connect(c.destination); n.start(t); n.stop(t + dur);
     const o = c.createOscillator(), g = c.createGain();
     o.type = 'sine'; o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(45, t + dur);
-    g.gain.setValueAtTime(0.3, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    g.gain.setValueAtTime(0.3 * vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(g).connect(c.destination); o.start(t); o.stop(t + dur);
   },
   warp() {
@@ -377,12 +380,22 @@ const ctx = canvas.getContext('2d');
 let view = { cssW: 0, cssH: 0, dispW: 0, dispH: 0, pix: 1 };
 const cam = { zoom: 0.05, cx: 9000, cy: 6000 };
 
+// The canvas's resolution cap, in device pixels per CSS pixel. 3 everywhere
+// but a World Boss fight, whose Arena detail (spec 6.10) lowers it to 2 or 1.5
+// on a phone that cannot keep up (WB_HOST.setDprCap); leaving the fight puts
+// it back to 3.
+let dprCap = 3;
+function setDprCap(c) {
+  dprCap = Math.max(1, Math.min(3, Number(c) || 3));
+  resize();
+}
+
 function resize() {
   // Size to the CANVAS's own box, not the stage — the canvas is inset from the
   // notch/speaker on iPhones (CSS safe-area), so this keeps the world un-squished.
   const dw = canvas.clientWidth || $('stage').clientWidth;
   const dh = canvas.clientHeight || $('stage').clientHeight;
-  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  const dpr = Math.max(1, Math.min(3, dprCap, window.devicePixelRatio || 1));
   view.cssW = Math.max(2, dw);
   view.cssH = Math.max(2, dh);
   view.dispW = dw; view.dispH = dh;
@@ -1841,7 +1854,16 @@ function connect() {
   ws.onerror = () => {};
   ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } S.msgCount = (S.msgCount || 0) + 1; handle(m); };
 }
-function sendMsg(m) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(withHeld(m))); }
+// EVERY HELLO SAYS THIS CLIENT KNOWS THE WORLD BOSS (spec 5.2). The server
+// sends `wb` frames only to a socket whose hello carried `caps: ['wb1']`, so
+// an older build that cannot draw a fight is never sent one. It is added here,
+// once, so the four places that say hello (the guest's, the token's, the
+// retried one and the sign-out's) cannot drift apart; a copy, because a
+// caller's frame object is never changed (withHeld, above).
+function sendMsg(m) {
+  if (m && m.type === 'hello') m = { ...m, caps: ['wb1'] };
+  if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(withHeld(m)));
+}
 
 // ---------------------------------------------------------------------------
 // Social: friends, blocks, reports and CHOSEN callsigns
@@ -3369,8 +3391,44 @@ function playSolo() {
   startLocal(frame);
 }
 
+// ---- World Boss frames (spec 5.9; Plan C, task C11) ---------------------------
+// Every `wb` frame comes through here, in arrival order, and goes one of three
+// ways:
+//   * `state` (whether a World Boss is on, the next spawn, the live fight, and
+//     the developer's role) is for home's timer and Bay controls, which run
+//     whether or not a fight was ever opened: it is kept on window.CC_WB with
+//     the server's clock offset and the moment it arrived, and `cc:wb` tells
+//     whoever is drawing it (bay.js repaints in place, as it does on
+//     cc:social).
+//   * `dev`, `record` and `carry` are REPLIES to something this page asked
+//     (the Developer sheet, the Service record, a guest's sign-out carry key):
+//     they go to the handler that asked (wbReplyTo, filled by tasks C20 and
+//     C21), never to the fight; a reply nobody is waiting for is dropped.
+//   * every other op belongs to the fight, whose modules are loaded on demand
+//     (spec 6.1). A frame that arrives while they are still loading (a snap
+//     right after a JOIN on a slow phone) waits in wbQueue, in arrival order,
+//     and the loader (task C13) replays the queue, so no frame is ever
+//     dropped and the fight opens in the right state.
+window.CC_WB = null;
+const wbQueue = [];
+const wbReplyTo = {};
+function wbFrame(m) {
+  switch (m.op) {
+    case 'state':
+      window.CC_WB = { on: m.on, next: m.next, live: m.live, dev: m.dev, offset: m.now - Date.now(), at: Date.now() };
+      document.dispatchEvent(new Event('cc:wb'));
+      break;
+    case 'dev': case 'record': case 'carry':
+      if (typeof wbReplyTo[m.op] === 'function') wbReplyTo[m.op](m);
+      break;
+    default:
+      wbQueue.push(m);
+  }
+}
+
 function handle(m) {
   switch (m.type) {
+    case 'wb': wbFrame(m); break;
     case 'created': S.code = m.code; $('lobbyCode').textContent = m.code; showLobby('host'); break;
     case 'lobby':
       renderLobby(m);
@@ -5509,6 +5567,17 @@ function advanceAnim(dt) {
   }
 }
 
+// How a blast detonate() draws is felt and heard, for the length of one
+// WB_HOST.fx.blast call; null everywhere else, which is every turn-based blast
+// exactly as it always was. {quiet} keeps another player's blast in a World
+// Boss fight from flashing, shaking or buzzing; {vol} is its boom's volume
+// (0 plays none: the fight pools its booms, spec 6.7).
+let blastOpts = null;
+function boomFor(r) {
+  if (!blastOpts) Audio.boom(r);
+  else if (blastOpts.vol > 0) Audio.boom(r, blastOpts.vol);
+}
+
 function detonate(det, beacon) {
   // The Air Strike's target beacon is a SMOKE SIGNAL, not a warhead: it marks
   // the spot for the plane and does nothing else. It must return BEFORE the
@@ -5538,7 +5607,7 @@ function detonate(det, beacon) {
         r: 2.2 + Math.random() * 3, g: 1.6, shape: 'rect', color: k % 3 ? '#7a5f3c' : '#4d3b22' });
     }
     S.shake = Math.max(S.shake, 26);
-    Audio.boom(det.r);
+    boomFor(det.r);
     return;
   }
   if (det.kind === 'none' && det.r < 30 && !det.hz) { // burst puff / beacon flare
@@ -5549,13 +5618,19 @@ function detonate(det, beacon) {
     S.rings.push({ x: det.x, y: det.y, r: 20, rMax: 160, age: 0, life: 0.4, color: det.color });
     return;
   }
-  addFlash((det.r / 500) * 0.35);
-  if (window.Bay && window.Bay.haptic) window.Bay.haptic(det.r);   // Launch Bay: haptics pref
-  S.shake = Math.min(8, S.shake + det.r / 130);   // just a little kick on impact
+  // The four lines a blast is FELT by (the flash, the haptic, the shake and
+  // the buzz) run for every blast in every turn-based mode, and in a World
+  // Boss fight only for your own: another player's blast there is quiet
+  // (blastOpts.quiet, set by WB_HOST.fx.blast), so fifty players firing never
+  // keep the screen flashing or shaking (spec 6.2, 6.7).
+  const felt = !blastOpts || !blastOpts.quiet;
+  if (felt) addFlash((det.r / 500) * 0.35);
+  if (felt && window.Bay && window.Bay.haptic) window.Bay.haptic(det.r);   // Launch Bay: haptics pref
+  if (felt) S.shake = Math.min(8, S.shake + det.r / 130);   // just a little kick on impact
   S.rings.push({ x: det.x, y: det.y, r: det.r * 0.3, rMax: det.r * 2.2, age: 0, life: 0.5, color: det.color });
   S.rings.push({ x: det.x, y: det.y, r: det.r * 0.15, rMax: det.r * 1.4, age: 0, life: 0.32, color: '#fff2c0' });
-  Audio.boom(det.r);
-  if (navigator.vibrate) navigator.vibrate(Math.min(80, det.r / 6));
+  boomFor(det.r);
+  if (felt && navigator.vibrate) navigator.vibrate(Math.min(80, det.r / 6));
   // Tactical Nuke: the blast also raises a mushroom cloud. It runs on its OWN
   // clock in S.mush, so it long outlives this shot's animation without holding
   // up the turn handover (nothing in myTurn()/advanceAnim reads S.mush).
@@ -6711,6 +6786,21 @@ setInterval(() => {
   }
 }, 400);
 
+// A blast's particles, damage floaters, rings and quake columns age here, on
+// the battlefield's dt. stepEffects calls it at the point these lines always
+// stood, and a World Boss fight calls it (WB_HOST.fx.step) for the blasts it
+// lends detonate() to, so both age by the same code.
+function stepBlastFx(dt) {
+  for (const p of S.particles) { p.age += dt; p.vy += 900 * (p.g ?? 1) * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+  S.particles = S.particles.filter(p => p.age < p.life);
+  for (const f of S.floaters) { f.age += dt; f.y -= 90 * dt; }
+  S.floaters = S.floaters.filter(f => f.age < f.life);
+  for (const r of S.rings) r.age += dt;
+  S.rings = S.rings.filter(r => r.age < r.life);
+  for (const q of S.quakes) q.age += dt;
+  S.quakes = S.quakes.filter(q => q.age < q.life);
+}
+
 function stepEffects(dt) {
   stepWarp(dt);
   stepMushroom(dt);
@@ -6746,14 +6836,7 @@ function stepEffects(dt) {
   }
   S.flash = Math.max(0, S.flash - dt * 1.6);
   S.shake = Math.max(0, S.shake - dt * 30);
-  for (const p of S.particles) { p.age += dt; p.vy += 900 * (p.g ?? 1) * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
-  S.particles = S.particles.filter(p => p.age < p.life);
-  for (const f of S.floaters) { f.age += dt; f.y -= 90 * dt; }
-  S.floaters = S.floaters.filter(f => f.age < f.life);
-  for (const r of S.rings) r.age += dt;
-  S.rings = S.rings.filter(r => r.age < r.life);
-  for (const q of S.quakes) q.age += dt;
-  S.quakes = S.quakes.filter(q => q.age < q.life);
+  stepBlastFx(dt);
   if (S.particles.length < 220) {
     for (const h of S.hazards) {
       if (h.type === 'fire') {
@@ -9337,7 +9420,24 @@ const HAS_SAT_BLEND = (() => {
 
 function drawKillcam(w, h) {
   const K = S.killcam; if (!K || K.mix <= 0.001) return;
+  drawKillcamLook(K, w, h, {
+    left: 'KILLCAM',
+    right: `${(S.names[K.seat] || 'TANK').toUpperCase()} ELIMINATED`,
+    bottom: `SLOW MOTION \u00d7${killcamScale().toFixed(2)}`,
+  });
+}
+
+// The killcam's LOOK on its own, so a World Boss fight's final-blow replay
+// (spec 6.9) wears exactly the turn-based killcam without being one: the
+// replay runs on the fight's own clock and camera, never on S.killcam or
+// S.anim. K = {mix, x, y, and seat or accent}: how far in the look is (0 to
+// 1), the world point the vignette centres on, and the bars' inner edge
+// colour (accent, or the seat's colour). labels = {left, right, bottom}: the
+// top bar's two words and the bottom bar's line (none when bottom is absent).
+function drawKillcamLook(K, w, h, labels) {
+  if (!K || K.mix <= 0.001) return;
   const k = K.mix;
+  const L = labels || {};
 
   // 1. Drain the colour out of the battlefield.
   if (HAS_SAT_BLEND) {
@@ -9363,7 +9463,7 @@ function drawKillcam(w, h) {
   ctx.fillStyle = '#05070f';
   ctx.fillRect(0, 0, w, barH);
   ctx.fillRect(0, h - barH, w, barH);
-  const accent = seatColor(K.seat);
+  const accent = K.accent || seatColor(K.seat);
   ctx.globalAlpha = 0.85 * k; ctx.fillStyle = accent;
   ctx.fillRect(0, barH - 2, w, 2);
   ctx.fillRect(0, h - barH, w, 2);
@@ -9386,16 +9486,18 @@ function drawKillcam(w, h) {
   ctx.font = `900 ${Math.round(fs)}px system-ui, sans-serif`;
   ctx.textAlign = 'left';
   ctx.letterSpacing = '0.22em';                // no-op on browsers without it
-  ctx.fillText('KILLCAM', dx + d + 10, cy + 1);
+  ctx.fillText(L.left || '', dx + d + 10, cy + 1);
   ctx.letterSpacing = '0px';
   ctx.textAlign = 'right';
   ctx.fillStyle = accent;
   ctx.font = `800 ${Math.round(fs * 0.8)}px system-ui, sans-serif`;
-  ctx.fillText(`${(S.names[K.seat] || 'TANK').toUpperCase()} ELIMINATED`, w - 16, cy + 1);
-  ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(255,255,255,.72)';
-  ctx.font = `800 ${Math.round(fs * 0.72)}px system-ui, sans-serif`;
-  ctx.fillText(`SLOW MOTION \u00d7${killcamScale().toFixed(2)}`, 16, h - barH / 2 + 1);
+  ctx.fillText(L.right || '', w - 16, cy + 1);
+  if (L.bottom) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,.72)';
+    ctx.font = `800 ${Math.round(fs * 0.72)}px system-ui, sans-serif`;
+    ctx.fillText(L.bottom, 16, h - barH / 2 + 1);
+  }
   ctx.restore();
   ctx.textAlign = 'left';
 }
@@ -9410,6 +9512,278 @@ function drawFloaters() {
   }
   ctx.globalAlpha = 1; ctx.textAlign = 'left';
 }
+
+// ---------------------------------------------------------------------------
+// THE WORLD BOSS HOST BRIDGE (spec 6.1; Plan C, task C11)
+// ---------------------------------------------------------------------------
+// A World Boss fight is its own world of ES modules under public/wb/, and it
+// never reads or writes S: the turn-based camera, killcam and frame loop all
+// run on S, so a fight that wrote it would leave a different match behind for
+// the player who goes back to the one they held. What the two share is CODE,
+// lent through one frozen object, window.WB_HOST: the locked drawTank,
+// detonate's effects, addFlash, the killcam's look, the synth audio and the
+// dock. Each lending function borrows the parts of S, cam and view it needs for
+// the length of one call and puts every one of them back in a finally, so the
+// fight never sees S and a held match never sees the fight.
+
+// The fight's world, 49,800 x 5,520 (WB_W and WB_H in public/wb/wb-const.js:
+// app.js is a classic script and cannot import the module, so the two numbers
+// are written here). A fresh object each time, so nothing can edit a shared one.
+const wbWorld = () => ({ w: 49800, h: 5520 });
+// The seat the bridge draws in: 8, past every real seat, as bay.js tankURL
+// borrows it for the menu picture.
+const WB_SEAT = 8;
+const WB_SEAT_ARRAYS = ['tanks', 'skins', 'facing', 'aim', 'hp', 'recoil', 'lean'];
+// Each seat array's length and seat 8's entry as they stand, to put back.
+function wbKeepSeat() { return WB_SEAT_ARRAYS.map((k) => [k, S[k].length, S[k][WB_SEAT]]); }
+function wbReturnSeat(kept) {
+  for (const [k, n, v] of kept) { const a = S[k]; if (n > WB_SEAT) a[WB_SEAT] = v; a.length = n; }
+}
+function wbFillSeat(t) {
+  S.tanks[WB_SEAT] = { x: t.x, y: t.y };
+  S.skins[WB_SEAT] = t.skin;
+  S.facing[WB_SEAT] = t.facing === -1 ? -1 : 1;
+  S.aim[WB_SEAT] = { angle: Number.isFinite(t.aimDeg) ? t.aimDeg : 45, power: 60 };
+  S.hp[WB_SEAT] = Number.isFinite(t.hp) ? t.hp : 150;
+  S.recoil[WB_SEAT] = t.recoil || 0;
+  S.lean[WB_SEAT] = t.lean || 0;
+}
+// The fight's camera, field by field (it may carry more than cam has).
+function wbSetCam(c) { cam.zoom = c.zoom; cam.cx = c.cx; cam.cy = c.cy; }
+
+// The locked tank painted into a sprite, dst2d (the fight caches one per
+// look): ground contact at 50% across and 80% down, on level ground, with no
+// recoil and no lean; r is drawTank's r (TANK_R x zoom) in dst2d's pixels.
+// drawTank draws only on the main canvas, so it draws there, in the top-left
+// corner one device pixel to one sprite pixel and clipped to the sprite's
+// size, and is copied out; the corner is cleared again. The fight calls it at
+// the start of a frame, before it draws, so the corner it used is painted over.
+function paintTank(dst2d, spec) {
+  const o = spec || {};
+  const W = dst2d.canvas.width, H = dst2d.canvas.height;
+  const kept = wbKeepSeat();
+  const keep = { cam: { ...cam }, view: { ...view }, terrain: S.terrain };
+  ctx.save();
+  try {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
+    view.cssW = W; view.cssH = H;
+    S.terrain = null;                     // no terrain: surfaceAt answers a level floor
+    const floorY = WH() * 0.72;
+    cam.zoom = o.r / TANK_R; cam.cx = 0;
+    cam.cy = floorY - (0.80 * H - H / 2) / cam.zoom;
+    wbFillSeat({ x: 0, y: floorY, skin: o.skin, facing: o.facing, aimDeg: o.aimDeg, hp: o.hp, recoil: 0, lean: 0 });
+    drawTank(WB_SEAT);
+    dst2d.save();
+    dst2d.setTransform(1, 0, 0, 1, 0, 0);
+    dst2d.clearRect(0, 0, W, H);
+    dst2d.drawImage(canvas, 0, 0, W, H, 0, 0, W, H);
+    dst2d.restore();
+    ctx.clearRect(0, 0, W, H);
+  } finally {
+    ctx.restore();
+    wbReturnSeat(kept);
+    Object.assign(cam, keep.cam); Object.assign(view, keep.view);
+    S.terrain = keep.terrain;
+  }
+}
+
+// Your own tank, live, on the main canvas at the fight's camera: tilted on the
+// fight's terrain (drawTank's tankTilt reads the ground under it), with its
+// own recoil and drive lean.
+function drawTankLive(t, camW, terrain) {
+  const kept = wbKeepSeat();
+  const keep = { cam: { ...cam }, terrain: S.terrain, world: S.world };
+  try {
+    S.terrain = terrain; S.world = wbWorld(); wbSetCam(camW);
+    wbFillSeat(t || {});
+    drawTank(WB_SEAT);
+  } finally {
+    wbReturnSeat(kept);
+    Object.assign(cam, keep.cam);
+    S.terrain = keep.terrain; S.world = keep.world;
+  }
+}
+
+// One blast through the real detonate(), over the fight's terrain: your own
+// in full; another player's quiet (particles and rings only, its boom at
+// `vol`). The oldest particles above `cap` (the Arena detail level's) go, so a
+// storm of blasts never outgrows the phone. detonate() never raises the
+// turn-based mushroom cloud or warp for a fight: those stay as they were.
+function wbBlast(det, opts) {
+  const o = opts || {};
+  const keep = { terrain: S.terrain, world: S.world, anim: S.anim, terrainAnim: S.terrainAnim, mush: S.mush, warp: S.warp };
+  try {
+    S.terrain = o.terrain || null; S.world = wbWorld(); S.anim = null; S.terrainAnim = null;
+    blastOpts = { quiet: !o.own, vol: o.vol };
+    detonate(det);
+  } finally {
+    blastOpts = null;
+    S.terrain = keep.terrain; S.world = keep.world; S.anim = keep.anim; S.terrainAnim = keep.terrainAnim;
+    S.mush = keep.mush; S.warp = keep.warp;
+  }
+  if (o.cap >= 0 && S.particles.length > o.cap) S.particles.splice(0, S.particles.length - o.cap);
+}
+// The blasts' rings and particles at the fight's camera, in the two passes
+// draw() uses: back (soft discs, behind the tanks) and front (rings, then soil
+// chips and sparks, over them).
+function wbFxDraw(camW, back) {
+  const keep = { ...cam };
+  try {
+    wbSetCam(camW);
+    if (back) drawParticles(true);
+    else { drawRings(); drawParticles(false); }
+  } finally { Object.assign(cam, keep); }
+}
+// Fire and gas left by players' shells, in today's drawHazards look.
+function wbHazards(list, camW, terrain) {
+  const keep = { cam: { ...cam }, hazards: S.hazards, terrain: S.terrain, world: S.world };
+  try {
+    S.hazards = Array.isArray(list) ? list : []; S.terrain = terrain; S.world = wbWorld(); wbSetCam(camW);
+    drawHazards();
+  } finally {
+    Object.assign(cam, keep.cam);
+    S.hazards = keep.hazards; S.terrain = keep.terrain; S.world = keep.world;
+  }
+}
+function wbFxClear() {
+  S.particles = []; S.rings = []; S.quakes = []; S.floaters = [];
+  S.flash = 0; S.shake = 0;
+}
+// The killcam's look under the fight's camera: K.cam = {zoom, cx, cy} is the
+// camera the vignette's world point is seen through.
+function wbKillcamLook(K, w, h, labels) {
+  const keep = { ...cam };
+  try {
+    if (K && K.cam) wbSetCam(K.cam);
+    drawKillcamLook(K, w, h, labels);
+  } finally { Object.assign(cam, keep); }
+}
+
+// app.js's own ?v= stamp, read from its script tag while it runs (bay.js's
+// ASSET_V pattern): the fight loads its art scripts under the same stamp, the
+// URLs sw.js precaches. '' when the tag has none.
+const APP_V = (() => {
+  const m = /[?&]v=(\d+)/.exec((document.currentScript && document.currentScript.src) || '');
+  return m ? '?v=' + m[1] : '';
+})();
+
+// The fight's three weapons beside the Cannon: the first three distinct picks
+// of the player's loadout the fight can use (no Earthworks, no Teleport, which
+// a fight has no use for), filled from the default loadout in order.
+function wbRack() {
+  let picks = [];
+  try { const p = JSON.parse(localStorage.getItem('cc_loadout') || 'null'); if (Array.isArray(p)) picks = p; } catch {}
+  const out = [];
+  for (const id of [...picks, ...ARM_DEFAULT]) {
+    if (out.length === 3) break;
+    if (ARM_POOL.includes(id) && id !== 'wall' && id !== 'teleport' && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+// The display's refresh interval R, in ms, which Arena detail's Auto judges a
+// fight's frame rate against (spec 6.10). Measured once a launch, from 2 s of
+// requestAnimationFrame intervals while home is the screen (a fight's own
+// frames are no measure of the display); 60 Hz's 16.7 until then.
+// refreshFrom is a twin of public/wb/wb-detail.js's (this classic script
+// cannot import that module): test/wb_detail_unit.mjs pins that copy and
+// wb_ui's c11 pins this one to the same answers, so change both together.
+function refreshFrom(intervalsMs) {
+  const s = (Array.isArray(intervalsMs) ? intervalsMs : []).filter((v) => Number.isFinite(v) && v > 0 && v <= 50).sort((a, b) => a - b);
+  if (!s.length) return 16.7;
+  const q = (s.length - 1) * 0.5, lo = Math.floor(q), hi = Math.min(lo + 1, s.length - 1);
+  return s[lo] + (q - lo) * (s[hi] - s[lo]);
+}
+let WB_R = 16.7, wbRefreshDone = false, wbRefreshOn = false;
+function measureRefresh() {
+  if (wbRefreshDone || wbRefreshOn) return;
+  wbRefreshOn = true;
+  const gaps = [];
+  let last = null, span = 0;
+  const tick = (ts) => {
+    const v = window.Bay && typeof window.Bay.where === 'function' ? window.Bay.where() : null;
+    if (document.hidden || !v || v.scr !== 'home') { gaps.length = 0; last = null; span = 0; }
+    else {
+      const gap = last === null ? 0 : ts - last;
+      // A gap over 250 ms is a pause (a hidden tab, an alert), not a frame:
+      // the 2 s start again from here.
+      if (gap > 250) { gaps.length = 0; span = 0; }
+      else if (gap > 0) { gaps.push(gap); span += gap; }
+      last = ts;
+      if (span >= 2000) { WB_R = refreshFrom(gaps); wbRefreshDone = true; wbRefreshOn = false; return; }
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+// The dock, for a fight: the same FIRE button, aim drums and weapon strip a
+// match uses, seeded with the fight's Cannon and rack. A held match gets its
+// own back from its snapshot on 'restore' (applySnapshot rebuilds all three).
+const wbDock = {
+  enter({ facing, weapons, ammo } = {}) {
+    S.you = 0;
+    S.facing[0] = facing === -1 ? -1 : 1;
+    S.aim[0] = { angle: 45, power: 60 };
+    S.selected = 'cannon';
+    S.weapons = Array.isArray(weapons) ? weapons.slice() : [];
+    S.weaponById = Object.fromEntries(S.weapons.map((w) => [w.id, w]));
+    S.loadout = null;                          // every weapon the fight lists gets its chip
+    S.ammo = { ...(ammo || {}), cannon: 99 };
+    buildWeaponStrip();
+    updateAimUI();
+  },
+  ammo(map) { S.ammo = { ...(map || {}), cannon: 99 }; buildWeaponStrip(); },
+  aim() { return myAim(); },
+  // frac is the reload's progress, for the ring task C14 adds around FIRE.
+  fire({ label, disabled } = {}) {
+    $('fireBtn').disabled = !!disabled;
+    const b = document.querySelector('#fireBtn .fb-label');
+    if (b) b.textContent = label || 'FIRE';
+  },
+  leave() {
+    wbDock.fire({ disabled: true });
+    $('weaponStrip').innerHTML = '';
+  },
+};
+
+// Into and out of the fight's screen. In: the game screen with the fight's
+// scope (.wbf) on it, and nothing of the turn-based match left to step or
+// draw. Out: the full canvas resolution back, then the match the player held
+// (its resume, on the open socket, brings it back through 'restore'), or home.
+// The reason (`why`) is for the caller's own notice; leaving is the same.
+const wbScreen = {
+  enterFight() {
+    showScreen('game');
+    $('game').classList.add('wbf');
+    S.playing = false; S.anim = null; S.terrain = null;
+    clearKillcam();
+    wbFxClear();
+  },
+  leaveFight(why) {
+    $('game').classList.remove('wbf');
+    setDprCap(3);
+    const r = loadResume();
+    if (r && r.code && r.token && S.ws && S.ws.readyState === 1) sendMsg({ type: 'resume', code: r.code, token: r.token });
+    else showScreen('home');               // the bay's home (showScreen hands it to Bay.show)
+  },
+};
+
+window.WB_HOST = Object.freeze({
+  api: 1, assetV: APP_V, canvas, ctx, view, KC,
+  motionOk: () => MOTION_OK,
+  paintTank, drawTankLive,
+  fx: Object.freeze({ blast: wbBlast, step: stepBlastFx, draw: wbFxDraw, hazards: wbHazards, shake: () => S.shake, clear: wbFxClear }),
+  flash: addFlash,
+  audio: Object.freeze({ boom: (r, vol) => Audio.boom(r, vol), killcam: () => Audio.killcam(), fire: () => Audio.fire() }),
+  killcamLook: wbKillcamLook,
+  toast: showToast, send: sendMsg, setDprCap, refreshMs: () => WB_R,
+  rack: wbRack, skin: mySkin,
+  dock: Object.freeze(wbDock),
+  screen: Object.freeze(wbScreen),
+});
 
 // ---------------------------------------------------------------------------
 // Boot
@@ -9499,6 +9873,7 @@ function boot() {
   // visitor does nothing (lazy sign-in — see cloudWorthIt).
   cloudBoot();
   requestAnimationFrame(frame);
+  measureRefresh();          // the display's refresh, measured at home once a launch (WB_HOST.refreshMs)
   // THREE CLAIMANTS ON BOOT, ONE WINNER, AND THE RULE IS WRITTEN DOWN.
   // deepLink() has already chosen between ?room= and ?squad=; a held seat beats
   // both. One principle decides all three -- THE MOST PERISHABLE CLAIM WINS:

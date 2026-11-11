@@ -570,6 +570,13 @@ else
   # launch image is still its frame 0. Self-hosted on its own free ports.
   # Skips without Chrome.
   run intro node test/intro.mjs
+  # The World Boss host bridge (public/app.js WB_HOST, Plan C): that detonate
+  # and the turn-based killcam still match their goldens in every mode, that
+  # every lending call puts S, cam and view back as it found them, another
+  # player's blasts stay quiet, the hello carries the capability, and the
+  # refresh rate is measured at home once per launch. Self-hosted on its own
+  # free port (test/fixtures/wb-page.mjs). Skips without Chrome.
+  run wb_ui node test/wb_ui.mjs
 
   # Expected chatter: the listen banner, the readiness line (8.58 — locally it
   # always reads supabase=unconfigured, which is correct with no env), and the

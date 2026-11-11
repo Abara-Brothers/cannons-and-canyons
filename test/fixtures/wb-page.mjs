@@ -1,0 +1,200 @@
+// The CDP harness for every World Boss browser suite (Plan C; created by task
+// C11 under pre-flight ruling RL-5, task C8 adds its art helpers).
+//
+// WHY ONE HARNESS. The World Boss suites (wb_ui, and later wb_render, wb_perf,
+// wb_camera, wb_e2e) all need the same few things: a server of their own on a
+// free port, a headless Chrome that can reach nothing but this machine, the
+// game page opened at a chosen size, a socket whose frames can be read back,
+// frames handed to the page's own handle(), and a hash of a canvas's pixels.
+// Each suite used to carry its own copy of that plumbing; here it is written
+// once, with every guard the copies learned the hard way.
+//
+// What this file must never do: let Chrome resolve any host but this machine
+// (house rule 25: '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'
+// on every launch, so no suite can reach the live database); wait on Chrome
+// without a deadline (every CDP call gives up after CDP_MS, so a Chrome that
+// stops answering fails a suite loudly instead of hanging the pre-push hook);
+// or leave a server, a Chrome or a profile directory behind on any way out
+// (they are SIGKILLed and removed on exit and on SIGINT, SIGTERM and SIGHUP).
+//
+// Pixel checks need a deterministic raster, so Chrome runs with the GPU and
+// the accelerated 2D canvas off: software raster gives the same pixels for the
+// same drawing on every run on one machine (as Plan P found).
+import { spawn } from 'node:child_process';
+import net from 'node:net';
+import { existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+export const hasChrome = () => existsSync(CHROME);
+export const ROOT = fileURLToPath(new URL('../..', import.meta.url));   // decoded: the path has spaces
+export const CDP_MS = 15000;                                              // one CDP call
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const get = (url) => fetch(url, { signal: AbortSignal.timeout(2000) });
+
+// Everything this process started, killed by its own handle on every way out.
+const owned = { procs: new Set(), dirs: new Set() };
+const cleanup = () => {
+  for (const p of owned.procs) { try { p.kill('SIGKILL'); } catch {} }
+  for (const d of owned.dirs) { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {} }
+};
+process.on('exit', cleanup);
+// Under Node's default handlers a signal kills the process without an 'exit'
+// event, which would leave server.js and Chrome running; exit the way a shell
+// reports a signal.
+for (const [sig, n] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) process.on(sig, () => { cleanup(); process.exit(128 + n); });
+
+export const freePort = () => new Promise((res, rej) => {
+  const s = net.createServer();
+  s.on('error', rej);
+  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); });
+});
+
+// server.js on a free port, with `env` added to this process's environment
+// (PORT is always the free port). Resolves once /health answers.
+export async function startServer({ env = {} } = {}) {
+  const port = await freePort();
+  const proc = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...process.env, ...env, PORT: String(port) }, stdio: 'ignore' });
+  owned.procs.add(proc);
+  for (let i = 0; i < 80; i++) {
+    try { await get(`http://127.0.0.1:${port}/health`); return { port, stop: () => { try { proc.kill('SIGKILL'); } catch {} owned.procs.delete(proc); } }; } catch {}
+    await sleep(150);
+  }
+  throw new Error('server.js never answered /health');
+}
+
+// A headless Chrome and a CDP session on its first page. ev(expr) evaluates in
+// the page (promises awaited, the value returned by value) and throws the
+// page's exception text; until(expr, ms) polls ev until it is truthy.
+// errors collects uncaught page exceptions and console.error lines, so a throw
+// inside a draw that the frame loop recovers from is still seen by the suite.
+export async function openChrome() {
+  const dbg = await freePort();
+  const prof = join(tmpdir(), `cc-wb-${dbg}`);
+  rmSync(prof, { recursive: true, force: true });
+  owned.dirs.add(prof);
+  const proc = spawn(CHROME, ['--headless=new', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--remote-debugging-port=${dbg}`,
+    `--user-data-dir=${prof}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--hide-scrollbars',
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    '--disable-gpu', '--disable-accelerated-2d-canvas', 'about:blank'], { stdio: 'ignore' });
+  owned.procs.add(proc);
+  let wsUrl = null;
+  for (let i = 0; i < 60 && !wsUrl; i++) {
+    try { const l = await (await get(`http://127.0.0.1:${dbg}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p && p.webSocketDebuggerUrl) wsUrl = p.webSocketDebuggerUrl; } catch {}
+    if (!wsUrl) await sleep(200);
+  }
+  if (!wsUrl) throw new Error('Chrome never offered a page to drive');
+  const ws = new WebSocket(wsUrl);
+  await Promise.race([new Promise((r) => { ws.onopen = r; }), sleep(CDP_MS).then(() => { throw new Error('CDP socket never opened'); })]);
+  let id = 0;
+  const pend = new Map();
+  const errors = [];
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.method === 'Runtime.exceptionThrown') {
+      const d = m.params.exceptionDetails || {};
+      errors.push((d.exception && d.exception.description) || d.text || 'exception');
+      return;
+    }
+    if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
+      errors.push('console.error: ' + (m.params.args || []).map((a) => a.value ?? a.description ?? '').join(' '));
+      return;
+    }
+    const p = pend.get(m.id); if (!p) return;
+    pend.delete(m.id);
+    if (m.error) p.reject(new Error(m.error.message)); else p.resolve(m.result);
+  };
+  const send = (method, params = {}) => new Promise((res, rej) => {
+    const i = ++id;
+    const t = setTimeout(() => { pend.delete(i); rej(new Error(`CDP ${method} gave no answer in ${CDP_MS} ms`)); }, CDP_MS);
+    pend.set(i, { resolve: (v) => { clearTimeout(t); res(v); }, reject: (er) => { clearTimeout(t); rej(er); } });
+    ws.send(JSON.stringify({ id: i, method, params }));
+  });
+  const ev = async (expr) => {
+    const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text + ' ' + JSON.stringify(r.exceptionDetails.exception && r.exceptionDetails.exception.description));
+    return r.result.value;
+  };
+  const until = async (expr, ms, step = 100) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) { if (await ev(expr).catch(() => false)) return true; await sleep(step); }
+    return ev(expr).catch(() => false);
+  };
+  await send('Page.enable');
+  await send('Runtime.enable');
+  const close = () => { try { ws.close(); } catch {} try { proc.kill('SIGKILL'); } catch {} owned.procs.delete(proc); };
+  return { send, ev, until, close, errors, scripts: [] };
+}
+
+// THE SOCKET TAP, for a suite whose subject is which frames are SENT (the
+// deeplink suite's pattern): it wraps send() on the real WebSocket and forwards
+// every byte, so the socket opens, says hello and is answered by the real
+// server, while window.__tx records each frame. Pass it as openGame's `init`.
+export const TAP_SOCKET = `(() => {
+  const Real = window.WebSocket;
+  window.__tx = [];
+  const Tap = function (url, proto) {
+    const s = new Real(url, proto);
+    const real = s.send.bind(s);
+    s.send = (d) => { try { window.__tx.push(JSON.parse(d)); } catch {} real(d); };
+    return s;
+  };
+  Tap.prototype = Real.prototype;
+  Tap.OPEN = Real.OPEN; Tap.CONNECTING = Real.CONNECTING; Tap.CLOSING = Real.CLOSING; Tap.CLOSED = Real.CLOSED;
+  window.WebSocket = Tap;
+})();`;
+
+// The game page (index.html) at w x h CSS px and dpr, with the cold-start
+// intro off (window.__ccNoIntro) and, when `reduced`, prefers-reduced-motion
+// emulated. `init` is more script to run before any page script on this load
+// only: the scripts a previous openGame added are removed first, so nothing
+// one block installs (a socket tap, a clock shim) leaks into the next page.
+// Resolves once window.Bay exists and the socket is connected.
+export async function openGame(cdp, port, { w = 874, h = 402, dpr = 2, reduced = false, init = '' } = {}) {
+  for (const identifier of cdp.scripts.splice(0)) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  const add = async (source) => { const r = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source }); cdp.scripts.push(r.identifier); };
+  // The first-battle coach card and the first-play aim demo cover the
+  // battlefield; neither is under test in a World Boss suite.
+  await add(`window.__ccNoIntro = true;
+    try { localStorage.setItem('cc_coach', '1'); localStorage.setItem('cc_aim_guide', '1'); } catch {}`);
+  if (init) await add(init);
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: dpr, mobile: false });
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' }] });
+  await cdp.ev('window.__oldDoc = true').catch(() => {});
+  await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
+  const ready = `!window.__oldDoc && !!window.Bay && typeof handle === 'function' && S.connected === true`;
+  if (!(await cdp.until(ready, 15000, 150))) throw new Error('openGame: the page never came up ready');
+  if (!(await cdp.until(`!!document.querySelector('#bay .lbar')`, 8000))) throw new Error('openGame: the bay home never drew');
+}
+
+// The socket becomes a recorder (squad_ui's pattern): the real one is closed
+// with its handlers detached and connect() is stubbed out, so neither its
+// onclose nor the reconnect timer can swap a live socket back in; every frame
+// the page sends lands in window.__tx.
+export const stubSocket = (cdp) => cdp.ev(`(() => {
+  const real = S.ws;
+  if (real) { try { real.onclose = null; real.onmessage = null; real.onerror = null; real.close(); } catch {} }
+  window.__connect = window.__connect || connect;
+  window.connect = () => {};
+  window.__tx = [];
+  S.ws = { readyState: 1, send(s) { window.__tx.push(JSON.parse(s)); } };
+  S.connected = true; S.local = false;
+  return true;
+})()`);
+
+// Frames handed to the page's own handle(), in order, as the socket would.
+export const inject = (cdp, frames) => cdp.ev(`(() => { for (const f of ${JSON.stringify(frames)}) handle(f); return true; })()`);
+
+// A canvas's size and a hash of every pixel (32-bit FNV-1a over the RGBA
+// bytes, computed in the page so only the answer crosses the socket).
+export const pixelHash = (cdp, canvasExpr) => cdp.ev(`(() => {
+  const c = ${canvasExpr};
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 0x01000193); }
+  let lit = 0;
+  for (let i = 3; i < d.length; i += 4) if (d[i]) lit++;
+  return { w: c.width, h: c.height, hash: (h >>> 0).toString(16).padStart(8, '0'), lit };
+})()`);
