@@ -316,6 +316,13 @@ run wb_script node test/wb_script.mjs
 # arena's events of the last 8 s, the finale's start. Headless:
 # public/wb/wb-state.js is pure.
 run wb_state node test/wb_state.mjs
+# The World Boss fight camera (spec 6.3, 6.6, 6.12): z_base from the approved
+# frame, your tank framed with the boss's reach from the near lanes, the
+# critically damped ease, pinch and pan held until you drive or your next
+# shot's follow ends, the world's ends and the zoom floors, the boss trips,
+# your own shells followed through the shared helper, reduced motion's cuts.
+# Headless: public/wb/wb-camera.js is pure.
+run wb_camera_unit node test/wb_camera_unit.mjs
 # The World Boss's database (spec 5.3, 5.10, 7.2-7.6): the probe of every
 # migration column, day rows two processes race to make, the alert claims and
 # the lease won once, a spawn never moved after its alert, results written
