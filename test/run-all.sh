@@ -330,6 +330,13 @@ run wb_camera_unit node test/wb_camera_unit.mjs
 # replay, finale and escape; placed 10 px inside the border, clear of the HUD
 # and 4 px from each other. Headless: public/wb/wb-markers.js is pure.
 run wb_markers node test/wb_markers.mjs
+# The World Boss Arena detail (spec 6.10, answer 53): the display's refresh R
+# from home's steady intervals, the 3 s frame-interval meter (slow, capped by
+# Low Power Mode, a heavy draw, nothing decided before 3 s), Auto stepping
+# High, Medium, Low and trying one level up after a smooth fight, a manual
+# level fixed, and the spec's level table. Headless: public/wb/wb-detail.js
+# is pure.
+run wb_detail_unit node test/wb_detail_unit.mjs
 # The World Boss's database (spec 5.3, 5.10, 7.2-7.6): the probe of every
 # migration column, day rows two processes race to make, the alert claims and
 # the lease won once, a spawn never moved after its alert, results written
