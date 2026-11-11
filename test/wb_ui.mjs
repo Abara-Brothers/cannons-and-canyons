@@ -675,10 +675,34 @@ if (want('c20')) {
       await click('#wbd [data-yes="move"]');
       await reply('moveSpawn', { ok: true, data: { at: mv.at }, warn: 'gap' });
       assert.match(await text('#wbd [data-st]'), /Under 8 hours after the previous World Boss\.$/);
-      // The picker stays in its range: never earlier than six minutes ahead.
+      // The picker stays in its range: [now + 6 min, 23:59 of the spawn's Brisbane day].
+      const expMin = () => cdp.ev(`(() => { const nx = window.CC_WB.next, off = window.CC_WB.offset || 0, D = 86400000, B = 36000000;
+        const day = Math.floor((nx + B) / D) * D - B;
+        const m = Math.max(Math.ceil((Date.now() + off + 360000) / 60000) * 60000, day);
+        const d = new Date(m + B); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); })()`);
+      const e0 = await expMin();
       for (let i = 0; i < 30; i++) await click('#wbd [data-mv="-60"]');
-      const lo = await cdp.ev(`(() => { const tm = document.querySelector('#wbd [data-tm]').textContent; return tm; })()`);
-      assert.match(lo, /^\d\d:\d\d$/);
+      const e1 = await expMin();
+      const lo = await text('#wbd [data-tm]');
+      assert.ok(lo === e0 || lo === e1, `lower bound: label ${lo}, expected ${e0} or ${e1}`);
+      await cdp.ev('window.__tx.length = 0');
+      await click('#wbd [data-ask="move"]');
+      await click('#wbd [data-yes="move"]');
+      const mlo = await lastWb();
+      assert.equal(mlo.cmd, 'moveSpawn');
+      const loHm = await cdp.ev(`(() => { const d = new Date(${mlo.at} + 10 * 3600000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); })()`);
+      assert.equal(loHm, lo, 'the sent time is not the clamped minimum');
+      assert.ok(mlo.at >= Date.now() + 5 * 60000, 'sent a time earlier than the alert allows');
+      await reply('moveSpawn', { ok: true, data: { at: mlo.at } });
+      for (let i = 0; i < 30; i++) await click('#wbd [data-mv="60"]');
+      assert.equal(await text('#wbd [data-tm]'), '23:59');
+      await cdp.ev('window.__tx.length = 0');
+      await click('#wbd [data-ask="move"]');
+      await click('#wbd [data-yes="move"]');
+      const mhi = await lastWb();
+      const hiHm = await cdp.ev(`(() => { const d = new Date(${mhi.at} + 10 * 3600000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); })()`);
+      assert.equal(hiHm, '23:59', 'the sent time is past the last minute of the day');
+      await reply('moveSpawn', { ok: true, data: { at: mhi.at } });
       // End the live boss.
       await cdp.ev('window.__tx.length = 0');
       await click('#wbd [data-ask="end"]');
