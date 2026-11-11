@@ -323,6 +323,13 @@ run wb_state node test/wb_state.mjs
 # your own shells followed through the shared helper, reduced motion's cuts.
 # Headless: public/wb/wb-camera.js is pure.
 run wb_camera_unit node test/wb_camera_unit.mjs
+# The World Boss edge markers (spec 2.4 item 13, 6.3): the boss while its
+# weak spot is out of view (level colour, MEGA lilac, the gold dot), the
+# nearest three minions per edge within one view width, squad callsigns at
+# 12 px, YOU pulsing while covered, never a stranger, none during the merge,
+# replay, finale and escape; placed 10 px inside the border, clear of the HUD
+# and 4 px from each other. Headless: public/wb/wb-markers.js is pure.
+run wb_markers node test/wb_markers.mjs
 # The World Boss's database (spec 5.3, 5.10, 7.2-7.6): the probe of every
 # migration column, day rows two processes race to make, the alert claims and
 # the lease won once, a spawn never moved after its alert, results written
