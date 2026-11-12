@@ -221,6 +221,20 @@ if (want('c8')) {
 // then their game copy must be the hand-off's bytes.
 const C10_ALL = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
 const C10_PORTED = ['cratermaw'];
+// The cinema's bottom (C10a review finding, open for the controller's ruling): bossFraming keeps the
+// ground at 0.80 of the view and animBounds has no reach below it, so in the finale and the escape the
+// near-side arm's bucket passes the view's bottom. Until C12/C15 pass a bottom reach (or the overflow is
+// accepted as approved), each boss's measured overflow is pinned here as a ceiling in px, per
+// '<kind> <S|M|L|mega> <vw>x<vh>'; an unpinned cell keeps the sides' 1 px. Lower a pin when the
+// framing improves; never raise one without a ruling.
+const C10_BOTTOM = {
+  // measured at 0f81f43 (C10a): the L and mega finale, the mega escape
+  cratermaw: {
+    'finale L 750x238': 3, 'finale L 874x402': 4, 'finale L 667x375': 2,
+    'finale mega 750x238': 16, 'finale mega 874x402': 13,
+    'escape mega 750x238': 16, 'escape mega 874x402': 26, 'escape mega 667x375': 24,
+  },
+};
 // the hand-off record's sha1s (.superpowers/sdd3/wb-preview/shared/handoff.json, approved
 // 2026-11-12): the frozen copies must be exactly these bytes
 const C10_SHA1 = {
@@ -1230,7 +1244,7 @@ if (want('c10')) {
         for (const face of [-1, 1]) { const l = SAMPLES[id].out.filter((s) => s.src === 'probe mega' && s.a.face === face); if (l.length) starts.push([l[Math.floor(l.length / 2)].a, 'L', ['finale', 'escape']]); }
         assert.ok(starts.length >= 10, `${id}: ${starts.length} start poses`);
         let frames = 0;
-        const over = {}, below = {};
+        const over = {}, below = {}, bottom = {};
         for (const [vw, vh] of [[750, 238], [874, 402], [667, 375]]) for (const [a, z, kinds] of starts) {
           const r = await ev(`C10.cinema(${J(id)}, ${J(a)}, ${vw}, ${vh}, ${J(z)}, ${J(kinds)})`);
           for (const [kind, q] of Object.entries(r.kinds)) {
@@ -1238,10 +1252,16 @@ if (want('c10')) {
             frames += q.frames;
             assert.ok(q.frames > 0, `${at}: the body drew nothing`);
             // the boss's sides and top inside the view, as bossFraming frames them from animBounds; its lowest
-            // point is reported below (bossFraming keeps the ground to 0.80 of the frame, animBounds has no bottom)
+            // point may pass the view's bottom only up to its pinned ceiling in C10_BOTTOM, asserted after the loop
+            // (bossFraming keeps the ground to 0.80 of the frame, animBounds has no bottom reach)
             const out = q.body.filter((f) => f.box[0] < -1 || f.box[1] > vw + 1 || f.box[2] < -1);
             assert.deepEqual(out.slice(0, 3), [], `${at}: the body leaves the view at a side or the top (${out.length} frames)`);
-            for (const f of q.body) { const o = f.box[3] - vh; if (o > 1) { const b = below[kind] || (below[kind] = { o: 0, n: 0, at: '' }); b.n++; if (o > b.o) { b.o = o; b.at = `${at} k ${f.k}`; } } }
+            const cell = `${kind} ${a.mega ? 'mega' : z} ${vw}x${vh}`;
+            for (const f of q.body) {
+              const o = f.box[3] - vh;
+              if (o > (bottom[cell] || 1)) bottom[cell] = o;
+              if (o > 1) { const b = below[kind] || (below[kind] = { o: 0, n: 0, at: '' }); b.n++; if (o > b.o) { b.o = o; b.at = `${at} k ${f.k}`; } }
+            }
             for (const f of q.full) { const o = Math.max(f.reach[0] - f.box[0], f.box[1] - f.reach[1], f.reach[2] - f.box[2]) / (q.F.U * q.c.z); if (!over[kind] || o > over[kind].o) over[kind] = { o, at: `${at} k ${f.k}` }; }
             // every tank at its lane, where the framing shows it, stands whole inside the view
             const X = (x01) => q.F.ox + q.F.fw / 2 + (x01 - q.c.x) * q.F.fw * q.c.z, Y = (y01) => q.F.oy + q.F.fh / 2 + (y01 - q.c.y) * q.F.fh * q.c.z;
@@ -1258,6 +1278,13 @@ if (want('c10')) {
         // for C12's framing, not a failure (the boss itself stays in view above)
         for (const [kind, v] of Object.entries(over)) console.log(`    c10 ${id} ${kind}: the effects reach ${v.o.toFixed(2)} tank heights past animBounds at most (${v.at})`);
         for (const [kind, v] of Object.entries(below)) console.log(`    c10 ${id} ${kind}: the body reaches below the view's bottom in ${v.n} frames, by ${v.o} px at most (${v.at})`);
+        // the body's bottom against its pinned ceiling, per kind, form and view (1 px, the sides' tolerance,
+        // where nothing is pinned); every pinned cell must still pass the bottom, so a stale pin cannot hide
+        const pins = C10_BOTTOM[id] || {};
+        const high = Object.entries(bottom).filter(([cell, o]) => o > (pins[cell] || 1)).map(([cell, o]) => `${cell}: ${o} px (ceiling ${pins[cell] || 1})`);
+        assert.deepEqual(high, [], `${id}: the body reaches further below the view's bottom than pinned; measured ${J(bottom)}`);
+        const stale = Object.keys(pins).filter((cell) => !(cell in bottom));
+        assert.deepEqual(stale, [], `${id}: pinned bottom cells now stay inside the view (lower or remove the pin); measured ${J(bottom)}`);
       }
     });
 
