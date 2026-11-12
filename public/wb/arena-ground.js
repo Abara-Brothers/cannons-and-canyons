@@ -79,8 +79,18 @@ const lunar = (() => {
     const m = plateau(x, 0.5, 0.085, 0.05);
     return lerp(y, 0.69 + (fbm(x * 40, 9) - 0.5) * 0.004, m);
   }
-  const floor = makeFloor(ground, 0.132, 0.09, 0.05);
-  return { ground, floor };
+  const FLOOR_P = Object.freeze({ depth: 0.132, minDepth: 0.09, win: 0.05 });
+  const floor = makeFloor(ground, FLOOR_P.depth, FLOOR_P.minDepth, FLOOR_P.win);
+  // the extension's ground (x01 outside 0-1; task P4): the regolith plain carried on with the approved
+  // plain's own noise, eased in from the approved edge value over the first 1,200 units past each seam (the
+  // half bowl at x01 0 is not carried on: no bowl within 600 units of a lane, spec 3.7), then rising
+  // gently, by at most 0.024 of the frame, over the outer half of each extension toward the crater's rim
+  const G_SEAM = [ground(0), ground(1)];
+  const EXT_GROUND = (x) => {
+    const d = x < 0 ? -x : x - 1, plain = 0.772 + (fbm(x * 5.1 + 2, 3) - 0.5) * 0.03;
+    return lerp(G_SEAM[x < 0 ? 0 : 1], plain, smooth(clamp01(d / 0.1))) - 0.024 * smooth(clamp01((d - 0.7) / 0.85));
+  };
+  return { ground, floor, floorParams: FLOOR_P, ext: { ground: EXT_GROUND } };
 })();
 
 // 2. CRYSTAL GEODE: the clear crystal floor and the scorpion's plateau, over solid quartz.
@@ -90,8 +100,18 @@ const geode = (() => {
     const y = 0.77 + (fbm(x * 4.3 + 11, 41) - 0.5) * 0.04;
     return lerp(y, 0.695 + (fbm(x * 30, 4) - 0.5) * 0.006, plateau(x, 0.5, 0.078, 0.035));
   }
-  const floor = makeFloor(ground, 0.12, 0.085, 0.05);
-  return { ground, floor };
+  const FLOOR_P = Object.freeze({ depth: 0.12, minDepth: 0.085, win: 0.05 });
+  const floor = makeFloor(ground, FLOOR_P.depth, FLOOR_P.minDepth, FLOOR_P.win);
+  // the extension's ground (x01 outside 0-1; task P5): the clear crystal floor carried on by the approved floor's
+  // own noise (at both seams the approved ground is exactly that noise: the plateau's weight is 0 there). Over the
+  // first 600 units past each seam it mirrors the approved floor's last 600 units, easing into the noise, so the
+  // frame's edge and the extension's first pixels are mirror images and their thin agate lines rasterise alike on
+  // both sides (carried on with the same slope instead, the GPU raster's quarter-row coverage steps fell on the
+  // seam column; a crease of about 1 px over 0.05 of the frame, unseen). It has no bowl, step or ramp, so it is
+  // level under every lane (spec 3.7); the galleries' crystal grows from their upper walls and roofs, never from it
+  const EXT_NOISE = (x) => 0.77 + (fbm(x * 4.3 + 11, 41) - 0.5) * 0.04;
+  const EXT_GROUND = (x) => { const d = x < 0 ? -x : x - 1; return lerp(EXT_NOISE(x < 0 ? d : 1 - d), EXT_NOISE(x), smooth(clamp01(d / 0.05))); };
+  return { ground, floor, floorParams: FLOOR_P, ext: { ground: EXT_GROUND } };
 })();
 
 // 3. SKYLINE NINE: five roofs over steel decks, with four drops between them.
@@ -108,7 +128,13 @@ const skyline = (() => {
   const roofAt = (x) => ROOFS.find((R) => x >= R.a && x <= R.b);
   function ground(x) { const R = roofAt(x); return R ? R.y : 1.3; }
   function floor(x) { const R = roofAt(x); return R ? R.y + 0.046 : 1.3; }
-  return { ground, floor, roofs: ROOFS };
+  // the floor's rule as makeFloor's parameters, for the extension: the steel deck 0.046 h under the roof,
+  // unsmoothed (win 0), exactly the approved roofs' rule
+  const FLOOR_P = Object.freeze({ depth: 0.046, minDepth: 0.046, win: 0 });
+  // the extension's ground (x01 outside 0-1, task P6, spec 3.7): the outer roofs carried on as one long level deck,
+  // each side at its own roof's height (0.756 on the left, 0.766 on the right), with no gap and no step
+  const EXT_GROUND = (x) => (x < 0 ? ROOFS[0].y : ROOFS[ROOFS.length - 1].y);
+  return { ground, floor, roofs: ROOFS, floorParams: FLOOR_P, ext: { ground: EXT_GROUND } };
 })();
 
 // 4. SKY CITADEL: five islands joined by four arch bridges, sealed with foundation stone.
@@ -143,7 +169,18 @@ const citadel = (() => {
   // the unbreakable layer: dressed foundation stone 0.074 h down on the islands; on a bridge, the
   // keystone course 0.04 h below the deck (the deck is 0.05 h thick), so craters stop in the deck
   function floor(x) { const g = ground(x); return Math.max(g + 0.008, Math.min(g + 0.074, under(x) - 0.01)); }
-  return { ground, floor };
+  // the floor's rule as makeFloor's parameters, for the extension: the islands' dressed stone 0.074 h
+  // down, never closer than 0.008 h, unsmoothed (win 0)
+  const FLOOR_P = Object.freeze({ depth: 0.074, minDepth: 0.008, win: 0 });
+  // the extension's ground (x01 outside 0-1; task P7): more islands joined by level arch bridges. Every deck
+  // stands at the outer islands' own height (IY's ends, 0.745) under the approved turf's own fine roughness
+  // (the same noise term), held perfectly level over each extension bridge (BRX: the arch centres; calm
+  // 0.045 of the frame either side, easing back over 0.03) as the approved decks are over their bridges. No
+  // bridge lies within 0.36 of a seam, so at both seams the ground runs on from the approved one exactly
+  const BRX = [-1.2625, -0.9625, -0.6625, -0.3625, 1.3625, 1.6625, 1.9625, 2.2625];
+  const calmX = (x) => { let k = 1; for (const b of BRX) k = Math.min(k, smooth(clamp01((Math.abs(x - b) - 0.045) / 0.03))); return k; };
+  const EXT_GROUND = (x) => IY[x < 0 ? 0 : 4] + (fbm(x * 14 + 3, 61) - 0.5) * 0.01 * calmX(x);
+  return { ground, floor, floorParams: FLOOR_P, ext: { ground: EXT_GROUND } };
 })();
 
 // 5. ECLIPSE TEMPLE: the temple floor stepping up to the Warden's dais, over its foundations.
@@ -158,31 +195,84 @@ const eclipse = (() => {
     y += (fbm(x * 22 + 5, 71) - 0.5) * 0.006;
     return y;
   }
-  const floor = makeFloor(ground, 0.12, 0.09, 0.03);
-  return { ground, floor };
+  const FLOOR_P = Object.freeze({ depth: 0.12, minDepth: 0.09, win: 0.03 });
+  const floor = makeFloor(ground, FLOOR_P.depth, FLOOR_P.minDepth, FLOOR_P.win);
+  // the extension's ground (x01 outside 0-1; task P8): the lower temple courts, paved at the approved flanks'
+  // own level (0.786) with the approved paving's own unevenness, so the courts run on from both seams exactly
+  // (outside 0-1 the approved rule above gives the same value: its steps are all past 0.19 from an edge)
+  const EXT_GROUND = (x) => 0.786 + (fbm(x * 22 + 5, 71) - 0.5) * 0.006;
+  return { ground, floor, floorParams: FLOOR_P, ext: { ground: EXT_GROUND } };
 })();
 
 const APPROVED = { lunar, geode, skyline, citadel, eclipse };
 const GRAVITY = { lunar: 0.42, geode: 1, skyline: 1, citadel: 1, eclipse: 1 };
 
 // ---- The extensions (3.7) -----------------------------------------------------
-// PROVISIONAL (Plan S R3) until the owner approves the extensions' art (gate
-// G1). Each extension is level at the approved frame's edge value: the left
-// at ground(0), the right at ground(1), every one of them between 0.70 and
-// 0.79 as spec 3.7 asks, so every extension lane stands on level ground and no
-// new gap swallows a shell. The floor keeps the depth it has below the ground
-// at that edge; with the ground level, that is the edge's own floor value, so
-// it is written as that value and the depth stays exact. Plan C's C8 replaces
-// both with the approved extension functions and re-samples the fixture over
-// the whole world.
+// The owner approved the extensions' art at gate G1 (2026-11-12, Plan P's
+// hand-off, wb-preview/shared/handoff.json). Each arena's extension ground and
+// its floor rule (floorParams) are lifted above, line for line, from the
+// hand-off's wb-ground.js (SHA-1 cd1a1ebf...; frozen as
+// test/fixtures/wb-approved/wb-ground.js), which Plan P's tool cut verbatim from
+// the approved arenas.js; widenGround below is that file's own, unchanged.
+// Inside the frame the approved functions answer; outside, each arena's
+// extension ground (level under every lane, spec 3.7) and a floor made by the
+// arena's own makeFloor rule over it, eased into the approved floor over the
+// 600 units next to each seam. test/wb_ground.mjs holds both, at every 1/1200
+// of a frame width across the whole world, to the fixture sampled from the
+// approved arenas.js (Plan C's C8), and test/wb_render.mjs holds every world
+// column to the art the game draws, so neither copy can change alone.
+// ---- THE WIDENED GROUND (task P3; .qa/p0/ground-build.mjs lifts this block verbatim into shared/wb-ground.js) ----
+// The world is 49,800 units wide (spec 5.4): the approved frame is x01 0-1 and an extension of 1.575
+// frame widths lies on each side, so x01 runs from WX0 to WX1 (WB_GEOM.X01_MIN and X01_MAX).
+// widenGround(ground, floor, ext, fp) gives an arena's ground and floor over the whole world, held at
+// the world's ends beyond it: inside the frame the approved functions themselves, untouched; outside,
+// ext.ground (an arena's own extension ground) or, until an arena has one, the approved edge values held
+// level. The floor outside follows the arena's own makeFloor rule (fp = { depth, minDepth, win }) over
+// the widened ground, eases into the approved floor over the SEAM (600 units) next to each seam, and is
+// never closer than minDepth to the ground. gaps lists the drops (ground > 1) as spans of whole world
+// columns [x01a, x01b]: every GAP_STEP-th of the 49,801 columns is read, and where two reads disagree
+// every column between them, so each drop's ends are exact; a drop narrower than GAP_STEP columns
+// (0.0007 of the frame) could slip between two reads, and .qa/p0/ground.mjs proves that none does.
+const WX0 = -1.575, WX1 = 2.575, SEAM = 0.05, GAP_STEP = 8;
+function widenGround(ground, floor, ext, fp) {
+  const g0 = ground(0), g1 = ground(1);
+  const eg = ext && typeof ext.ground === 'function' ? ext.ground : (x) => (x < 0 ? g0 : g1);
+  const G = (x01) => { const x = x01 < WX0 ? WX0 : x01 > WX1 ? WX1 : x01; return x >= 0 && x <= 1 ? ground(x) : eg(x); };
+  // the extension's floor, tabulated every 1/640 of a frame width as the approved table is; the entries
+  // well inside the frame are never read (the approved floor answers there), so they are not computed
+  const N = Math.round((WX1 - WX0) * 640), STEP = (WX1 - WX0) / N, T = new Float32Array(N + 1);
+  for (let i = 0; i <= N; i++) {
+    const x = WX0 + i * STEP; if (x > STEP && x < 1 - STEP) continue;
+    let s = 0, n = 0;
+    for (let k = -6; k <= 6; k++) { const v = G(x + (k / 6) * fp.win); if (v <= 1.05) { s += v; n++; } }
+    const gx = G(x);
+    T[i] = gx > 1.05 ? 1.3 : Math.max((n ? s / n : gx) + fp.depth, gx + fp.minDepth);
+  }
+  const wide = (x) => { const f = (x - WX0) / STEP, i = Math.min(N - 1, Math.max(0, Math.floor(f))), q = f - i; return T[i] + (T[i + 1] - T[i]) * q; };
+  const F = (x01) => {
+    const x = x01 < WX0 ? WX0 : x01 > WX1 ? WX1 : x01;
+    if (x >= 0 && x <= 1) return floor(x);
+    const d = x < 0 ? -x : x - 1, v = wide(x);
+    return Math.max(d >= SEAM ? v : lerp(floor(x < 0 ? 0 : 1), v, smooth(d / SEAM)), G(x) + fp.minDepth);
+  };
+  const gaps = [], col = (c) => G((c - 18900) / 12000) > 1;
+  let state = col(0), from = 0;
+  for (let a = 0; a < 49800; a += GAP_STEP) {
+    const b = Math.min(49800, a + GAP_STEP);
+    if (col(b) === state) continue;
+    for (let c = a + 1; c <= b; c++) {
+      const s = col(c); if (s === state) continue;
+      if (state) gaps.push(Object.freeze([(from - 18900) / 12000, (c - 1 - 18900) / 12000])); else from = c;
+      state = s;
+    }
+  }
+  if (state) gaps.push(Object.freeze([(from - 18900) / 12000, (49800 - 18900) / 12000]));
+  return { ground: G, floor: F, gaps: Object.freeze(gaps) };
+}
 const WIDE = {};
 for (const id of Object.keys(APPROVED)) {
   const A = APPROVED[id];
-  const gL = A.ground(0), gR = A.ground(1), fL = A.floor(0), fR = A.floor(1);
-  WIDE[id] = {
-    ground: (x01) => (x01 < 0 ? gL : x01 > 1 ? gR : A.ground(x01)),
-    floor: (x01) => (x01 < 0 ? fL : x01 > 1 ? fR : A.floor(x01)),
-  };
+  WIDE[id] = widenGround(A.ground, A.floor, A.ext, A.floorParams);
 }
 
 // An unknown arena id is a bug in the caller; it throws rather than standing

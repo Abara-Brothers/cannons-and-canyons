@@ -7,8 +7,10 @@
 // approved module in headless Chrome: every frame of the views p1, p2, p3 and
 // mega at 30 frames a second, normalised to the world scale (C9-F1), with the
 // body, part and weak-spot frames the module's own rig draws (C9-F4), and the
-// records that reproduce each view. This suite reads only committed files
-// (RL-6) and runs headless, with no browser and no server.
+// records that reproduce each view. The reach comes from the approved
+// hand-off's wb-cam-data.json (test/fixtures/wb-approved/, task C8). This suite
+// reads only committed files (RL-6) and runs headless, with no browser and no
+// server.
 //
 // Every boss is moved: Cratermaw (C9a), the Crystal Scorpion (C9b), the Neon
 // Hydra (C9c), Stormwing (C9d) and the Eclipse Warden (C9e).
@@ -52,7 +54,13 @@ const flat = (v) => (Array.isArray(v) ? v.flatMap(flat) : v && typeof v === 'obj
 // a module-shaped pose without its functions (the Scorpion's rootAt), for deepEqual
 const plain = (a) => Object.fromEntries(Object.entries(a).filter(([, v]) => typeof v !== 'function'));
 const fixture = (b) => JSON.parse(readFileSync(new URL(`./fixtures/wb-pose-probe/${b}.json`, import.meta.url), 'utf8'));
-const CAM = JSON.parse(readFileSync(new URL('./fixtures/wb-pose-probe/cam-data.json', import.meta.url), 'utf8'));
+// The reach the boss must keep inside is the approved hand-off's wb-cam-data.json
+// (frozen by task C8 as test/fixtures/wb-approved/wb-cam-data.json, RL-6); the
+// pose probe's own copy must agree with it byte for byte.
+const CAM_TEXT = readFileSync(new URL('./fixtures/wb-approved/wb-cam-data.json', import.meta.url), 'utf8');
+assert.equal(readFileSync(new URL('./fixtures/wb-pose-probe/cam-data.json', import.meta.url), 'utf8'), CAM_TEXT,
+  'test/fixtures/wb-pose-probe/cam-data.json differs from the approved wb-cam-data.json (RL-6)');
+const CAM = JSON.parse(CAM_TEXT);
 const X = (x01) => WB_FX + x01 * WB_FW;
 const OPEN = 1000000, START = OPEN + ENTRANCE_MS;
 const SIZE_MUL = { S: 1, M: 1.15, L: 1.3 };

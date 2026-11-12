@@ -43,8 +43,10 @@ t('the boss gets a marker only while its weak spot is out of view', () => {
   // The approved check's M2: where the line from the view's centre to the
   // weak spot meets the right border, 10 px inside it.
   near(L[0].x, 740, 0.01, 'tip x'); near(L[0].y, 112.938, 0.01, 'tip y');
-  const q = toScreen(CAM, VIEW, BOSS.weakX, BOSS.weakY);
-  near(L[0].ang, Math.atan2(q.y - L[0].y, q.x - L[0].x), 1e-12, 'it points at the weak spot');
+  // (the approved projection, task C8: x as toScreen gives it, y in the
+  // fitted frame's heights, toScreen's y scaled by 402 x 12,000 / (874 x 5,520))
+  const q = toScreen(CAM, VIEW, BOSS.weakX, BOSS.weakY), qy = CY + (q.y - CY) * (402 * 12000) / (874 * 5520);
+  near(L[0].ang, Math.atan2(qy - L[0].y, q.x - L[0].x), 1e-12, 'it points at the weak spot');
   // The body in view, the weak spot out of it: the marker stays.
   const body = W(700, CY);
   assert.deepEqual(kinds(run({ boss: { ...BOSS, x: body.x, y: body.y } })), ['boss'], 'body in view, weak spot out');

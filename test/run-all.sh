@@ -577,6 +577,14 @@ else
   # refresh rate is measured at home once per launch. Self-hosted on its own
   # free port (test/fixtures/wb-page.mjs). Skips without Chrome.
   run wb_ui node test/wb_ui.mjs
+  # The World Boss art against the owner-approved hand-off (Plan C task C8,
+  # block c8): the game's arenas draw the frozen hand-off's pixels, its ground
+  # is the art's ground column for column, its camera and edge markers are the
+  # approved ones, and the arenas keep the spec's limits (no holes, nothing in
+  # front of the tanks, memory and bakes within 6.13, the comfort rule). The
+  # camera and ground checks run in node; the pixel checks skip without
+  # Chrome. Self-hosted on its own free ports (test/fixtures/wb-page.mjs).
+  run wb_render node test/wb_render.mjs
 
   # Expected chatter: the listen banner, the readiness line (8.58 — locally it
   # always reads supabase=unconfigured, which is correct with no env), and the

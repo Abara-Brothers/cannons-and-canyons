@@ -182,7 +182,10 @@ export async function run(t) {
       2: ['cluster', 'mortar', 'napalm'], 3: ['airstrike', 'mortar', 'napalm'], 4: ['volley', 'mortar', 'napalm'],
       5: ['minigun', 'mortar', 'napalm'], 6: ['napalm', 'mortar', 'cluster'],
     };
-    const A = fighting('geode', 6, racks);              // odd ids on the left, even on the right
+    // Skyline Nine: its extensions are one level deck each side (the approved
+    // ground, spec 3.7), so the napalm's eight bomblets, thrown together from one
+    // burst, land together (Plan C's C8 replaced the provisional level ground).
+    const A = fighting('skyline', 6, racks);            // odd ids on the left, even on the right
     const S = stamped(A);
     const T0 = A.clock.now();
     const shots = [[1, 'cannon'], [2, 'cluster'], [3, 'airstrike'], [4, 'volley'], [5, 'minigun'], [6, 'napalm']]
@@ -613,7 +616,9 @@ export async function run(t) {
 
   t.case('napalm hazards capped at 12 and bite every 2 s', () => {
     need();
-    const A = fighting('geode', 3, { 3: ['gas', 'mortar', 'cluster'] });
+    // On Skyline Nine's level outer decks (see the case above) each napalm's
+    // eight fires are lit in the same millisecond.
+    const A = fighting('skyline', 3, { 3: ['gas', 'mortar', 'cluster'] });
     const S = stamped(A);
     const T0 = A.clock.now();
     const left = { w: 'napalm', a: 450, p: 50, f: -1 }, right = { w: 'napalm', a: 450, p: 50, f: 1 };

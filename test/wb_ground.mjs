@@ -12,9 +12,9 @@
 // lookup is written ground[k - k0] (pre-flight ruling RL-2), so Plan C's C8 can
 // re-sample the fixture over the whole world without touching this case.
 //
-// The two cases marked PROVISIONAL hold the extension ground to the plan's R3
-// until the owner approves the extensions (gate G1); C8 then replaces them with
-// a comparison against the approved fixture.
+// The owner approved the extensions at gate G1, so Plan C's C8 re-sampled the
+// fixture across the whole world (x01 -1.575..2.575) from the approved
+// hand-off's arenas.js, and one case holds the extensions to it.
 //
 // Each case passes or fails as a whole; the summary counts cases.
 import { x01Of, xOf, groundY01, floorY01, gravityMul, inGap, laneX, band, baseTerrain, digCrater, encodeDug, decodeDug } from '../public/wb/arena-ground.js';
@@ -75,18 +75,21 @@ check('gravity', (ok) => {
   }
 });
 
-// PROVISIONAL (R3): until gate G1 each extension is level at the approved
-// frame's edge value. Plan C's C8 replaces this case.
-check('extension ground is level at the edge value', (ok) => {
-  const EDGE = { lunar: [0.7839, 0.7668], geode: [0.7712, 0.7716], skyline: [0.756, 0.766], citadel: [0.7438, 0.7447], eclipse: [0.7877, 0.7879] };
+// The extensions as the owner approved them at gate G1 (Plan C's C8): every
+// 1/1200 of a frame width across the whole world, the ground and the floor are
+// the approved arenas.js's own (the fixture, sampled from the hand-off copy
+// test/fixtures/wb-approved/arenas.js, k0 -1890).
+check('extension ground and floor equal the approved fixture', (ok) => {
   for (const a of IDS) {
-    const g0 = groundY01(a, 0), g1 = groundY01(a, 1);
-    eq(ok, groundY01(a, -1), g0, `${a} ground(-1) against ground(0)`);
-    eq(ok, groundY01(a, 2), g1, `${a} ground(2) against ground(1)`);
-    eq(ok, +g0.toFixed(4), EDGE[a][0], `${a} left edge to 4 dp`);
-    eq(ok, +g1.toFixed(4), EDGE[a][1], `${a} right edge to 4 dp`);
-    const off = EXT.filter((x) => groundY01(a, x) !== (x < 0 ? g0 : g1));
-    ok(off.length === 0, `${a}: ${off.length} extension samples are not the edge value (first x01 ${off[0]})`);
+    const fx = FX[a];
+    if (!ok(fx && fx.k0 === -1890 && fx.ground.length === 4981 && fx.floor.length === 4981, `${a}: the fixture does not cover x01 -1.575..2.575`)) continue;
+    let n = 0, worst = 0;
+    for (let k = fx.k0; k < fx.k0 + fx.ground.length; k++) {
+      const dg = Math.abs(groundY01(a, k / STEPS) - fx.ground[k - fx.k0]);
+      const df = Math.abs(floorY01(a, k / STEPS) - fx.floor[k - fx.k0]);
+      if (!(dg < 1e-12) || !(df < 1e-12)) { n++; worst = Math.max(worst, dg || 0, df || 0); if (n <= 3) ok(false, `${a} k ${k}: ground ${groundY01(a, k / STEPS)} vs ${fx.ground[k - fx.k0]}, floor ${floorY01(a, k / STEPS)} vs ${fx.floor[k - fx.k0]}`); }
+    }
+    ok(n === 0, `${a}: ${n} of 4,981 samples differ from the approved fixture (worst ${worst})`);
   }
 });
 
@@ -94,18 +97,6 @@ check('extension ground between 0.70 and 0.79', (ok) => {
   for (const a of IDS) {
     const out = EXT.concat([-1.575, 2.575]).filter((x) => !(groundY01(a, x) >= 0.70 && groundY01(a, x) <= 0.79));
     ok(out.length === 0, `${a}: ${out.length} extension samples outside 0.70-0.79 (first x01 ${out[0]}: ${out.length ? groundY01(a, out[0]) : ''})`);
-  }
-});
-
-// PROVISIONAL (R3): the extension's floor keeps the depth the floor has below
-// the ground at the frame's edge. Plan C's C8 replaces this case.
-check('extension floor keeps the edge depth', (ok) => {
-  for (const a of IDS) {
-    const d0 = floorY01(a, 0) - groundY01(a, 0), d1 = floorY01(a, 1) - groundY01(a, 1);
-    eq(ok, floorY01(a, -1) - groundY01(a, -1), d0, `${a} depth at x01 -1`);
-    eq(ok, floorY01(a, 2) - groundY01(a, 2), d1, `${a} depth at x01 2`);
-    const off = EXT.filter((x) => floorY01(a, x) - groundY01(a, x) !== (x < 0 ? d0 : d1));
-    ok(off.length === 0, `${a}: ${off.length} extension samples lose the edge depth (first x01 ${off[0]})`);
   }
 });
 

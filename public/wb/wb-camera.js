@@ -31,10 +31,11 @@
 // never zooms out below Z_FIGHT_MIN x z_base (ruling P2-2: the owner's own
 // tank stays easy to spot, about 11 px with the dock open, and a mega form's
 // extremities may leave the view, with edge markers); the boss framings never
-// below Z_MIN x z_base (task C8 sets the measured value). Every camera this
-// module gives out is pre-clamped the way WB_ARENA_CAM.clamp clamps (ruling
-// P3-M3), so artCam's o.cam passes the arenas' own clamp unchanged and the
-// tanks, shells and boss land on the terrain the arena drew.
+// below Z_MIN x z_base (0.3909, measured from the approved modules; task C8).
+// Every camera this module gives out is pre-clamped the way
+// WB_ARENA_CAM.clamp clamps (ruling P3-M3), so artCam's o.cam passes the
+// arenas' own clamp unchanged and the tanks, shells and boss land on the
+// terrain the arena drew.
 //
 // Exports:
 //   Z_MIN, Z_FIGHT_MIN, K, BOUNDS
@@ -49,13 +50,19 @@
 //   bossTrip(cam, target, reduced, back) -> {kind: 'pan' | 'fade' | 'cut', ms}
 //   toScreen(cam, view, x, y) -> {x, y};  toWorld(cam, view, sx, sy) -> {x, y}
 //   artCam(cam, viewW, viewH) -> {x, y, z}   the arena's o.cam
+//   bossFraming({anchor, bounds, fw, fh, U, vw, vh, zBase, zMin, bottom})
+//       -> {x, y, z, fits}   the merge, replay, finale and escape framing,
+//       in the approved frame's fractions (the hand-off's WB_CAMERA.bossFraming)
 import { WB_W, WB_H, WB_FX, WB_FW, BOSS_X } from './wb-const.js';
 import { TANK_HW } from '../game-core.js';
 
-// The smallest zoom the boss framings reach, relative to z_base. 1 holds the
-// place until task C8 sets the value measured from the approved modules
-// (wb-cam-data.json zMin), which C10's tools/worldboss/zmin.mjs reproduces.
-export let Z_MIN = 1;
+// The smallest zoom the boss framings reach, relative to z_base: the approved
+// hand-off's wb-cam-data.json zMin (Plan P's P2, ruling P2-2; frozen as
+// test/fixtures/wb-approved/wb-cam-data.json), the zoom the largest mega form
+// needs to be framed whole. A module cannot read that JSON in every browser the
+// game runs in, so the number is written here; test/wb_render.mjs (c8) fails
+// the day the two differ, and C10's tools/worldboss/zmin.mjs reproduces it.
+export const Z_MIN = 0.3909;
 // The fight camera's own floor, relative to z_base (ruling P2-2): a mega
 // form's fight framing eases out to its module's zoom, never further.
 export const Z_FIGHT_MIN = 0.6;
@@ -411,6 +418,32 @@ export function bossTrip(cam, target, reduced, back) {
   if (reduced) return { kind: 'cut', ms: 0 };
   if (Math.abs(target.cx - cam.cx) <= cam.vw / cam.z) return { kind: 'pan', ms: back ? K.BACK_MS : K.PAN_MS };
   return { kind: 'fade', ms: K.FADE_MS };
+}
+
+// ---- The boss framings (spec 6.3) ------------------------------------------------------
+// The approved preview's own rule (its WB_CAMERA.bossFraming, Plan P's P10),
+// ported unchanged: the same arguments, the same answers, so the merge, the
+// final-blow replay, the finale and the escape frame the boss exactly as the
+// owner approved them (task C8 holds the two equal). In the approved frame's
+// fractions: anchor {x01, y01} the boss's ground point, bounds {top, l, r} its
+// extent in tank units U above and either side of it, fw x fh the fitted
+// frame and vw x vh the view (px), zBase the zoom the frame is drawn at
+// (1 for the approved framing), bottom the lowest ground that matters (0.80 of
+// the frame). The fit spans from the top of the boss to that ground, grown by
+// 4% of its height each side: while that lies inside the frame the approved
+// framing stands (zBase, y 0.5); otherwise the camera centres on it and eases
+// out only as far as it needs. The width is checked the same way against the
+// view's width. Never below zMin (Z_MIN unless given): a boss too big for it
+// is reported (fits false) rather than cropped silently.
+export function bossFraming(o) {
+  const zMin = o.zMin != null && isFinite(o.zMin) ? +o.zMin : Z_MIN, bottom = o.bottom == null ? 0.80 : o.bottom;
+  const A = o.anchor, B = o.bounds, uy = o.U / o.fh, ux = o.U / o.fw;
+  const top01 = A.y01 - B.top * uy, pad = 0.04 * (bottom - top01), y0 = top01 - pad, y1 = bottom + pad;
+  let z = o.zBase, y = 0.5;
+  if (!(y0 >= 0 && y1 <= 1)) { z = Math.min(o.zBase, (o.vh / o.fh) / (y1 - y0)); y = (y0 + y1) / 2; }
+  z = Math.min(z, (o.vw / o.fw) / ((B.l + B.r) * ux * 1.08));
+  const fits = z >= zMin;
+  return { x: A.x01 + (B.r - B.l) / 2 * ux, y, z: fits ? z : zMin, fits };
 }
 
 // ---- Screen and art ------------------------------------------------------------------

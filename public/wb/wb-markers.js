@@ -139,6 +139,15 @@ export function labelRect(m) {
   return labelAt(boxAt(m.x, m.y, m.ang, m.size), m.ang, m.label);
 }
 
+// The approved projection (the hand-off's WB_CAMERA.markers): x as the
+// camera's toScreen gives it, y in the fitted frame's heights, (y - cy) /
+// 5,520 x fh x the zoom. The frame is 874:402 and the world 12,000:5,520, so
+// that is toScreen's y scaled by 0.99990, a hundredth of a pixel at most; but
+// the slide along the border moves a marker 1 px at a time, and a hundredth
+// can decide the step, so the game projects as the approved camera does
+// (task C8 holds the two within 0.5 px).
+const Y_K = (402 * 12000) / (874 * 5520);
+
 // ---- What gets a marker ------------------------------------------------------------
 export function chooseMarkers({ you, boss, squad, minions, cam, view, suppressed } = {}) {
   if (suppressed) return [];
@@ -146,7 +155,7 @@ export function chooseMarkers({ you, boss, squad, minions, cam, view, suppressed
   const g = border(view ? view.w : cam.vw, view ? view.h : cam.vh);
   if (!g) return [];
   const v = { w: g.vw, h: g.vh };
-  const at = (x, y) => toScreen(cam, v, x, y);
+  const at = (x, y) => { const q = toScreen(cam, v, x, y); return { x: q.x, y: v.h / 2 + (q.y - v.h / 2) * Y_K }; };
   const off = (q) => finite(q.x) && finite(q.y) && away(g, q.x, q.y);
   const out = [];
   const add = (kind, q, color, extra) => out.push({ kind, x: q.x, y: q.y, color, label: null, gold: false, pulse: false, ...extra });

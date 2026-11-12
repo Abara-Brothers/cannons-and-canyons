@@ -20,9 +20,15 @@
 // Pixel checks need a deterministic raster, so Chrome runs with the GPU and
 // the accelerated 2D canvas off: software raster gives the same pixels for the
 // same drawing on every run on one machine (as Plan P found).
+//
+// The art harness (task C8) puts the game's copy of the approved art and the
+// frozen hand-off side by side in one page, so a suite can hold the two to
+// the same pixels: the page's own window has public/wb/art/*.js, loaded by URL
+// from the server as the game loads them, and window.APPROVED is a same-origin
+// iframe running test/fixtures/wb-approved/*.js, the bytes the owner approved.
 import { spawn } from 'node:child_process';
 import net from 'node:net';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -197,4 +203,63 @@ export const pixelHash = (cdp, canvasExpr) => cdp.ev(`(() => {
   let lit = 0;
   for (let i = 3; i < d.length; i += 4) if (d[i]) lit++;
   return { w: c.width, h: c.height, hash: (h >>> 0).toString(16).padStart(8, '0'), lit };
+})()`);
+
+// THE ART HARNESS (task C8). A blank page on the server's own origin (a
+// missing file's 404, plain text, so no game script runs), the game's art
+// scripts loaded into it by URL in the order the game loads them (wb-geom.js
+// first: the arenas' camera clamp reads WB_GEOM, ruling RL-4), and the frozen
+// hand-off's modules in a same-origin srcdoc iframe exposed as
+// window.APPROVED. The frozen files are read here and handed over as script
+// text, so the oracle is exactly the committed bytes. The page's CSP allows
+// only same-origin script files, so CSP is bypassed for this page alone
+// (Page.setBypassCSP): the iframe's scripts are inline by design. The view is
+// w x h CSS px at DPR 1; a suite draws at any DPR by scaling its own canvas.
+export const ART_FILES = Object.freeze(['wb-geom.js', 'wb-kit.js', 'arenas.js']);
+export const APPROVED_FILES = Object.freeze(['wb-geom.js', 'wb-kit.js', 'arenas.js']);
+export async function artHarness(cdp, port, { w = 1000, h = 700 } = {}) {
+  for (const identifier of cdp.scripts.splice(0)) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await cdp.send('Page.setBypassCSP', { enabled: true });
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+  await cdp.ev('window.__oldDoc = true').catch(() => {});
+  await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/__wb_art.txt` });
+  if (!(await cdp.until(`!window.__oldDoc && document.readyState === 'complete'`, 15000))) throw new Error('artHarness: the blank page never loaded');
+  const ok = await cdp.ev(`(async () => {
+    for (const f of ${JSON.stringify(ART_FILES)}) await new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = '/wb/art/' + f; s.onload = res; s.onerror = () => rej(new Error('artHarness: /wb/art/' + f + ' did not load'));
+      document.head.appendChild(s);
+    });
+    return !!(window.WB_GEOM && window.WB_ARENAS && window.WB_ARENA_CAM);
+  })()`);
+  if (!ok) throw new Error('artHarness: the game\'s art scripts set no WB_GEOM / WB_ARENAS / WB_ARENA_CAM');
+  const src = APPROVED_FILES.map((f) => readFileSync(join(ROOT, 'test', 'fixtures', 'wb-approved', f), 'utf8'));
+  const ok2 = await cdp.ev(`(async () => {
+    const f = document.createElement('iframe');
+    f.style.cssText = 'position:absolute;left:0;top:0;width:10px;height:10px;border:0;visibility:hidden';
+    const loaded = new Promise((res) => { f.onload = res; });
+    f.srcdoc = '<!doctype html><meta charset="utf-8"><title>approved</title><body></body>';
+    document.body.appendChild(f);
+    await loaded;
+    const d = f.contentDocument;
+    for (const text of ${JSON.stringify(src)}) { const s = d.createElement('script'); s.textContent = text; d.head.appendChild(s); }
+    window.APPROVED = f.contentWindow;
+    return !!(window.APPROVED.WB_GEOM && window.APPROVED.WB_ARENAS && window.APPROVED.WB_ARENA_CAM) && window.APPROVED.WB_ARENAS !== window.WB_ARENAS;
+  })()`);
+  if (!ok2) throw new Error('artHarness: the frozen hand-off did not load in the iframe');
+}
+
+// How two canvases of one size differ: the number of pixels whose RGBA
+// differs at all, and the largest difference in any one channel.
+export const pixelDiff = (cdp, exprA, exprB) => cdp.ev(`(() => {
+  const a = ${exprA}, b = ${exprB};
+  if (a.width !== b.width || a.height !== b.height) throw new Error('pixelDiff: ' + a.width + 'x' + a.height + ' against ' + b.width + 'x' + b.height);
+  const p = a.getContext('2d').getImageData(0, 0, a.width, a.height).data, q = b.getContext('2d').getImageData(0, 0, b.width, b.height).data;
+  let count = 0, maxDelta = 0;
+  for (let i = 0; i < p.length; i += 4) {
+    let px = 0;
+    for (let c = 0; c < 4; c++) { const d = Math.abs(p[i + c] - q[i + c]); if (d) { px = 1; if (d > maxDelta) maxDelta = d; } }
+    count += px;
+  }
+  return { count, maxDelta };
 })()`);
