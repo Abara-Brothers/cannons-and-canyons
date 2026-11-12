@@ -38,11 +38,16 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { CHROME, ROOT, hasChrome, startServer, openChrome, artHarness, pixelDiff } from './fixtures/wb-page.mjs';
 import { baseTerrain, laneX, inGap, groundY01 } from '../public/wb/arena-ground.js';
 import * as CAM from '../public/wb/wb-camera.js';
 import { chooseMarkers, layoutMarkers } from '../public/wb/wb-markers.js';
-import { WB_W, WB_H, WB_FX, WB_FW, BOSS_X, LEVELS, BOSSES } from '../public/wb/wb-const.js';
+import { WB_W, WB_H, WB_FX, WB_FW, BOSS_X, LEVELS, BOSSES, ENTRANCE_MS, MERGE_MS, TRANSITION_MS } from '../public/wb/wb-const.js';
+import { PARTS as SCRIPT_PARTS, createScript, applyRecord, artPoseAt } from '../public/wb/boss-script.js';
+import { bossCirclesAt } from '../public/wb/shot-state.js';
+import { WEAPONS, BOSSES as SB } from '../server/worldboss/bosses.js';
 import { TANK_HW } from '../public/game-core.js';
 
 const RUN_MS = 900000;
@@ -198,6 +203,98 @@ if (want('c8')) {
       }
     }
     assert.ok(frames === 5000 && trips === 8000 && marks >= 5000 && fr === 7200, `the cases: ${frames} framings, ${trips} trips, ${marks} markers, ${fr} boss framings`);
+  });
+}
+
+// ---- c10: the bosses (task C10) -------------------------------------------------------
+// WHY c10 EXISTS. The owner approved the five bosses in Plan P's preview (gate G1); the
+// fight draws the game's own copies (public/wb/art/boss-<id>.js: the hand-off's bytes plus
+// Plan C's marked edits a-f), fed by the boss script's poses instead of the preview's demo
+// loops, and the server tests shells against circles generated from those same pixels
+// (public/wb/hit-volumes.js). c10 holds each copy to the frozen hand-off where nothing was
+// meant to change (every approved path, hash for hash), holds the edits to what they promise
+// (the script's pose draws the approved body; the attacks by the server's weapon ids; no
+// demo tanks, shells or text in the game paths; the cinema framed whole; one flash request,
+// none drawn; particles thinned by the detail level, burst for burst), and holds the hit
+// volumes and the cinema floor to the pixels (hitshapes --check, zmin, the cover).
+// Bosses join C10_PORTED as their port lands (C10a Cratermaw; C10b-e the other four); until
+// then their game copy must be the hand-off's bytes.
+const C10_ALL = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
+const C10_PORTED = ['cratermaw'];
+// the hand-off record's sha1s (.superpowers/sdd3/wb-preview/shared/handoff.json, approved
+// 2026-11-12): the frozen copies must be exactly these bytes
+const C10_SHA1 = {
+  cratermaw: '14d7e12f5a020f37ad3ef48c40ad7051bea5a0ab',
+  scorpion: '530b11f94f683088492271ced12e66a9c8eef424',
+  hydra: 'adce8b9d632dfa7f564fb5ce30aa605102c1eff8',
+  stormwing: '701416ba250a42ed8a7ee3588f845491fda25339',
+  warden: 'a9e54911bec31ba71cdf703716a2a5bb12d702ce',
+};
+const sha1 = (rel) => createHash('sha1').update(readFileSync(join(ROOT, rel))).digest('hex');
+// every weapon id the server can name for a boss: its phases', its mega form's, its minion's
+const weaponIds = (b) => [...new Set([1, 2, 3].flatMap((p) => SB[b].phases[p].map((w) => w.w)).concat(SB[b].mega.map((w) => w.w), ['minion_' + SB[b].minion.id]))];
+const C10_OPEN = 1000000, C10_START = C10_OPEN + ENTRANCE_MS;
+// One fight that reaches a weapon: size M, the weapon's phase (or the merge, for a mega weapon), one
+// attack at x01 0.3 with its markers laid as the server lays them (attacks.js markersFor), and a
+// tracked weapon's lock. A minion's attack has no record of the script's: its P.from is the minion.
+function c10Fight(boss, weapon) {
+  const recs = [{ kind: 'size', size: 'M', at: C10_OPEN }];
+  let t = C10_START + 1000;
+  if (weapon.startsWith('minion_')) return { recs, a: { id: 1, weapon, t0: t, markerAt: t, impactAt: t + 3000, markers: [], seed: 5, targets: [] }, from: { x01: 0.3, face: 1 } };
+  const W = WEAPONS[weapon], x = WB_FX + 0.3 * WB_FW, phase = [1, 2, 3].find((p) => SB[boss].phases[p].some((w) => w.w === weapon));
+  if (phase > 1) { recs.push({ kind: 'phase', phase, at: t }); t += TRANSITION_MS + 1000; }
+  if (!phase) { recs.push({ kind: 'mega', at: t }); t += MERGE_MS + 1500; }
+  const markers = W.marker === 'strip' ? [{ k: 'strip', x0: x - W.len / 2, x1: x + W.len / 2 }]
+    : W.marker === 'beam' ? [{ k: 'beam', x, w: W.w }]
+      : W.landX ? [{ k: 'circle', x: W.landX.reduce((p, q) => (Math.abs(q - x) < Math.abs(p - x) ? q : p)), r: W.r }]
+        : Array.from({ length: W.count ? W.count[0] : 1 }, (_, i) => ({ k: 'circle', x: x + [0, -1.2, 1.2][i % 3] * W.r, r: W.r }));
+  const a = { id: 1, weapon, t0: t, markerAt: t, impactAt: t + W.leadMs, markers, seed: 5, targets: ['aa'] };
+  recs.push({ kind: 'atk', a });
+  if (!W.track) return { recs, a };
+  const lockAt = t + W.track.followMs, locked = { ...a, track: [{ h: 'aa', lockAt }], lockAt };
+  a.track = locked.track;
+  recs.push({ kind: 'atk', a: locked });
+  return { recs, a: locked };
+}
+if (want('c10')) {
+  await t('c10 the frozen bosses are the hand-off\'s bytes', () => {
+    for (const id of C10_ALL) {
+      assert.equal(sha1(`test/fixtures/wb-approved/boss-${id}.js`), C10_SHA1[id], `test/fixtures/wb-approved/boss-${id}.js is not the approved hand-off's bytes`);
+      if (!C10_PORTED.includes(id)) assert.equal(sha1(`public/wb/art/boss-${id}.js`), C10_SHA1[id], `public/wb/art/boss-${id}.js changed before its port (C10b-e)`);
+    }
+  });
+
+  await t('c10 the ported bosses record no poses (WB_POSE_PROBE removed)', () => {
+    for (const id of C10_PORTED) {
+      // edit f: the preview's pose probe pushed every pose the boss drew; the game copy pushes none
+      const n = (readFileSync(join(ROOT, `public/wb/art/boss-${id}.js`), 'utf8').match(/WB_POSE_PROBE\s*\.\s*push|WB_POSE_PROBE\s*\[/g) || []).length;
+      assert.equal(n, 0, `public/wb/art/boss-${id}.js still records poses into WB_POSE_PROBE (${n} places; edit f)`);
+    }
+  });
+
+  await t('c10 attacks are keyed by the server\'s weapon ids', () => {
+    for (const id of C10_PORTED) {
+      const B = classic([`public/wb/art/boss-${id}.js`]).WB_BOSSES[id], ids = weaponIds(id);
+      assert.deepEqual(Object.keys(B.attacks).sort(), ids.slice().sort(), `${id}: attacks has ${Object.keys(B.attacks).join(', ')}, the server names ${ids.join(', ')}`);
+      for (const w of ids) {
+        assert.equal(typeof B.attacks[w].draw, 'function', `${id} attacks.${w}.draw`);
+        assert.ok(B.attacks[w].release >= 0 && B.attacks[w].release <= 1, `${id} attacks.${w}.release is ${B.attacks[w].release}, a fraction of the lead`);
+      }
+    }
+  });
+
+  await t('c10 one flash request, at 2.8 s of the finale', () => {
+    for (const id of C10_PORTED) {
+      const B = classic([`public/wb/art/boss-${id}.js`]).WB_BOSSES[id];
+      for (const k of ['finaleBeats', 'finaleBeatsMega']) {
+        const fl = B[k].filter((b) => b.flash > 0);
+        assert.equal(fl.length, 1, `${id} ${k}: ${fl.length} flash requests`);
+        const at = fl[0].t / B.finaleLength;
+        assert.ok(at >= 0.69 && at <= 0.71, `${id} ${k}: the flash at k ${at}`);
+        assert.ok(B[k].every((b) => !(b.shake > 14)), `${id} ${k}: a shake over 14`);
+      }
+      for (const k of ['entranceBeats', 'escapeBeats', 'escapeBeatsMega']) assert.ok(B[k].every((b) => !(b.flash > 0)), `${id} ${k} asks for a flash`);
+    }
   });
 }
 
@@ -699,6 +796,612 @@ if (want('c8')) {
         for (const x of ['-1', '0.5', '2']) assert.equal(r.inc[x], r.full[x], `${id} camera ${x}: craters dug one by one draw ${r.inc[x]}, all at once ${r.full[x]}`);
       }
       assert.deepEqual(cdp.errors, [], 'page errors');
+    });
+  } finally { cdp.close(); srv.stop(); }
+}
+
+// The c10 page helpers, installed once per page as window.C10 (sent as source text). 'game'
+// draws with the game's copy (this window), 'appr' with the frozen hand-off (the APPROVED
+// iframe). Every canvas is made here.
+function pageLib10(cfg) {
+  const { WFW, WH, OPEN } = cfg;
+  const SIDES = { game: window, appr: window.APPROVED };
+  const CV = { game: document.createElement('canvas'), appr: window.APPROVED.document.createElement('canvas') };
+  const L = { CV, POSES: {} };
+  const ctxOf = (side, w, h) => {
+    const c = CV[side];
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.reset();
+    return g;
+  };
+  const data = (side) => { const c = CV[side]; return c.getContext('2d').getImageData(0, 0, c.width, c.height).data; };
+  const hash = (side) => { const d = data(side); let h = 0x811c9dc5; for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(16).padStart(8, '0'); };
+  const Bof = (side, id) => SIDES[side].WB_BOSSES[id];
+  const same = (draw) => { const hs = {}; for (const side of ['game', 'appr']) { draw(side); hs[side] = hash(side); } return hs.game === hs.appr; };
+  L.load = async () => {
+    L.SCRIPT = await import('/wb/boss-script.js');
+    L.GROUND = await import('/wb/arena-ground.js');
+    L.CAM = await import('/wb/wb-camera.js');
+    try { L.HIT = (await import('/wb/hit-volumes.js')).HIT; } catch (e) { L.HIT = null; }
+    return true;
+  };
+  // the approved frame's projection (874 x 402, U), the script's frame fractions onto it
+  const PF = (w, h) => ({ x: (x01) => x01 * w, y: (y01) => y01 * h, u: Math.min(0.08 * h, 0.0368 * w) });
+  // the script header's drawing-side rule for a Cratermaw-shaped pose (boss-script.js, ruling C10-N2), read
+  // here on its own: x = x01 w, groundY = groundY01 h, u, alt x u, hp 1, reduced
+  const conv = (a, P, red) => {
+    const s = {};
+    for (const k of Object.keys(a)) if (k !== 'x01' && k !== 'groundY01') s[k] = a[k];
+    s.x = P.x(a.x01); s.groundY = P.y(a.groundY01); s.u = P.u;
+    if (a.alt !== undefined) s.alt = a.alt * P.u;
+    s.hp = 1; s.reduced = !!red;
+    return s;
+  };
+
+  // ---- the hand-off's paths, unchanged ----
+  L.scenes = (id, view, ts, red, ground) => {
+    const bad = [];
+    for (const t of ts) {
+      const ok = same((side) => {
+        const g = ctxOf(side, 874, 402), o = { reduced: red };
+        if (ground) o.ground = SIDES[side].WB_ARENAS[Bof(side, id).arena].ground;
+        Bof(side, id).scene(g, 874, 402, t, view, o);
+      });
+      if (!ok) bad.push(t);
+    }
+    return { n: ts.length, bad };
+  };
+  // the approved scenes' own poses (the frozen copy's WB_POSE_PROBE, which the game's copy no longer has)
+  L.probe = (id, view, ts) => {
+    const W = window.APPROVED, B = Bof('appr', id), g = ctxOf('appr', 874, 402);
+    W.WB_POSE_PROBE = [];
+    let got;
+    try { for (const t of ts) B.scene(g, 874, 402, t, view, {}); } finally { got = W.WB_POSE_PROBE; delete W.WB_POSE_PROBE; }
+    (L.POSES[id] = L.POSES[id] || []).push(...got.filter((e) => e.id === id));
+    return got.length;
+  };
+  L.bodies = (id) => {
+    const bad = [];
+    let n = 0;
+    for (const e of L.POSES[id]) for (const red of [false, true]) {
+      const s = Object.assign({}, e.s, { reduced: red });
+      n++;
+      if (!same((side) => { const B = Bof(side, id); (e.mega ? B.drawMega : B.draw)(ctxOf(side, 874, 402), s); })) bad.push({ mega: e.mega, t: e.s.t, red });
+    }
+    // the minion, as the approved scenes pose it
+    for (const face of [-1, 1]) for (const act of ['move', 'attack']) for (const t of [0, 1.3, 4.7]) for (const red of [false, true]) {
+      const s = { t, x: 300 + 200 * face, groundY: 330, u: 32.16, face, act, hp: t > 4 ? 0.4 : 1, phase: 2, reduced: red, pitch: act === 'attack' ? -0.07 : 0 };
+      n++;
+      if (!same((side) => Bof(side, id).drawMinion(ctxOf(side, 874, 402), s))) bad.push({ minion: true, face, act, t, red });
+    }
+    return { n, bad };
+  };
+  L.fusions = (id, ts) => {
+    const bad = [];
+    for (const t of ts) for (const o of [{}, { game: true }, { reduced: true }, { game: true, reduced: true }]) {
+      if (!same((side) => Bof(side, id).fusion(ctxOf(side, 874, 402), 874, 402, t, Object.assign({}, o)))) bad.push({ t, o });
+    }
+    return { n: ts.length * 4, bad };
+  };
+  L.cines = (id, step) => {
+    const bad = [];
+    let n = 0;
+    const picks = [], P = L.POSES[id];
+    for (const mega of [false, true]) { const l = P.filter((e) => e.mega === mega); for (let i = 0; i < 4; i++) picks.push(l[Math.floor(i * l.length / 4)]); }
+    for (const e of picks) for (const kind of ['entrance', 'finale', 'escape']) for (const red of [false, true]) for (let k = 0; k <= 1 + 1e-9; k += step) {
+      const s = Object.assign({}, e.s, { reduced: red });
+      n++;
+      if (!same((side) => Bof(side, id)[kind](ctxOf(side, 874, 402), s, k))) bad.push({ kind, mega: e.mega, red, k });
+    }
+    return { n, bad };
+  };
+
+  // ---- the boss script's pose draws the approved body ----
+  L.fromScript = (id, list) => {
+    const P = PF(874, 402), bad = [];
+    for (const a of list) {
+      const ok = same((side) => {
+        const g = ctxOf(side, 874, 402), B = Bof(side, id);
+        if (side === 'game') (a.mega ? B.drawMega : B.draw)(g, { game: true, pose: a, P });
+        else (a.mega ? B.drawMega : B.draw)(g, conv(a, P, false));
+      });
+      if (!ok) bad.push({ t: a.t, size: a.size, mega: !!a.mega });
+    }
+    return { n: list.length, bad };
+  };
+  // the renderers through s.game: the same pixels as the approved renderer given the converted pose
+  L.cinesFromScript = (id, list, step) => {
+    const P = PF(874, 402), bad = [];
+    let n = 0;
+    for (const a of list) for (const kind of ['entrance', 'finale', 'escape']) for (let k = 0; k <= 1 + 1e-9; k += step) {
+      n++;
+      const ok = same((side) => {
+        const g = ctxOf(side, 874, 402), B = Bof(side, id);
+        if (side === 'game') B[kind](g, { game: true, pose: a, P }, k); else B[kind](g, conv(a, P, false), k);
+      });
+      if (!ok) bad.push({ kind, k, mega: !!a.mega });
+    }
+    return { n, bad };
+  };
+
+  // ---- the attacks, DERIVED from a record the script also reads ----
+  L.attack = (id, recs, a, from, arena) => {
+    const w = 874, h = 402, B = Bof('game', id), A = B.attacks[a.weapon];
+    const s = L.SCRIPT.createScript({ bossId: id, seed: 7, openAt: OPEN });
+    for (const r of recs) L.SCRIPT.applyRecord(s, r);
+    const Tk = (a.impactAt - a.t0) / 1000, F = PF(w, h);
+    const fr = from || L.SCRIPT.artPoseAt(s, a.t0 + A.release * (a.impactAt - a.t0));
+    const P = (layer) => ({ x: F.x, y: F.y, u: F.u, ground: (x01) => L.GROUND.groundY01(arena, x01), from: fr, layer, reduced: false, quality: 2, at: (kk) => L.SCRIPT.artPoseAt(s, a.t0 + kk * 1000) });
+    const cols = new Uint8Array(w);
+    let frames = 0;
+    for (let i = 0, k = 0; k <= Tk + 2.5; i++, k = i * 0.05) {
+      const g = ctxOf('game', w, h);
+      for (const layer of ['back', 'front']) A.draw(g, a, k, P(layer));
+      const d = data('game');
+      let any = 0;
+      for (let p = 0, j = 3; p < w * h; p++, j += 4) if (d[j] > 8) { cols[p % w] = 1; any = 1; }
+      frames += any;
+    }
+    const runs = [];
+    for (let x = 0; x < w; x++) if (cols[x] && (x === 0 || !cols[x - 1])) { let e = x; while (e + 1 < w && cols[e + 1]) e++; runs.push([x, e + 1]); }
+    return { runs, frames, u: F.u };
+  };
+  // the spy: text and demo tanks drawn by the game's copy (this window) while it is on
+  let SPY = null;
+  L.spyOn = () => {
+    const C2 = CanvasRenderingContext2D.prototype, of = C2.fillText, os = C2.strokeText, ot = window.WB_drawTank;
+    const n = { fillText: 0, strokeText: 0, WB_drawTank: 0 };
+    C2.fillText = function () { n.fillText++; return of.apply(this, arguments); };
+    C2.strokeText = function () { n.strokeText++; return os.apply(this, arguments); };
+    window.WB_drawTank = function () { n.WB_drawTank++; return ot.apply(this, arguments); };
+    SPY = { n, off: () => { C2.fillText = of; C2.strokeText = os; window.WB_drawTank = ot; } };
+    return typeof ot === 'function';
+  };
+  L.spyOff = () => { const r = SPY.n; SPY.off(); SPY = null; return r; };
+  L.gamePaths = (id, list, step) => {
+    const P = PF(874, 402), B = Bof('game', id);
+    for (const a of list) {
+      (a.mega ? B.drawMega : B.draw)(ctxOf('game', 874, 402), { game: true, pose: a, P });
+      for (const kind of ['entrance', 'finale', 'escape']) for (let k = 0; k <= 1 + 1e-9; k += step) B[kind](ctxOf('game', 874, 402), { game: true, pose: a, P }, k);
+    }
+    for (const face of [-1, 1]) B.drawMinion(ctxOf('game', 874, 402), { t: 1, x: 400, groundY: 330, u: P.u, face, act: 'attack', hp: 1, phase: 2 });
+    for (let t = 0; t <= 6; t += 0.25) B.fusion(ctxOf('game', 874, 402), 874, 402, t, { game: true });
+    return true;
+  };
+
+  // ---- the cinema under the camera's boss framing ----
+  // the bounding box of what is drawn (alpha > 8) on the game canvas: [x0, x1, y0, y1] in canvas px, or null
+  const bbox = (w, h) => {
+    const d = data('game');
+    let x0 = w, x1 = -1, y0 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) {
+      const row = y * w * 4;
+      let a = -1, b = -1;
+      for (let x = 0; x < w; x++) if (d[row + x * 4 + 3] > 8) { a = x; break; }
+      if (a < 0) continue;
+      for (let x = w - 1; x >= a; x--) if (d[row + x * 4 + 3] > 8) { b = x; break; }
+      if (y0 < 0) y0 = y;
+      y1 = y; if (a < x0) x0 = a; if (b > x1) x1 = b;
+    }
+    return y0 < 0 ? null : [x0, x1 + 1, y0, y1 + 1];
+  };
+  const WIN = { entrance: [0.5, 1], finale: [0, 0.7], escape: [0, 0.5] };   // what animBounds reaches over
+  L.cinema = (id, a, vw, vh, size, kinds) => {
+    const B = Bof('game', id), F = window.WB_GEOM.fitFrame(vw, vh), mx = Math.round(vw * 0.25), my = Math.round(vh * 0.5), cw = vw + 2 * mx, ch = vh + 2 * my;
+    const out = { kinds: {} };
+    for (const kind of kinds) {
+      const b = B.animBounds(kind, size, !!a.mega);
+      const c = L.CAM.bossFraming({ anchor: { x01: a.x01, y01: a.groundY01 }, bounds: b, fw: F.fw, fh: F.fh, U: F.U, vw, vh, zBase: 1 });
+      const P = { x: (x01) => F.ox + F.fw / 2 + (x01 - c.x) * F.fw * c.z, y: (y01) => F.oy + F.fh / 2 + (y01 - c.y) * F.fh * c.z, u: F.U * c.z };
+      const ax = P.x(a.x01), ay = P.y(a.groundY01), box = [ax - b.l * P.u, ax + b.r * P.u, ay - b.top * P.u];
+      const r = { c, F: { fw: F.fw, fh: F.fh, ox: F.ox, oy: F.oy, U: F.U }, body: [], full: [], frames: 0 };
+      const [k0, k1] = WIN[kind];
+      for (let i = 0, k = k0; k <= k1 + 1e-9; i++, k = k0 + i * 0.1 / B[kind + 'Length']) {
+        for (const fx of [false, true]) {
+          window.WB_ANIM_FX = fx ? undefined : false;
+          try {
+            const g = ctxOf('game', cw, ch);
+            g.setTransform(1, 0, 0, 1, mx, my);
+            B[kind](g, { game: true, pose: a, P }, k);
+          } finally { delete window.WB_ANIM_FX; }
+          const q = bbox(cw, ch);
+          if (!q) continue;
+          const v = [q[0] - mx, q[1] - mx, q[2] - my, q[3] - my];
+          if (!fx) { r.frames++; if (v[0] < -1 || v[1] > vw + 1 || v[2] < -1 || v[3] > vh + 1) r.body.push({ k: +k.toFixed(4), box: v.map(Math.round) }); }
+          else if (v[0] < box[0] - 1 || v[1] > box[1] + 1 || v[2] < box[2] - 1) r.full.push({ k: +k.toFixed(4), box: v.map(Math.round), reach: box.map(Math.round) });
+        }
+      }
+      out.kinds[kind] = r;
+    }
+    return out;
+  };
+
+  // ---- comfort: whites, light and the reduced sequences' changes ----
+  const LUT = new Float32Array(256);
+  for (let i = 0; i < 256; i++) { const v = i / 255; LUT[i] = v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+  L.sequence = (id, a, kind, red, fps) => {
+    const B = Bof('game', id), w = 874, h = 402, P = PF(w, h), len = B[kind + 'Length'], n = Math.round(len * fps);
+    const frames = [];
+    for (let f = 0; f <= n; f++) {
+      const k = f / n, g = ctxOf('game', w, h);
+      g.fillStyle = '#05070f'; g.fillRect(0, 0, w, h);
+      B[kind](g, { game: true, pose: a, P, reduced: red }, k);
+      const d = data('game');
+      let whites = 0, lum = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i] === 255 && d[i + 1] === 255 && d[i + 2] === 255) whites++;
+        lum += 0.2126 * LUT[d[i]] + 0.7152 * LUT[d[i + 1]] + 0.0722 * LUT[d[i + 2]];
+      }
+      frames.push({ k, whites, lum: lum / (w * h) });
+    }
+    return frames;
+  };
+  // Plan P's approved reduced-motion rule (P12 'reduced'): under s.reduced the union box of everything drawn
+  // over the animation stays inside the start pose's box (the landing pose's, for an entrance) grown by 0.5 u
+  L.reducedBox = (id, a, kind, fps) => {
+    const B = Bof('game', id), w = 874, h = 402, P = PF(w, h), mx = 437, my = 402, cw = w + 2 * mx, ch = h + 2 * my, n = Math.round(B[kind + 'Length'] * fps);
+    const frame = (k) => { const g = ctxOf('game', cw, ch); g.setTransform(1, 0, 0, 1, mx, my); B[kind](g, { game: true, pose: a, P, reduced: true }, k); return bbox(cw, ch); };
+    const b0 = frame(kind === 'entrance' ? 1 : 0);
+    let U = null;
+    for (let f = 0; f <= n; f++) { const q = frame(f / n); if (q) U = U ? [Math.min(U[0], q[0]), Math.max(U[1], q[1]), Math.min(U[2], q[2]), Math.max(U[3], q[3])] : q; }
+    return { b0, U, u: P.u, cw, ch };
+  };
+
+  // ---- the finale's particles at each detail level (ruling C10-N5) ----
+  L.tally = (id, a, ks, cines) => {
+    const B = Bof('game', id), P = PF(874, 402), out = [];
+    for (const k of ks) {
+      const row = { k, by: {} };
+      for (const cine of cines) {
+        window.WB_ANIM_TALLY = [];
+        let r;
+        try { r = B.finale(ctxOf('game', 874, 402), { game: true, pose: a, P, cine }, k); } finally { row.by[cine] = { particles: r ? r.particles : null, bursts: window.WB_ANIM_TALLY }; delete window.WB_ANIM_TALLY; }
+      }
+      out.push(row);
+    }
+    return out;
+  };
+  // s.cine 0.35 / 0.6 draw exactly what s.quality 0 / 1 draw
+  L.cineIsQuality = (id, a, ks) => {
+    const B = Bof('game', id), P = PF(874, 402), bad = [];
+    for (const k of ks) for (const [cine, q] of [[0.35, 0], [0.6, 1], [1, 2]]) {
+      B.finale(ctxOf('game', 874, 402), { game: true, pose: a, P, cine }, k); const h1 = hash('game');
+      B.finale(ctxOf('game', 874, 402), { game: true, pose: a, P, quality: q }, k); const h2 = hash('game');
+      if (h1 !== h2) bad.push({ k, cine });
+    }
+    return bad;
+  };
+
+  // ---- the hit volumes against the pixels ----
+  // One frame: every part drawn alone in the world (s.qaPart, s.qaWorld) at SC world units a pixel, the
+  // pose's ground point at (GX, GY); the circles given (world units from WB_FX, placed by shot-state's
+  // bossCirclesAt from poseAt's parts) or, for a synthesized key, placed here from the frame the module
+  // drew the part in. Per part: [circle px, circle px on any part, part px, part px under a circle, thick
+  // part px, thick part px under a circle]; thick as hitshapes has it (within R_MIN of a pixel whose
+  // R_MIN + 0.5 disk is all part).
+  const CW = cfg.CW, CH = cfg.CH, GX = cfg.GX, GY = cfg.GY, SC = cfg.SC, N = CW * CH;
+  const cvh = document.createElement('canvas'); cvh.width = CW; cvh.height = CH;
+  const gh = cvh.getContext('2d', { willReadFrequently: true });
+  const RM = 0.075 * cfg.U / SC, ER = [], DI = [];
+  for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const d2 = dx * dx + dy * dy; if (d2 < (RM + 0.5) * (RM + 0.5)) ER.push(dy * CW + dx); if (d2 <= RM * RM) DI.push(dy * CW + dx); }
+  const solid = {}, all = new Uint8Array(N), cir = new Uint8Array(N), cirP = new Uint8Array(N), cen = new Uint8Array(N), thick = new Uint8Array(N);
+  const PW = { x: (x01) => x01 * WFW, y: (y01) => y01 * WH, u: cfg.U };
+  L.cover = (id, a, parts, circles, size, key) => {
+    const B = Bof('game', id), tx = GX - a.x01 * WFW / SC, ty = GY - a.groundY01 * WH / SC, qa = {};
+    all.fill(0);
+    for (const p of parts) {
+      gh.setTransform(1, 0, 0, 1, 0, 0); gh.clearRect(0, 0, CW, CH);
+      gh.setTransform(1 / SC, 0, 0, 1 / SC, tx, ty);
+      const s = { game: true, pose: a, P: PW, qaPart: p, qaWorld: true };
+      qa[p] = (a.mega ? B.drawMega(gh, s) : B.draw(gh, s)).qa;
+      const d = gh.getImageData(0, 0, CW, CH).data, m = solid[p] || (solid[p] = new Uint8Array(N));
+      for (let i = 0, j = 3; i < N; i++, j += 4) { m[i] = d[j] >= 128 ? 1 : 0; if (m[i]) all[i] = 1; }
+      for (let x = 0; x < CW; x++) if (m[x] || m[(CH - 1) * CW + x]) throw new Error(`${id} ${key} ${p}: drawn to the measuring canvas's edge`);
+      for (let y = 0; y < CH; y++) if (m[y * CW] || m[y * CW + CW - 1]) throw new Error(`${id} ${key} ${p}: drawn to the measuring canvas's edge`);
+    }
+    let list = circles;
+    if (!list) {
+      list = [];
+      const T = L.HIT[id][size][key];
+      for (const p of Object.keys(T)) { const f = qa[p], c = T[p], co = Math.cos(f.rot), si = Math.sin(f.rot); for (let k = 0; k + 2 < c.length; k += 3) list.push({ part: p, x: f.x + f.scale * (c[k] * co - c[k + 1] * si), y: f.y + f.scale * (c[k] * si + c[k + 1] * co), r: f.scale * c[k + 2] }); }
+    }
+    const rast = (arr, pred) => {
+      arr.fill(0);
+      for (const c of list) if (pred(c)) {
+        const cx = tx + c.x / SC, cy = ty + c.y / SC, r = c.r / SC, R = Math.ceil(r);
+        for (let y = Math.max(0, Math.floor(cy - R)); y <= Math.min(CH - 1, Math.ceil(cy + R)); y++) for (let x = Math.max(0, Math.floor(cx - R)); x <= Math.min(CW - 1, Math.ceil(cx + R)); x++) {
+          if ((x + 0.5 - cx) * (x + 0.5 - cx) + (y + 0.5 - cy) * (y + 0.5 - cy) <= r * r) arr[y * CW + x] = 1;
+        }
+      }
+    };
+    rast(cir, () => true);
+    const out = {};
+    for (const p of parts) {
+      const m = solid[p];
+      rast(cirP, (c) => c.part === p);
+      let x0 = CW, x1 = -1, y0 = CH, y1 = -1;
+      for (let i = 0; i < N; i++) if (m[i]) { const x = i % CW, y = (i - x) / CW; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      cen.fill(0); thick.fill(0);
+      for (let y = Math.max(3, y0); y <= Math.min(CH - 4, y1); y++) for (let x = Math.max(3, x0); x <= Math.min(CW - 4, x1); x++) { const i = y * CW + x; if (!m[i]) continue; let ok = 1; for (const o of ER) if (!m[i + o]) { ok = 0; break; } cen[i] = ok; }
+      for (let y = Math.max(3, y0); y <= Math.min(CH - 4, y1); y++) for (let x = Math.max(3, x0); x <= Math.min(CW - 4, x1); x++) { const i = y * CW + x; if (!m[i]) continue; for (const o of DI) if (cen[i + o]) { thick[i] = 1; break; } }
+      const v = [0, 0, 0, 0, 0, 0];
+      for (let i = 0; i < N; i++) {
+        if (cirP[i]) { v[0]++; if (all[i]) v[1]++; }
+        if (m[i]) { v[2]++; if (cir[i]) v[3]++; }
+        if (thick[i]) { v[4]++; if (cir[i]) v[5]++; }
+      }
+      out[p] = v;
+    }
+    return out;
+  };
+  window.C10 = L;
+  return true;
+}
+
+if (want('c10')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  const ev = (expr) => cdp.ev(expr);
+  const J = JSON.stringify;
+  const U = Math.min(0.08 * WB_H, 0.0368 * WB_FW);
+  const HS = await import('../tools/worldboss/hitshapes.mjs');
+  const fresh = async () => {
+    await artHarness(cdp, srv.port, { bosses: C10_PORTED, tank: true });
+    await ev(`(${pageLib10.toString()})(${J({ WFW: WB_FW, WH: WB_H, OPEN: C10_OPEN, U, SC: 16, CW: 800, CH: 1000, GX: 400, GY: 700 })})`);
+    await ev('C10.load()');
+  };
+  // the boss script's art poses: the probe views' records at S, M and L (30 of each view's loop) and the mega view's
+  const SAMPLES = Object.fromEntries(C10_PORTED.map((id) => [id, HS.samples(id)]));
+  const probeList = (id, src, size, n) => { const l = SAMPLES[id].out.filter((s) => s.src === src && (size == null || s.size === size)); return Array.from({ length: Math.min(n, l.length) }, (_, i) => l[Math.floor(i * l.length / Math.min(n, l.length))].a); };
+  const scriptPoses = (id, n) => ['p1', 'p2', 'p3'].flatMap((v) => HS.SIZES.flatMap((z) => probeList(id, 'probe ' + v, z, n))).concat(HS.SIZES.flatMap((z) => probeList(id, 'probe mega', z, n)));
+  try {
+    await t('c10 the bosses are the hand-off\'s bosses', async () => {
+      await fresh();
+      const e0 = cdp.errors.length;
+      for (const id of C10_PORTED) {
+        for (const view of ['p1', 'p2', 'p3', 'minion', 'mega']) {
+          const ts = Array.from({ length: 240 }, (_, i) => i / 20);
+          for (const red of [false, true]) {
+            const r = await ev(`C10.scenes(${J(id)}, ${J(view)}, ${J(red ? ts.filter((_, i) => i % 6 === 0) : ts)}, ${red}, false)`);
+            assert.deepEqual(r.bad, [], `${id} scene ${view}${red ? ' reduced' : ''}: the game's frames differ from the hand-off's at t`);
+          }
+          const r = await ev(`C10.scenes(${J(id)}, ${J(view)}, ${J(ts.filter((_, i) => i % 4 === 1))}, false, true)`);
+          assert.deepEqual(r.bad, [], `${id} scene ${view} on its arena's ground: the game's frames differ from the hand-off's at t`);
+          if (view !== 'minion') await ev(`C10.probe(${J(id)}, ${J(view)}, ${J(ts.filter((_, i) => i % 8 === 3))})`);
+        }
+        const b = await ev(`C10.bodies(${J(id)})`);
+        assert.ok(b.n >= 100, `${id}: only ${b.n} bodies compared`);
+        assert.deepEqual(b.bad, [], `${id} draw / drawMega / drawMinion differ from the hand-off's`);
+        const f = await ev(`C10.fusions(${J(id)}, ${J(Array.from({ length: 61 }, (_, i) => i / 10))})`);
+        assert.deepEqual(f.bad, [], `${id} fusion differs from the hand-off's`);
+        const c = await ev(`C10.cines(${J(id)}, ${1 / 24})`);
+        assert.deepEqual(c.bad, [], `${id} entrance / finale / escape differ from the hand-off's`);
+      }
+      assert.deepEqual(cdp.errors.slice(e0), [], 'page errors');
+    });
+
+    await t('c10 the bosses draw from the boss script', async () => {
+      await fresh();
+      for (const id of C10_PORTED) {
+        const list = scriptPoses(id, 30);
+        assert.ok(list.length >= 300, `${id}: only ${list.length} script poses`);
+        const r = await ev(`C10.fromScript(${J(id)}, ${J(list)})`);
+        assert.deepEqual(r.bad.slice(0, 5), [], `${id}: ${r.bad.length} of ${r.n} script poses draw other pixels than the hand-off's draw of the same pose`);
+        const c = await ev(`C10.cinesFromScript(${J(id)}, ${J(scriptPoses(id, 2))}, ${1 / 12})`);
+        assert.deepEqual(c.bad.slice(0, 5), [], `${id}: ${c.bad.length} of ${c.n} cinema frames through s.game differ from the hand-off's`);
+      }
+    });
+
+    await t('c10 attacks draw by the server\'s weapon ids', async () => {
+      await fresh();
+      for (const id of C10_PORTED) {
+        assert.ok(await ev('C10.spyOn()'), 'no WB_drawTank to spy on');
+        let spied;
+        try {
+          for (const w of weaponIds(id)) {
+            const f = c10Fight(id, w), r = await ev(`C10.attack(${J(id)}, ${J(f.recs)}, ${J(f.a)}, ${J(f.from || null)}, ${J(BOSSES[id].arena)})`);
+            assert.ok(r.frames > 0, `${id} ${w}: drew nothing`);
+            const px = (wx) => x01Of(wx) * 874;
+            const want = f.a.markers.length ? f.a.markers.map((m) => (m.k === 'strip' ? [px(Math.min(m.x0, m.x1)), px(Math.max(m.x0, m.x1))] : m.k === 'beam' ? [px(m.x - m.w / 2), px(m.x + m.w / 2)] : [px(m.x - m.r), px(m.x + m.r)]))
+              : [[f.from.x01 * 874 - 3 * r.u, f.from.x01 * 874 + 3 * r.u]];
+            for (const [lo, hi] of want) assert.ok(r.runs.some(([a, b]) => b >= lo - r.u && a <= hi + r.u), `${id} ${w}: nothing drawn near its marker (${lo.toFixed(0)}-${hi.toFixed(0)} px; drawn ${J(r.runs)})`);
+          }
+          await ev(`C10.gamePaths(${J(id)}, ${J(scriptPoses(id, 3))}, ${1 / 8})`);
+        } finally { spied = await ev('C10.spyOff()'); }
+        assert.deepEqual(spied, { fillText: 0, strokeText: 0, WB_drawTank: 0 }, `${id}: the game paths drew text or demo tanks`);
+      }
+      assert.deepEqual(cdp.errors, [], 'page errors');
+    });
+
+    await t('c10 the cinema keeps the boss whole', async () => {
+      await fresh();
+      for (const id of C10_PORTED) {
+        const arena = BOSSES[id].arena, lanes = [-1, 1].flatMap((sd) => Array.from({ length: 25 }, (_, i) => x01Of(laneX(arena, sd, i + 1))));
+        // the entrance lands on the fight's opening pose (the script's at the clock's start, each size); the
+        // finale and the escape start from a fight pose: two of each form, one facing each way, from the probe
+        const starts = [];
+        for (const z of HS.SIZES) {
+          const sc = createScript({ bossId: id, seed: 7, openAt: C10_OPEN });
+          applyRecord(sc, { kind: 'size', size: z, at: C10_OPEN });
+          starts.push([artPoseAt(sc, C10_START + 1), z, ['entrance']]);
+          for (const face of [-1, 1]) { const l = SAMPLES[id].out.filter((s) => s.src === 'probe p1' && s.size === z && s.a.face === face && !s.key.startsWith('burrow')); starts.push([l[Math.floor(l.length / 2)].a, z, ['finale', 'escape']]); }
+        }
+        for (const face of [-1, 1]) { const l = SAMPLES[id].out.filter((s) => s.src === 'probe mega' && s.a.face === face); if (l.length) starts.push([l[Math.floor(l.length / 2)].a, 'L', ['finale', 'escape']]); }
+        assert.ok(starts.length >= 10, `${id}: ${starts.length} start poses`);
+        let frames = 0;
+        const over = {}, below = {};
+        for (const [vw, vh] of [[750, 238], [874, 402], [667, 375]]) for (const [a, z, kinds] of starts) {
+          const r = await ev(`C10.cinema(${J(id)}, ${J(a)}, ${vw}, ${vh}, ${J(z)}, ${J(kinds)})`);
+          for (const [kind, q] of Object.entries(r.kinds)) {
+            const at = `${id} ${kind} ${a.mega ? 'mega' : z} facing ${a.face} at ${vw}x${vh}`;
+            frames += q.frames;
+            assert.ok(q.frames > 0, `${at}: the body drew nothing`);
+            // the boss's sides and top inside the view, as bossFraming frames them from animBounds; its lowest
+            // point is reported below (bossFraming keeps the ground to 0.80 of the frame, animBounds has no bottom)
+            const out = q.body.filter((f) => f.box[0] < -1 || f.box[1] > vw + 1 || f.box[2] < -1);
+            assert.deepEqual(out.slice(0, 3), [], `${at}: the body leaves the view at a side or the top (${out.length} frames)`);
+            for (const f of q.body) { const o = f.box[3] - vh; if (o > 1) { const b = below[kind] || (below[kind] = { o: 0, n: 0, at: '' }); b.n++; if (o > b.o) { b.o = o; b.at = `${at} k ${f.k}`; } } }
+            for (const f of q.full) { const o = Math.max(f.reach[0] - f.box[0], f.box[1] - f.reach[1], f.reach[2] - f.box[2]) / (q.F.U * q.c.z); if (!over[kind] || o > over[kind].o) over[kind] = { o, at: `${at} k ${f.k}` }; }
+            // every tank at its lane, where the framing shows it, stands whole inside the view
+            const X = (x01) => q.F.ox + q.F.fw / 2 + (x01 - q.c.x) * q.F.fw * q.c.z, Y = (y01) => q.F.oy + q.F.fh / 2 + (y01 - q.c.y) * q.F.fh * q.c.z;
+            for (const x01 of lanes) {
+              const x = X(x01);
+              if (x < 0 || x > vw) continue;
+              const gy = Y(groundY01(arena, x01));
+              assert.ok(gy <= vh + 0.5 && gy - q.F.U * q.c.z >= -0.5, `${at}: the tank at x01 ${x01.toFixed(3)} is cut (ground at ${gy.toFixed(1)} px, height ${(q.F.U * q.c.z).toFixed(1)} px)`);
+            }
+          }
+        }
+        assert.ok(frames > 1000, `${id}: only ${frames} cinema frames checked`);
+        // what the effects draw past animBounds (the approved reach, measured on the preview's own start poses):
+        // for C12's framing, not a failure (the boss itself stays in view above)
+        for (const [kind, v] of Object.entries(over)) console.log(`    c10 ${id} ${kind}: the effects reach ${v.o.toFixed(2)} tank heights past animBounds at most (${v.at})`);
+        for (const [kind, v] of Object.entries(below)) console.log(`    c10 ${id} ${kind}: the body reaches below the view's bottom in ${v.n} frames, by ${v.o} px at most (${v.at})`);
+      }
+    });
+
+    await t('c10 one flash at 2.8 s, only with motion', async () => {
+      await fresh();
+      // a WCAG-style flash count over the whole frame (c8 comfort's rule): onsets in any 1 s
+      const onsets = (lum, fps) => {
+        const on = [];
+        let dir = 0, ext = lum[0], lo = lum[0], hi = lum[0];
+        lum.forEach((v, f) => {
+          if (dir === 0) { lo = Math.min(lo, v); hi = Math.max(hi, v); if (hi - lo >= 0.1 && lo < 0.8) { dir = v >= hi ? 1 : -1; ext = v; if (dir > 0) on.push(f / fps); } }
+          else if (dir > 0) { if (v > ext) ext = v; else if (ext - v >= 0.1 && v < 0.8) { dir = -1; ext = v; } }
+          else if (v < ext) ext = v; else if (v - ext >= 0.1 && ext < 0.8) { dir = 1; ext = v; on.push(f / fps); }
+        });
+        let worst = 0;
+        for (let i = 0; i < on.length; i++) { let n = 0; for (let j = i; j < on.length && on[j] - on[i] < 1; j++) n++; worst = Math.max(worst, n); }
+        return worst;
+      };
+      for (const id of C10_PORTED) {
+        const M = probeList(id, 'probe p1', 'M', 1)[0], MG = probeList(id, 'probe mega', null, 1)[0];
+        for (const [a, form] of [[M, 'M'], [MG, 'mega']]) for (const kind of ['entrance', 'finale', 'escape']) for (const red of [false, true]) {
+          const fr = await ev(`C10.sequence(${J(id)}, ${J(a)}, ${J(kind)}, ${red}, 30)`), at = `${id} ${kind} ${form}${red ? ' reduced' : ''}`;
+          const wh = fr.filter((f) => f.whites);
+          assert.deepEqual(wh.slice(0, 3).map((f) => [f.k, f.whites]), [], `${at}: #FFFFFF pixels`);
+          const worst = onsets(fr.map((f) => f.lum), 30);
+          if (red) assert.equal(worst, 0, `${at}: the module itself flashes under s.reduced (${worst} onsets in a second)`);
+          else assert.ok(worst <= 3, `${at}: ${worst} flash onsets in a second (at most 3)`);
+          if (red) {
+            // nothing travels: Plan P's approved rule (see L.reducedBox). The plan's wording, the centroid of the
+            // changed pixels moving at most 2 px a frame, cannot hold for the approved renderers this copy draws
+            // pixel for pixel (c10 the bosses are the hand-off's bosses): a part that starts to fade where it
+            // is moves the centroid of what changed without anything travelling (task-C10a-report.md)
+            const r = await ev(`C10.reducedBox(${J(id)}, ${J(a)}, ${J(kind)}, 30)`), g = 0.5 * r.u + 0.5;
+            assert.ok(r.U && r.b0, `${at}: nothing drawn`);
+            assert.ok(r.U[0] > 0 && r.U[1] < r.cw && r.U[2] > 0 && r.U[3] < r.ch, `${at}: drawn to the measuring canvas's edge`);
+            assert.ok(r.U[0] >= r.b0[0] - g && r.U[1] <= r.b0[1] + g && r.U[2] >= r.b0[2] - g && r.U[3] <= r.b0[3] + g, `${at}: what is drawn spans ${J(r.U)}, past the ${kind === 'entrance' ? 'landing' : 'start'} pose's box ${J(r.b0)} grown by 0.5 u (${(0.5 * r.u).toFixed(1)} px)`);
+          }
+        }
+      }
+    });
+
+    await t('c10 detail scales the particles', async () => {
+      await fresh();
+      // the module's own per-burst rule (ruling C10-N5): QMUL [0.35, 0.6, 1], floor(n x m + 1e-9), no minimum
+      const RULE = { cratermaw: (n, cine) => Math.floor(n * (cine <= 0.35 ? 0.35 : cine <= 0.6 ? 0.6 : 1) + 1e-9) };
+      for (const id of C10_PORTED) {
+        let checked = 0;
+        for (const a of [probeList(id, 'probe p1', 'M', 1)[0], probeList(id, 'probe mega', null, 1)[0]]) {
+          const ks = Array.from({ length: 40 }, (_, i) => (i + 1) / 40);
+          const rows = await ev(`C10.tally(${J(id)}, ${J(a)}, ${J(ks)}, [1, 0.6, 0.35])`);
+          for (const row of rows) {
+            const full = row.by[1], at = `${id} ${a.mega ? 'mega' : 'M'} finale k ${row.k}`;
+            assert.equal(full.bursts.reduce((s, [n, m]) => s + n * m, 0), full.particles, `${at}: the bursts at detail 1 do not sum to the particles returned`);
+            for (const cine of [0.6, 0.35]) {
+              const q = row.by[cine];
+              assert.equal(q.bursts.length, full.bursts.length, `${at} cine ${cine}: ${q.bursts.length} bursts, ${full.bursts.length} at detail 1`);
+              const want = full.bursts.reduce((s, [n, m]) => s + RULE[id](n, cine) * m, 0);
+              assert.equal(q.particles, want, `${at} cine ${cine}: ${q.particles} particles, the per-burst rule gives ${want}`);
+              q.bursts.forEach(([n, m], i) => assert.deepEqual([n, m], [RULE[id](full.bursts[i][0], cine), full.bursts[i][1]], `${at} cine ${cine}: burst ${i}`));
+              if (cine === 0.35 && full.particles > 0) {
+                const slack = full.bursts.reduce((s, [, m]) => s + m, 0) / full.particles;
+                assert.ok(Math.abs(q.particles / full.particles - 0.35) <= slack, `${at}: ${q.particles} of ${full.particles} particles at cine 0.35 (0.35 within ${slack.toFixed(3)})`);
+                checked++;
+              }
+            }
+          }
+          assert.deepEqual(await ev(`C10.cineIsQuality(${J(id)}, ${J(a)}, [0.3, 0.72, 0.8, 0.95])`), [], `${id}: s.cine does not draw what s.quality draws`);
+        }
+        assert.ok(checked >= 20, `${id}: only ${checked} finale frames had particles`);
+      }
+    });
+
+    await t('c10 the hit volumes cover what is drawn', async () => {
+      let HITV;
+      try { HITV = (await import('../public/wb/hit-volumes.js')).HIT; } catch (e) { throw new Error('public/wb/hit-volumes.js does not load: ' + e.message); }
+      const domain = HS.keyDomain().slice().sort();
+      for (const id of HS.BOSS_IDS) {
+        assert.ok(HITV[id], `hit-volumes.js has no ${id}`);
+        for (const z of HS.SIZES) {
+          assert.deepEqual(Object.keys(HITV[id][z] || {}).sort(), domain, `${id} ${z}: the keys are not the key domain`);
+          for (const k of domain) assert.deepEqual(Object.keys(HITV[id][z][k]), SCRIPT_PARTS[id], `${id} ${z} ${k}: the parts`);
+        }
+      }
+      assert.deepEqual(HS.BOSS_IDS, C10_PORTED, 'hitshapes.mjs BOSS_IDS is not the ported bosses');
+      await fresh();
+      const list = [];
+      for (const id of C10_PORTED) {
+        const PARTS = SCRIPT_PARTS[id], { out } = SAMPLES[id];
+        for (const sm of out) assert.ok(domain.includes(sm.key), `${id}: poseAt named ${sm.key} (${sm.src}), outside the key domain`);
+        const { groups } = HS.groupsOf(id, out);
+        const tot = Object.fromEntries(PARTS.map((p) => [p, [0, 0, 0, 0, 0, 0]]));
+        for (const [gk, all] of [...groups].sort()) {
+          const key = gk.split('|')[1], n = Math.min(24, all.length), pick = Array.from({ length: n }, (_, i) => all[Math.floor(i * all.length / n)]);
+          const agg = Object.fromEntries(PARTS.map((p) => [p, [0, 0, 0, 0, 0, 0]]));
+          for (const sm of pick) {
+            let circles = null;
+            if (sm.parts) {
+              const pose = { size: sm.size, key, parts: sm.parts, hidden: false };
+              circles = bossCirclesAt({ bossId: id, s: null, poseAt: () => pose, HIT: HITV }, 0).map((c) => ({ part: c.part, x: c.x - WB_FX, y: c.y, r: c.r }));
+            }
+            const r = await ev(`C10.cover(${J(id)}, ${J(sm.a)}, ${J(PARTS)}, ${J(circles)}, ${J(sm.size)}, ${J(key)})`);
+            for (const p of PARTS) for (let i = 0; i < 6; i++) agg[p][i] += r[p][i];
+          }
+          const burrow = key.includes('burrow');
+          for (const p of PARTS) {
+            const [C, CA, A, AC, T, TC] = agg[p], prec = C ? CA / C : 1, rec = T ? TC / T : 1;
+            list.push({ id, gk, p, n, prec, rec, recDrawn: A ? AC / A : 1, C, T });
+            if (C) assert.ok(prec >= 0.85, `${id} ${gk} ${p}: ${(100 * prec).toFixed(1)}% of the circles' area is on drawn boss pixels (at least 85% for every key; a stale or misplaced volume)`);
+            if (!burrow) for (let i = 0; i < 6; i++) tot[p][i] += agg[p][i];
+            if (!burrow && p === 'body') assert.ok(rec >= 0.80, `${id} ${gk} body: ${(100 * rec).toFixed(1)}% of its thick drawn area is covered (at least 80% for every key)`);
+          }
+        }
+        for (const p of PARTS) {
+          const [C, CA, , , T, TC] = tot[p];
+          assert.ok(CA / C >= 0.95, `${id} ${p}: ${(100 * CA / C).toFixed(1)}% of the circles' area is on drawn boss pixels over its keys (at least 95%)`);
+          if (p === 'body') assert.ok(TC / T >= 0.85, `${id} body: ${(100 * TC / T).toFixed(1)}% of its thick drawn area is covered over its keys (at least 85%)`);
+        }
+      }
+      // the fall-out (ruling C10-N4): what moves inside its own frame is accepted and listed for the final review
+      const low = list.filter((r) => r.prec < 0.95 || r.rec < 0.85);
+      console.log(`    c10 hit volumes: ${list.length} key-parts; under 95% on the boss or 85% covered (moving inside the part's frame, ruling C10-N4): ${low.length}`);
+      for (const r of low) console.log(`      ${r.id} ${r.gk} ${r.p}: ${(100 * r.prec).toFixed(1)}% on the boss, ${(100 * r.rec).toFixed(1)}% of the thick drawn area covered (${(100 * r.recDrawn).toFixed(1)}% of all drawn)`);
+    });
+
+    await t('c10 hitshapes reproduces the file', () => {
+      const r = spawnSync(process.execPath, ['tools/worldboss/hitshapes.mjs', '--check', '--report'], { cwd: ROOT, encoding: 'utf8', timeout: 600000 });
+      assert.equal(r.status, 0, `hitshapes --check exits ${r.status}: ${(r.stderr || '').trim().slice(0, 400)}`);
+      let n = 0;
+      for (const m of r.stdout.matchAll(/^ {2}(\S+) (\S+) (\w+): \d+ frames; .*; thick (\d+); \d+ circles cover ([\d.]+)% of the thick$/gm)) {
+        n++;
+        if (+m[4] > 0) assert.ok(+m[5] >= 85, `${m[1]} ${m[2]} ${m[3]}: the circles cover ${m[5]}% of the kept part's thick pixels (at least 85%)`);
+      }
+      // a line per boss, group (the normal keys at each size, the mega keys pooled) and part
+      const groupsPer = HS.keyDomain().filter((k) => !k.startsWith('mega-')).length * HS.SIZES.length + HS.keyDomain().filter((k) => k.startsWith('mega-')).length;
+      assert.equal(n, HS.BOSS_IDS.reduce((s, id) => s + groupsPer * SCRIPT_PARTS[id].length, 0), 'the report\'s key-part lines');
+      assert.match(r.stdout, /weak spot: \d+ checks; part frames within/, 'the weak-spot check did not run');
+    });
+
+    await t('c10 Z_MIN is reproduced', () => {
+      const r = spawnSync(process.execPath, ['tools/worldboss/zmin.mjs'], { cwd: ROOT, encoding: 'utf8', timeout: 600000 });
+      const first = (r.stdout || '').split('\n')[0];
+      assert.equal(r.status, 0, `zmin exits ${r.status}: ${(r.stderr || '').trim().slice(0, 400)}`);
+      assert.match(first, /^Z_MIN [\d.]+ \w+ [\w-]+ \d+x\d+$/, `zmin's first line: ${first}`);
+      assert.equal(+first.split(' ')[1], CAM.Z_MIN, `zmin measures ${first}, wb-camera.js Z_MIN is ${CAM.Z_MIN}`);
     });
   } finally { cdp.close(); srv.stop(); }
 }

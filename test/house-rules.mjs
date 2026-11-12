@@ -285,7 +285,12 @@ const UI_FILES = ['public/index.html', 'public/app.js', 'public/bay.js', 'public
 // public/wb/boss-script.js joined it with the boss script (Plan C, C9): the
 // server tests every shell against its poses and every phone draws them, so a
 // Node builtin in it would leave the server hitting a boss no phone could show.
-for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/wb-const.js', 'public/wb/arena-ground.js', 'public/wb/shot-state.js', 'public/camera-follow.js', 'public/wb/boss-script.js']) {
+//
+// public/wb/hit-volumes.js joined it with the hit volumes (Plan C, C10): it is
+// generated in node by tools/worldboss/hitshapes.mjs, so a generator change is
+// the likely way a Node line gets in, and the server and every phone test
+// shells against the same circles (shot-state.js reads them on both).
+for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/wb-const.js', 'public/wb/arena-ground.js', 'public/wb/shot-state.js', 'public/camera-follow.js', 'public/wb/boss-script.js', 'public/wb/hit-volumes.js']) {
   const src = read(file);
   const bad = [];
   src.split('\n').forEach((line, i) => {

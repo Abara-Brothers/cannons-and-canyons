@@ -215,9 +215,14 @@ export const pixelHash = (cdp, canvasExpr) => cdp.ev(`(() => {
 // only same-origin script files, so CSP is bypassed for this page alone
 // (Page.setBypassCSP): the iframe's scripts are inline by design. The view is
 // w x h CSS px at DPR 1; a suite draws at any DPR by scaling its own canvas.
+// (task C10) bosses: ids whose modules load after the arenas on both sides
+// (the game's public/wb/art/boss-<id>.js by URL, the frozen copies as text);
+// tank: the frozen hand-off's tank.js (WB_drawTank, WB_TANK_INFO) loaded first
+// on both sides, the same bytes, so the demo tanks the approved scenes draw are
+// the same on both (the game draws its battle tanks itself, never with it).
 export const ART_FILES = Object.freeze(['wb-geom.js', 'wb-kit.js', 'arenas.js']);
 export const APPROVED_FILES = Object.freeze(['wb-geom.js', 'wb-kit.js', 'arenas.js']);
-export async function artHarness(cdp, port, { w = 1000, h = 700 } = {}) {
+export async function artHarness(cdp, port, { w = 1000, h = 700, bosses = [], tank = false } = {}) {
   for (const identifier of cdp.scripts.splice(0)) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   await cdp.send('Page.setBypassCSP', { enabled: true });
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
@@ -233,7 +238,22 @@ export async function artHarness(cdp, port, { w = 1000, h = 700 } = {}) {
     return !!(window.WB_GEOM && window.WB_ARENAS && window.WB_ARENA_CAM);
   })()`);
   if (!ok) throw new Error('artHarness: the game\'s art scripts set no WB_GEOM / WB_ARENAS / WB_ARENA_CAM');
-  const src = APPROVED_FILES.map((f) => readFileSync(join(ROOT, 'test', 'fixtures', 'wb-approved', f), 'utf8'));
+  const frozen = (f) => readFileSync(join(ROOT, 'test', 'fixtures', 'wb-approved', f), 'utf8');
+  const tankSrc = tank ? frozen('tank.js') : null;
+  if (tank || bosses.length) {
+    const ok3 = await cdp.ev(`(async () => {
+      const t = ${JSON.stringify(tankSrc)};
+      if (t !== null) { const s = document.createElement('script'); s.textContent = t; document.head.appendChild(s); }
+      for (const id of ${JSON.stringify(bosses)}) await new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = '/wb/art/boss-' + id + '.js'; s.onload = res; s.onerror = () => rej(new Error('artHarness: /wb/art/boss-' + id + '.js did not load'));
+        document.head.appendChild(s);
+      });
+      return (t === null || typeof window.WB_drawTank === 'function') && ${JSON.stringify(bosses)}.every((id) => window.WB_BOSSES && window.WB_BOSSES[id]);
+    })()`);
+    if (!ok3) throw new Error('artHarness: the frozen tank.js or a game boss module set nothing');
+  }
+  const src = (tank ? ['tank.js'] : []).concat(APPROVED_FILES, bosses.map((id) => 'boss-' + id + '.js')).map(frozen);
   const ok2 = await cdp.ev(`(async () => {
     const f = document.createElement('iframe');
     f.style.cssText = 'position:absolute;left:0;top:0;width:10px;height:10px;border:0;visibility:hidden';
@@ -244,7 +264,8 @@ export async function artHarness(cdp, port, { w = 1000, h = 700 } = {}) {
     const d = f.contentDocument;
     for (const text of ${JSON.stringify(src)}) { const s = d.createElement('script'); s.textContent = text; d.head.appendChild(s); }
     window.APPROVED = f.contentWindow;
-    return !!(window.APPROVED.WB_GEOM && window.APPROVED.WB_ARENAS && window.APPROVED.WB_ARENA_CAM) && window.APPROVED.WB_ARENAS !== window.WB_ARENAS;
+    return !!(window.APPROVED.WB_GEOM && window.APPROVED.WB_ARENAS && window.APPROVED.WB_ARENA_CAM) && window.APPROVED.WB_ARENAS !== window.WB_ARENAS
+      && ${JSON.stringify(bosses)}.every((id) => window.APPROVED.WB_BOSSES && window.APPROVED.WB_BOSSES[id] && window.APPROVED.WB_BOSSES[id] !== window.WB_BOSSES[id]);
   })()`);
   if (!ok2) throw new Error('artHarness: the frozen hand-off did not load in the iframe');
 }
