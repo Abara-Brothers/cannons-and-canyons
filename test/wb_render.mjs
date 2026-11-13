@@ -45,8 +45,7 @@ import { baseTerrain, laneX, inGap, groundY01 } from '../public/wb/arena-ground.
 import * as CAM from '../public/wb/wb-camera.js';
 import { chooseMarkers, layoutMarkers } from '../public/wb/wb-markers.js';
 import { WB_W, WB_H, WB_FX, WB_FW, BOSS_X, LEVELS, BOSSES, ENTRANCE_MS, MERGE_MS, TRANSITION_MS } from '../public/wb/wb-const.js';
-import { PARTS as SCRIPT_PARTS, createScript, applyRecord, artPoseAt } from '../public/wb/boss-script.js';
-import { bossCirclesAt } from '../public/wb/shot-state.js';
+import { PARTS as SCRIPT_PARTS, BONES, createScript, applyRecord, artPoseAt, poseOfArt } from '../public/wb/boss-script.js';
 import { WEAPONS, BOSSES as SB } from '../server/worldboss/bosses.js';
 import { TANK_HW } from '../public/game-core.js';
 
@@ -210,13 +209,15 @@ if (want('c8')) {
 // WHY c10 EXISTS. The owner approved the five bosses in Plan P's preview (gate G1); the
 // fight draws the game's own copies (public/wb/art/boss-<id>.js: the hand-off's bytes plus
 // Plan C's marked edits a-f), fed by the boss script's poses instead of the preview's demo
-// loops, and the server tests shells against circles generated from those same pixels
-// (public/wb/hit-volumes.js). c10 holds each copy to the frozen hand-off where nothing was
-// meant to change (every approved path, hash for hash), holds the edits to what they promise
-// (the script's pose draws the approved body; the attacks by the server's weapon ids; no
-// demo tanks, shells or text in the game paths; the cinema framed whole; one flash request,
-// none drawn; particles thinned by the detail level, burst for burst), and holds the hit
-// volumes and the cinema floor to the pixels (hitshapes --check, zmin, the cover).
+// loops, and the server tests shells against spheres generated from those same pixels
+// (public/wb/hit-volumes.js, one list a bone, ruling C10-N13). c10 holds each copy to the
+// frozen hand-off where nothing was meant to change (every approved path, hash for hash),
+// holds the edits to what they promise (the script's pose draws the approved body; the
+// attacks by the server's weapon ids; no demo tanks, shells or text in the game paths; the
+// cinema framed whole; one flash request, none drawn; particles thinned by the detail level,
+// burst for burst, in the finale, the fusion and every attack; a sinking boss clipped at the
+// script's line), and holds the hit volumes and the cinema floor to the pixels (the module's
+// bone frames are poseAt's; the floors of ruling C10-N13; hitshapes --check; zmin).
 // Bosses join C10_PORTED as their port lands (C10a Cratermaw; C10b-e the other four); until
 // then their game copy must be the hand-off's bytes.
 const C10_ALL = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
@@ -309,6 +310,44 @@ if (want('c10')) {
       }
       for (const k of ['entranceBeats', 'escapeBeats', 'escapeBeatsMega']) assert.ok(B[k].every((b) => !(b.flash > 0)), `${id} ${k} asks for a flash`);
     }
+  });
+
+  await t('c10 the hit volumes are BONES\'s shape', async () => {
+    // ruling C10-N13 section 5: forms, parts and bones as BONES names them (in its order), each bone a list
+    // of whole-number spheres x, y, z, r with r > 0 (z 0 on a plate); every part of every form has a bone
+    // with spheres (A8); the bosses are the ported ones; a boss's volumes at most CAP_BYTES; the service
+    // worker never precaches the file
+    const HS = await import('../tools/worldboss/hitshapes.mjs');
+    let HIT;
+    try { ({ HIT } = await import('../public/wb/hit-volumes.js')); } catch (e) { throw new Error('public/wb/hit-volumes.js does not load: ' + e.message); }
+    assert.deepEqual(HS.BOSS_IDS, C10_PORTED, 'hitshapes.mjs BOSS_IDS (boss-script.js BONES) is not the ported bosses');
+    assert.deepEqual(Object.keys(HIT), C10_PORTED, 'hit-volumes.js: its bosses');
+    for (const id of C10_PORTED) {
+      assert.deepEqual(Object.keys(BONES[id]), SCRIPT_PARTS[id], `${id}: BONES's parts are not the script's PARTS`);
+      assert.deepEqual(Object.keys(HIT[id]), HS.FORMS, `${id}: the forms`);
+      for (const form of HS.FORMS) {
+        assert.deepEqual(Object.keys(HIT[id][form]), SCRIPT_PARTS[id], `${id} ${form}: the parts`);
+        let n = 0;
+        for (const p of SCRIPT_PARTS[id]) {
+          const bones = HS.bonesOf(id, form).filter(([q]) => q === p);
+          assert.deepEqual(Object.keys(HIT[id][form][p]), bones.map(([, b]) => b), `${id} ${form} ${p}: the bones`);
+          for (const [, b, kind] of bones) {
+            const L = HIT[id][form][p][b];
+            assert.ok(Array.isArray(L) && L.length % 4 === 0, `${id} ${form} ${b}: not a list of quadruples`);
+            for (let i = 0; i < L.length; i += 4) {
+              const q = L.slice(i, i + 4);
+              assert.ok(q.every(Number.isInteger) && q[3] > 0 && (kind !== 'plate' || q[2] === 0), `${id} ${form} ${b} sphere ${i / 4}: ${JSON.stringify(q)}`);
+            }
+            n += L.length / 4;
+          }
+          assert.ok(bones.some(([, b]) => HIT[id][form][p][b].length), `${id} ${form} ${p}: no bone has a sphere`);
+        }
+        assert.ok(n <= HS.MAX_FORM, `${id} ${form}: ${n} spheres (at most ${HS.MAX_FORM})`);
+      }
+    }
+    const bytes = HS.bossBytes(HIT);
+    for (const id of C10_PORTED) assert.ok(bytes[id] <= HS.CAP_BYTES, `${id}: ${bytes[id]} bytes of volumes (at most ${HS.CAP_BYTES})`);
+    assert.doesNotMatch(readFileSync(join(ROOT, 'public/sw.js'), 'utf8'), /hit-volumes/, 'public/sw.js names hit-volumes.js (never precached)');
   });
 }
 
@@ -837,7 +876,6 @@ function pageLib10(cfg) {
     L.SCRIPT = await import('/wb/boss-script.js');
     L.GROUND = await import('/wb/arena-ground.js');
     L.CAM = await import('/wb/wb-camera.js');
-    try { L.HIT = (await import('/wb/hit-volumes.js')).HIT; } catch (e) { L.HIT = null; }
     return true;
   };
   // the approved frame's projection (874 x 402, U), the script's frame fractions onto it
@@ -1087,67 +1125,69 @@ function pageLib10(cfg) {
     return bad;
   };
 
-  // ---- the hit volumes against the pixels ----
-  // One frame: every part drawn alone in the world (s.qaPart, s.qaWorld) at SC world units a pixel, the
-  // pose's ground point at (GX, GY); the circles given (world units from WB_FX, placed by shot-state's
-  // bossCirclesAt from poseAt's parts) or, for a synthesized key, placed here from the frame the module
-  // drew the part in. Per part: [circle px, circle px on any part, part px, part px under a circle, thick
-  // part px, thick part px under a circle]; thick as hitshapes has it (within R_MIN of a pixel whose
-  // R_MIN + 0.5 disk is all part).
-  const CW = cfg.CW, CH = cfg.CH, GX = cfg.GX, GY = cfg.GY, SC = cfg.SC, N = CW * CH;
-  const cvh = document.createElement('canvas'); cvh.width = CW; cvh.height = CH;
-  const gh = cvh.getContext('2d', { willReadFrequently: true });
-  const RM = 0.075 * cfg.U / SC, ER = [], DI = [];
-  for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const d2 = dx * dx + dy * dy; if (d2 < (RM + 0.5) * (RM + 0.5)) ER.push(dy * CW + dx); if (d2 <= RM * RM) DI.push(dy * CW + dx); }
-  const solid = {}, all = new Uint8Array(N), cir = new Uint8Array(N), cirP = new Uint8Array(N), cen = new Uint8Array(N), thick = new Uint8Array(N);
-  const PW = { x: (x01) => x01 * WFW, y: (y01) => y01 * WH, u: cfg.U };
-  L.cover = (id, a, parts, circles, size, key) => {
-    const B = Bof('game', id), tx = GX - a.x01 * WFW / SC, ty = GY - a.groundY01 * WH / SC, qa = {};
-    all.fill(0);
-    for (const p of parts) {
-      gh.setTransform(1, 0, 0, 1, 0, 0); gh.clearRect(0, 0, CW, CH);
-      gh.setTransform(1 / SC, 0, 0, 1 / SC, tx, ty);
-      const s = { game: true, pose: a, P: PW, qaPart: p, qaWorld: true };
-      qa[p] = (a.mega ? B.drawMega(gh, s) : B.draw(gh, s)).qa;
-      const d = gh.getImageData(0, 0, CW, CH).data, m = solid[p] || (solid[p] = new Uint8Array(N));
-      for (let i = 0, j = 3; i < N; i++, j += 4) { m[i] = d[j] >= 128 ? 1 : 0; if (m[i]) all[i] = 1; }
-      for (let x = 0; x < CW; x++) if (m[x] || m[(CH - 1) * CW + x]) throw new Error(`${id} ${key} ${p}: drawn to the measuring canvas's edge`);
-      for (let y = 0; y < CH; y++) if (m[y * CW] || m[y * CW + CW - 1]) throw new Error(`${id} ${key} ${p}: drawn to the measuring canvas's edge`);
-    }
-    let list = circles;
-    if (!list) {
-      list = [];
-      const T = L.HIT[id][size][key];
-      for (const p of Object.keys(T)) { const f = qa[p], c = T[p], co = Math.cos(f.rot), si = Math.sin(f.rot); for (let k = 0; k + 2 < c.length; k += 3) list.push({ part: p, x: f.x + f.scale * (c[k] * co - c[k + 1] * si), y: f.y + f.scale * (c[k] * si + c[k + 1] * co), r: f.scale * c[k + 2] }); }
-    }
-    const rast = (arr, pred) => {
-      arr.fill(0);
-      for (const c of list) if (pred(c)) {
-        const cx = tx + c.x / SC, cy = ty + c.y / SC, r = c.r / SC, R = Math.ceil(r);
-        for (let y = Math.max(0, Math.floor(cy - R)); y <= Math.min(CH - 1, Math.ceil(cy + R)); y++) for (let x = Math.max(0, Math.floor(cx - R)); x <= Math.min(CW - 1, Math.ceil(cx + R)); x++) {
-          if ((x + 0.5 - cx) * (x + 0.5 - cx) + (y + 0.5 - cy) * (y + 0.5 - cy) <= r * r) arr[y * CW + x] = 1;
-        }
+  // ---- the attacks' particles at each detail level (ruling C10-N11) ----
+  // One weapon's attack, drawn as L.attack draws it, at P.quality 2, 1 and 0 and with no P.quality, frame by
+  // frame: each burst's particle count after its thinning (the module's WB_ATK_TALLY, one entry a burst), and
+  // the frames where no P.quality draws other pixels than P.quality 2
+  L.atkTally = (id, recs, a, from, arena) => {
+    const w = 874, h = 402, B = Bof('game', id), A = B.attacks[a.weapon];
+    const s = L.SCRIPT.createScript({ bossId: id, seed: 7, openAt: OPEN });
+    for (const r of recs) L.SCRIPT.applyRecord(s, r);
+    const Tk = (a.impactAt - a.t0) / 1000, F = PF(w, h);
+    const fr = from || L.SCRIPT.artPoseAt(s, a.t0 + A.release * (a.impactAt - a.t0));
+    const by = { 2: [], 1: [], 0: [], none: [] }, bad = [];
+    for (let i = 0, k = 0; k <= Tk + 2.5; i++, k = i * 0.05) {
+      const hs = {};
+      for (const q of [2, 1, 0, 'none']) {
+        const g = ctxOf('game', w, h);
+        window.WB_ATK_TALLY = [];
+        try {
+          for (const layer of ['back', 'front']) {
+            const P = { x: F.x, y: F.y, u: F.u, ground: (x01) => L.GROUND.groundY01(arena, x01), from: fr, layer, reduced: false, at: (kk) => L.SCRIPT.artPoseAt(s, a.t0 + kk * 1000) };
+            if (q !== 'none') P.quality = q;
+            A.draw(g, a, k, P);
+          }
+          by[q].push(window.WB_ATK_TALLY);
+        } finally { delete window.WB_ATK_TALLY; }
+        hs[q] = hash('game');
       }
-    };
-    rast(cir, () => true);
-    const out = {};
-    for (const p of parts) {
-      const m = solid[p];
-      rast(cirP, (c) => c.part === p);
-      let x0 = CW, x1 = -1, y0 = CH, y1 = -1;
-      for (let i = 0; i < N; i++) if (m[i]) { const x = i % CW, y = (i - x) / CW; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-      cen.fill(0); thick.fill(0);
-      for (let y = Math.max(3, y0); y <= Math.min(CH - 4, y1); y++) for (let x = Math.max(3, x0); x <= Math.min(CW - 4, x1); x++) { const i = y * CW + x; if (!m[i]) continue; let ok = 1; for (const o of ER) if (!m[i + o]) { ok = 0; break; } cen[i] = ok; }
-      for (let y = Math.max(3, y0); y <= Math.min(CH - 4, y1); y++) for (let x = Math.max(3, x0); x <= Math.min(CW - 4, x1); x++) { const i = y * CW + x; if (!m[i]) continue; for (const o of DI) if (cen[i + o]) { thick[i] = 1; break; } }
-      const v = [0, 0, 0, 0, 0, 0];
-      for (let i = 0; i < N; i++) {
-        if (cirP[i]) { v[0]++; if (all[i]) v[1]++; }
-        if (m[i]) { v[2]++; if (cir[i]) v[3]++; }
-        if (thick[i]) { v[4]++; if (cir[i]) v[5]++; }
-      }
-      out[p] = v;
+      if (hs.none !== hs[2]) bad.push(k);
     }
-    return out;
+    return { by, bad };
+  };
+  // the fusion's thinning (ruling C10-N12): o.cine 1 draws the default frame, o.cine 0.6 / 0.35 draw what
+  // o.quality 1 / 0 draw, and some frames thin
+  L.fusionDetail = (id, ts) => {
+    const B = Bof('game', id), bad = [];
+    let thinned = 0;
+    for (const t of ts) {
+      const h = {};
+      for (const [k, o] of [['d', {}], ['c1', { cine: 1 }], ['c06', { cine: 0.6 }], ['q1', { quality: 1 }], ['c035', { cine: 0.35 }], ['q0', { quality: 0 }]]) {
+        B.fusion(ctxOf('game', 874, 402), 874, 402, t, Object.assign({ reduced: false }, o));
+        h[k] = hash('game');
+      }
+      if (h.c1 !== h.d || h.c06 !== h.q1 || h.c035 !== h.q0) bad.push(t);
+      if (h.c035 !== h.d) thinned++;
+    }
+    return { bad, thinned };
+  };
+
+  // ---- the sinking boss's ground clip (ruling C10-N13 A12) ----
+  // The game's draw of pose a in world units (x01 x WB_FW, y01 x WB_H, the frame poseAt's clip is in): the y
+  // of every point on the module's clipAboveGround line (the clip path that starts with two points at
+  // y -1e5), or null when the draw clips no such path
+  L.clipLine = (id, a) => {
+    const C2 = CanvasRenderingContext2D.prototype, keep = { beginPath: C2.beginPath, moveTo: C2.moveTo, lineTo: C2.lineTo, clip: C2.clip };
+    let path = [], line = null;
+    C2.beginPath = function () { path = []; return keep.beginPath.apply(this, arguments); };
+    C2.moveTo = function (x, y) { path.push(y); return keep.moveTo.apply(this, arguments); };
+    C2.lineTo = function (x, y) { path.push(y); return keep.lineTo.apply(this, arguments); };
+    C2.clip = function () { if (line === null && path.length > 2 && path[0] === -1e5 && path[1] === -1e5) line = path.slice(2); return keep.clip.apply(this, arguments); };
+    try {
+      const B = Bof('game', id), s = { game: true, pose: a, P: { x: (x01) => x01 * WFW, y: (y01) => y01 * WH, u: cfg.U } };
+      (a.mega ? B.drawMega : B.draw)(ctxOf('game', 874, 402), s);
+    } finally { Object.assign(C2, keep); }
+    return line;
   };
   window.C10 = L;
   return true;
@@ -1162,7 +1202,7 @@ if (want('c10')) {
   const HS = await import('../tools/worldboss/hitshapes.mjs');
   const fresh = async () => {
     await artHarness(cdp, srv.port, { bosses: C10_PORTED, tank: true });
-    await ev(`(${pageLib10.toString()})(${J({ WFW: WB_FW, WH: WB_H, OPEN: C10_OPEN, U, SC: 16, CW: 800, CH: 1000, GX: 400, GY: 700 })})`);
+    await ev(`(${pageLib10.toString()})(${J({ WFW: WB_FW, WH: WB_H, OPEN: C10_OPEN, U })})`);
     await ev('C10.load()');
   };
   // the boss script's art poses: the probe views' records at S, M and L (30 of each view's loop) and the mega view's
@@ -1357,70 +1397,111 @@ if (want('c10')) {
       }
     });
 
-    await t('c10 the hit volumes cover what is drawn', async () => {
-      let HITV;
-      try { HITV = (await import('../public/wb/hit-volumes.js')).HIT; } catch (e) { throw new Error('public/wb/hit-volumes.js does not load: ' + e.message); }
-      const domain = HS.keyDomain().slice().sort();
-      for (const id of HS.BOSS_IDS) {
-        assert.ok(HITV[id], `hit-volumes.js has no ${id}`);
-        for (const z of HS.SIZES) {
-          assert.deepEqual(Object.keys(HITV[id][z] || {}).sort(), domain, `${id} ${z}: the keys are not the key domain`);
-          for (const k of domain) assert.deepEqual(Object.keys(HITV[id][z][k]), SCRIPT_PARTS[id], `${id} ${z} ${k}: the parts`);
-        }
-      }
-      assert.deepEqual(HS.BOSS_IDS, C10_PORTED, 'hitshapes.mjs BOSS_IDS is not the ported bosses');
+    await t('c10 detail thins the attacks\' particles, weapon by weapon', async () => {
       await fresh();
-      const list = [];
+      // ruling C10-N11: at P.quality 1 / 0 each burst is floor(n x 0.6 / 0.35 + 1e-9) of its count at 2 (the
+      // module's nq, spec 6.10's caps), the same bursts at every level; no P.quality draws P.quality 2
+      const MUL = { 1: 0.6, 0: 0.35 };
       for (const id of C10_PORTED) {
-        const PARTS = SCRIPT_PARTS[id], { out } = SAMPLES[id];
-        for (const sm of out) assert.ok(domain.includes(sm.key), `${id}: poseAt named ${sm.key} (${sm.src}), outside the key domain`);
-        const { groups } = HS.groupsOf(id, out);
-        const tot = Object.fromEntries(PARTS.map((p) => [p, [0, 0, 0, 0, 0, 0]]));
-        for (const [gk, all] of [...groups].sort()) {
-          const key = gk.split('|')[1], n = Math.min(24, all.length), pick = Array.from({ length: n }, (_, i) => all[Math.floor(i * all.length / n)]);
-          const agg = Object.fromEntries(PARTS.map((p) => [p, [0, 0, 0, 0, 0, 0]]));
-          for (const sm of pick) {
-            let circles = null;
-            if (sm.parts) {
-              const pose = { size: sm.size, key, parts: sm.parts, hidden: false };
-              circles = bossCirclesAt({ bossId: id, s: null, poseAt: () => pose, HIT: HITV }, 0).map((c) => ({ part: c.part, x: c.x - WB_FX, y: c.y, r: c.r }));
-            }
-            const r = await ev(`C10.cover(${J(id)}, ${J(sm.a)}, ${J(PARTS)}, ${J(circles)}, ${J(sm.size)}, ${J(key)})`);
-            for (const p of PARTS) for (let i = 0; i < 6; i++) agg[p][i] += r[p][i];
-          }
-          const burrow = key.includes('burrow');
-          for (const p of PARTS) {
-            const [C, CA, A, AC, T, TC] = agg[p], prec = C ? CA / C : 1, rec = T ? TC / T : 1;
-            list.push({ id, gk, p, n, prec, rec, recDrawn: A ? AC / A : 1, C, T });
-            if (C) assert.ok(prec >= 0.85, `${id} ${gk} ${p}: ${(100 * prec).toFixed(1)}% of the circles' area is on drawn boss pixels (at least 85% for every key; a stale or misplaced volume)`);
-            if (!burrow) for (let i = 0; i < 6; i++) tot[p][i] += agg[p][i];
-            if (!burrow && p === 'body') assert.ok(rec >= 0.80, `${id} ${gk} body: ${(100 * rec).toFixed(1)}% of its thick drawn area is covered (at least 80% for every key)`);
-          }
-        }
-        for (const p of PARTS) {
-          const [C, CA, , , T, TC] = tot[p];
-          assert.ok(CA / C >= 0.95, `${id} ${p}: ${(100 * CA / C).toFixed(1)}% of the circles' area is on drawn boss pixels over its keys (at least 95%)`);
-          if (p === 'body') assert.ok(TC / T >= 0.85, `${id} body: ${(100 * TC / T).toFixed(1)}% of its thick drawn area is covered over its keys (at least 85%)`);
+        for (const w of weaponIds(id)) {
+          const f = c10Fight(id, w), r = await ev(`C10.atkTally(${J(id)}, ${J(f.recs)}, ${J(f.a)}, ${J(f.from || null)}, ${J(BOSSES[id].arena)})`);
+          assert.deepEqual(r.bad.slice(0, 3), [], `${id} ${w}: ${r.bad.length} frames without P.quality differ from P.quality 2's (at k)`);
+          let bursts = 0, thin = 0;
+          r.by[2].forEach((b2, i) => {
+            const at = `${id} ${w} frame ${i}`;
+            assert.deepEqual(r.by.none[i], b2, `${at}: the bursts without P.quality are not P.quality 2's`);
+            for (const q of [1, 0]) assert.deepEqual(r.by[q][i], b2.map((n) => Math.floor(n * MUL[q] + 1e-9)), `${at} quality ${q}: the bursts are not quality 2's ${J(b2)} thinned`);
+            bursts += b2.length;
+            if (b2.some((n) => Math.floor(n * MUL[0] + 1e-9) < n)) thin++;
+          });
+          assert.ok(bursts > 0 && thin > 0, `${id} ${w}: ${bursts} particle bursts, ${thin} frames thinned at quality 0`);
         }
       }
-      // the fall-out (ruling C10-N4): what moves inside its own frame is accepted and listed for the final review
-      const low = list.filter((r) => r.prec < 0.95 || r.rec < 0.85);
-      console.log(`    c10 hit volumes: ${list.length} key-parts; under 95% on the boss or 85% covered (moving inside the part's frame, ruling C10-N4): ${low.length}`);
-      for (const r of low) console.log(`      ${r.id} ${r.gk} ${r.p}: ${(100 * r.prec).toFixed(1)}% on the boss, ${(100 * r.rec).toFixed(1)}% of the thick drawn area covered (${(100 * r.recDrawn).toFixed(1)}% of all drawn)`);
+      assert.deepEqual(cdp.errors, [], 'page errors');
     });
 
-    await t('c10 hitshapes reproduces the file', () => {
-      const r = spawnSync(process.execPath, ['tools/worldboss/hitshapes.mjs', '--check', '--report'], { cwd: ROOT, encoding: 'utf8', timeout: 600000 });
-      assert.equal(r.status, 0, `hitshapes --check exits ${r.status}: ${(r.stderr || '').trim().slice(0, 400)}`);
-      let n = 0;
-      for (const m of r.stdout.matchAll(/^ {2}(\S+) (\S+) (\w+): \d+ frames; .*; thick (\d+); \d+ circles cover ([\d.]+)% of the thick$/gm)) {
-        n++;
-        if (+m[4] > 0) assert.ok(+m[5] >= 85, `${m[1]} ${m[2]} ${m[3]}: the circles cover ${m[5]}% of the kept part's thick pixels (at least 85%)`);
+    await t('c10 detail thins the fusion\'s particles', async () => {
+      await fresh();
+      for (const id of C10_PORTED) {
+        const r = await ev(`C10.fusionDetail(${J(id)}, ${J(Array.from({ length: 31 }, (_, i) => i / 5))})`);
+        assert.deepEqual(r.bad, [], `${id}: in the fusion at t, o.cine 1 is not the default frame or o.cine 0.6 / 0.35 is not o.quality 1 / 0`);
+        assert.ok(r.thinned >= 3, `${id}: only ${r.thinned} fusion frames thin at cine 0.35`);
       }
-      // a line per boss, group (the normal keys at each size, the mega keys pooled) and part
-      const groupsPer = HS.keyDomain().filter((k) => !k.startsWith('mega-')).length * HS.SIZES.length + HS.keyDomain().filter((k) => k.startsWith('mega-')).length;
-      assert.equal(n, HS.BOSS_IDS.reduce((s, id) => s + groupsPer * SCRIPT_PARTS[id].length, 0), 'the report\'s key-part lines');
-      assert.match(r.stdout, /weak spot: \d+ checks; part frames within/, 'the weak-spot check did not run');
+    });
+
+    await t('c10 the sinking boss is clipped at the script\'s line', async () => {
+      await fresh();
+      // ruling C10-N13 A12: at burrow 0.25, 0.5 and 0.75 every point of the module's clipAboveGround line is
+      // poseAt's clip (y01) within 1e-9; at burrow 0 the module clips nothing and the clip is null
+      for (const id of C10_PORTED) {
+        const l = SAMPLES[id].out.filter((s) => s.key.startsWith('burrow') || s.key.startsWith('mega-burrow')), pick = l.filter((_, i) => i % Math.max(1, Math.floor(l.length / 6)) === 0);
+        assert.ok(pick.length >= 4, `${id}: ${pick.length} sinking samples`);
+        let n = 0;
+        for (const sm of pick) for (const b of [0, 0.25, 0.5, 0.75]) {
+          const a = { ...sm.a, burrow: b }, [[stage]] = HS.stagesOf(id, sm.mega, sm.phase), pose = poseOfArt(id, a, sm.size, stage);
+          const line = await ev(`C10.clipLine(${J(id)}, ${J(a)})`), at = `${id} ${sm.src} t ${sm.t} at burrow ${b}`;
+          if (b === 0) { assert.equal(line, null, `${at}: the module clips`); assert.equal(pose.clip, null, `${at}: poseAt's clip`); continue; }
+          assert.ok(line && line.length >= 2 && pose.clip !== null, `${at}: the module's line ${J(line)}, poseAt's clip ${pose.clip}`);
+          const off = line.filter((y) => !(Math.abs(y / WB_H - pose.clip) <= 1e-9));
+          assert.deepEqual(off.slice(0, 3), [], `${at}: the module clips at y ${J(off.slice(0, 3))}, poseAt at ${pose.clip * WB_H} (y01 ${pose.clip})`);
+          n++;
+        }
+        assert.ok(n >= 12, `${id}: only ${n} clipped draws compared`);
+      }
+    });
+
+    await t('c10 the hit volumes hold to the floors', async () => {
+      const { HIT } = await import('../public/wb/hit-volumes.js');
+      await HS.pageUp(cdp, srv.port, C10_PORTED);
+      for (const id of C10_PORTED) {
+        const { out } = SAMPLES[id], { groups, unreached } = HS.groupsOf(id, out);
+        // 2.3 and A5: the module's bone frames are poseAt's within 1e-9, and null exactly when the module's
+        // are, for every sample at every stage its form reaches and every densified group frame
+        const seen = new Map(), list = [];
+        const add = (f) => { const k = seen.get(f.sm) || new Set(); seen.set(f.sm, k); if (!k.has(f.stage)) { k.add(f.stage); list.push(f); } };
+        for (const sm of out) for (const [stage, hp] of HS.stagesOf(id, sm.mega, sm.phase)) add({ sm, stage, hp });
+        for (const g of groups.values()) for (const f of g) add(f);
+        const fc = await HS.checkFrames(cdp, id, list);
+        assert.equal(fc.n, list.length, `${id}: the frame check's count`);
+        assert.deepEqual(fc.bad.slice(0, 5), [], `${id}: the module's bone frames are not poseAt's (${fc.bad.length} of the first 50 shown)`);
+        assert.ok(fc.err <= HS.FRAME_TOL, `${id}: frames within ${fc.err}`);
+        console.log(`    c10 ${id}: ${fc.n} sample stages, bone frames within ${fc.err.toExponential(2)} of poseAt's; reduced-motion gap ${fc.gap.toFixed(1)} world units (report only); unreached ${unreached.join(', ') || 'none'}`);
+        const evs = (gk) => HS.evalFrames(groups.get(gk)).map((f) => { const p = HS.poseOf(id, f); return { a: f.sm.a, hp: f.hp, bones: p.bones, cam: p.cam, key: p.key, clipY: p.clip === null ? null : p.clip * WB_H }; });
+        // 2.5: the sinking groups are measured at their clip (each measuring frame has one)
+        const sink = [...groups.keys()].filter((gk) => gk.split('|')[1].includes('burrow'));
+        assert.ok(sink.length > 0, `${id}: no sinking group`);
+        for (const gk of sink) assert.deepEqual(evs(gk).filter((f) => f.clipY === null).length, 0, `${id} ${gk}: a measuring frame without its clip`);
+        // A5: at least 99.5% of each bone's solid pixels inside its box's projection, on the measuring frames
+        const ct = {};
+        for (const form of HS.FORMS) {
+          const ids = HS.bonesOf(id, form).map(([, b]) => b);
+          await ev('HSB.measureBegin()');
+          try {
+            for (const gk of groups.keys()) if (gk.startsWith(form + '|')) {
+              const fr = evs(gk);
+              for (let i = 0; i < fr.length; i += 6) for (const row of await ev(`HSB.measureBones(${J(id)}, ${J(fr.slice(i, i + 6))}, ${J(ids)})`)) for (const [b, [solid, inside]] of Object.entries(row)) { const c = ct[b] || (ct[b] = [0, 0]); c[0] += solid; c[1] += inside; }
+            }
+          } finally { await ev('HSB.measureEnd()'); }
+        }
+        const loose = Object.entries(ct).filter(([, [s, i]]) => s && i / s < HS.CONTAIN).map(([b, [s, i]]) => `${b} ${(100 * i / s).toFixed(2)}%`);
+        assert.deepEqual(loose, [], `${id}: bones with under ${100 * HS.CONTAIN}% of their solid pixels inside their box's projection`);
+        // the floors (ruling C10-N13 section 3 and A13) on every group's measuring frames
+        const m = await HS.measure(cdp, id, groups, HIT), fl = HS.floors(id, m);
+        for (const r of fl.low) console.log(`      ${id} ${r.gk} ${r.part}: ${(100 * r.prec).toFixed(1)}% of the circles on the boss (under the spec's 95%, allowed on at most 5%), ${(100 * r.rec).toFixed(1)}% covered`);
+        for (const u of fl.unmeasured) console.log(`      ${id} unmeasured (no thick px, no circle): ${u}`);
+        console.log(`    c10 ${id}: ${fl.rows.length} (group, part)s measured, ${fl.low.length} under 95% on the boss; per part ${Object.entries(fl.parts).map(([p, [a, b]]) => `${p} ${(100 * a).toFixed(1)}% on the boss, ${(100 * b).toFixed(1)}% covered`).join('; ')}; circles a placement max ${m.maxPlaced}, mean ${m.meanPlaced.toFixed(1)}`);
+        assert.deepEqual(fl.fails, [], `${id}: under the floors`);
+        assert.ok(m.maxPlaced <= HS.MAX_PLACED, `${id}: a placement gives ${m.maxPlaced} circles (at most ${HS.MAX_PLACED})`);
+      }
+      assert.deepEqual(cdp.errors, [], 'page errors');
+    });
+
+    await t('c10 hitshapes --check reproduces the file', () => {
+      // ruling C10-N13 A4: with every boss's inputs unchanged the check only verifies the stamps (60 s at most)
+      const t0 = Date.now(), r = spawnSync(process.execPath, ['tools/worldboss/hitshapes.mjs', '--check'], { cwd: ROOT, encoding: 'utf8', timeout: 600000 });
+      assert.equal(r.status, 0, `hitshapes --check exits ${r.status}${r.error ? ` (${r.error.message})` : ''}: ${(r.stderr || '').trim().slice(0, 600)}`);
+      assert.match(r.stdout, /^hitshapes: public\/wb\/hit-volumes\.js is current /m, 'hitshapes --check did not report the file current');
+      assert.ok(Date.now() - t0 <= 60000, `hitshapes --check took ${Date.now() - t0} ms (at most 60 s)`);
     });
 
     await t('c10 Z_MIN is reproduced', () => {

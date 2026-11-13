@@ -22,16 +22,24 @@
 //   applyRecord(script, rec), rec one of {kind: 'phase', phase, at},
 //       {kind: 'size', size, at}, {kind: 'atk', a} (an AttackRecord; a second
 //       record with the same id replaces the first, R8), {kind: 'mega', at},
-//       {kind: 'end', end: {kind, at}}. script.records.gen counts every
-//       record that changes where the boss or a part will be: every phase,
-//       size, mega and end record and every attack whose weapon is in MOVES
-//       (ruling RL-7, the server's own rule).
+//       {kind: 'end', end: {kind, at}}, {kind: 'stage', stage, at} (ruling
+//       C10-N13 A1: the boss's damage stage, stageOf of its health, written
+//       by the fight whenever its health changes the stage). script.records.gen
+//       counts every record that changes where the boss or a part will be:
+//       every phase, size, mega, end and stage record and every attack whose
+//       weapon is in MOVES (ruling RL-7, the server's own rule).
 //   poseAt(script, tMs) -> {x01, y01, r01, facing, act, phase, size, mega,
-//       plane, hidden, parts: {[part]: {x01, y01, rot, scale}}, key}
+//       plane, hidden, parts: {[part]: {x01, y01, rot, scale}}, key, stage,
+//       bones: {[boneId]: {m, w} | null}, cam: {ox, oy, D, mn, kz}, clip}
+//   poseOfArt(bossId, art, size, stage) -> poseAt's answer for an art pose
+//       (poseAt is artPoseAt then this; tools/worldboss/hitshapes.mjs draws
+//       each pose at every damage stage it can be seen at, ruling C10-N13 A1)
 //   weakSpotAt(script, tMs) -> {x01, y01, r01, exposed}
 //   artPoseAt(script, tMs) -> the module-shaped pose (ruling C9-F3), below
 //   reach(bossId, phase, size, mega) -> {x0, x1}
-//   MOVES, PARTS
+//   stageOf(bossId, hp) -> the boss module's own damage stage of a health
+//       ratio (each module's stageOf, its comparators and numbering exact)
+//   MOVES, PARTS, BONES
 // Positions are frame fractions of the approved frame: the server converts
 // with x = WB_FX + x01 x WB_FW, y = y01 x WB_H, r = r01 x WB_H.
 //
@@ -85,6 +93,46 @@
 //             Titan's reach 'special'; a walk or a turn 'move'; the levitation
 //             'fly'; else 'idle'), and its key is that act ('mega-' before it
 //             in the Titan).
+//   stage     the damage stage the latest stage record names (none yet: the
+//             stage of a full bar), in the boss module's own numbering.
+//   bones, cam, clip  the hit volumes' frames (ruling C10-N13, which
+//             supersedes the parts below as what places a hit; parts stay).
+//             BONES[boss][part][boneId] = {kind: 'solid' | 'plate', forms:
+//             'all' | 'base' | 'mega'}: each bone is one rigid (or, where the
+//             art stretches it, stretched) piece of one part, its id <part>
+//             or <part>_<piece>; a boss has no BONES entry until its port
+//             lands (its bones are then {}). bones[boneId] is null exactly
+//             when the module draws nothing of that bone at that moment (a
+//             mega-only bone outside the mega form, a piece hidden), else
+//             {m, w}: m 12 numbers, a row-major 3 x 4 matrix from the bone's
+//             local frame (world units at w = 1; whole world units in
+//             public/wb/hit-volumes.js) to (X, Y, Z): X and Y the offset on
+//             screen in world units at w = 1, Z the depth (toward the viewer)
+//             in world units; w the perspective factor where the module draws
+//             the whole bone with one (its frm's p), else null, and then the
+//             boss's camera gives it point by point, w = D / max(mn D, D -
+//             kz Z). A point of the bone lands at (WB_FX + ox + X w, oy + Y w)
+//             (shot-state.js placeSpheres). cam = {ox, oy: the projection
+//             centre in world units of the frame (x from WB_FX), D, mn, kz};
+//             D and mn are null where no bone needs them. clip is the y01 of
+//             the flat line the module clips the boss at (Cratermaw sinking:
+//             its ground line, while 0 < burrow < 1), else null: below it
+//             nothing is hit (shot-state.js hitBoss) or splashed (score.js).
+//               Cratermaw (cam: the view's projection centre with the bob,
+//                 D = FOC 1100 design units, mn 0.22, kz = 1 / k, k the view's
+//                 world units per design unit): body (every rig item but the
+//                 arms, the mega crown and dish), w null, m the view's own
+//                 V.M and V.c0 (with the bob) scaled by k; per arm (armR the
+//                 rig's sgn +1, armL -1) boom (the arm frame F turned to the
+//                 elbow), boomram (from its anchor to the boom, stretched by
+//                 its length over RAM_L0), stick (F moved to the elbow and
+//                 turned to the wrist), stickram (from q0 to q1, the side it
+//                 is drawn on in the frame), bucket (the bucket pose PB; the
+//                 mega form's giant bucket on the gauntlet's PBk), pinS, pinE,
+//                 pinB (each pin builds its own frame), all with w = the
+//                 module's p of that piece; the mega form's sleeve (PS, w its
+//                 p) and jaws (PS, w null); body_crown (the crown's seat with
+//                 its spin) and body_dish (the dish PD0 with its aim), w null.
 //   parts     one frame per part (PARTS), the C9/C10 contract C10's qaPart
 //             inverts: origin = the part's joint projected as drawn (x01,
 //             y01); rot = the canvas angle (y down, atan2(dy, dx)) of the
@@ -402,6 +450,39 @@ export const PARTS = deepFreeze({
   warden: ['body', 'arm1', 'arm2', 'arm3', 'arm4'],
 });
 
+// The bones (ruling C10-N13 1.1): BONES[boss][part][boneId], parts in PARTS
+// order, bones in the order the hit volumes visit them. A boss joins as its
+// port lands (C10b-e); until then its poses have no bones and HIT has no
+// entry for it.
+const ALL = { kind: 'solid', forms: 'all' }, BASE = { kind: 'solid', forms: 'base' }, MEGA = { kind: 'solid', forms: 'mega' };
+const armBones = (p) => ({
+  [p + '_boom']: ALL, [p + '_boomram']: ALL, [p + '_stick']: ALL, [p + '_stickram']: ALL, [p + '_bucket']: ALL,
+  [p + '_pinS']: ALL, [p + '_pinE']: ALL, [p + '_pinB']: BASE, [p + '_sleeve']: MEGA, [p + '_jaws']: MEGA,
+});
+export const BONES = deepFreeze({
+  cratermaw: { body: { body: ALL, body_crown: MEGA, body_dish: MEGA }, armR: armBones('armR'), armL: armBones('armL') },
+});
+
+// The damage stage of a health ratio, each boss module's own stageOf
+// (boss-cratermaw.js :634, boss-scorpion.js :746, boss-hydra.js :761,
+// boss-stormwing.js :910, boss-warden.js :624), comparators and numbering
+// exact (ruling C10-N13 A1): the fight writes a stage record whenever its
+// health changes this, and the module draws its damage from the same rule.
+const STAGE_OF = {
+  cratermaw: (hp) => (hp >= 0.66 ? 0 : hp >= 0.33 ? 1 : hp >= 0.1 ? 2 : 3),
+  scorpion: (hp) => { hp = hp == null || !isFinite(hp) ? 1 : +hp; return hp > 0.66 ? 0 : hp > 0.33 ? 1 : hp > 0.1 ? 2 : 3; },
+  hydra: (hp) => (hp >= 0.66 ? 0 : hp >= 0.33 ? 1 : hp >= 0.1 ? 2 : 3),
+  stormwing: (hp) => (hp > 0.66 ? 0 : hp > 0.33 ? 1 : hp > 0.1 ? 2 : 3),
+  warden: (hp) => (hp > 0.66 ? 1 : hp > 0.33 ? 2 : hp >= 0.1 ? 3 : 4),
+};
+// the stages each boss counts (a stage record names one of them)
+const STAGES = { cratermaw: [0, 1, 2, 3], scorpion: [0, 1, 2, 3], hydra: [0, 1, 2, 3], stormwing: [0, 1, 2, 3], warden: [1, 2, 3, 4] };
+export function stageOf(bossId, hp) {
+  const f = STAGE_OF[bossId];
+  if (!f) throw new RangeError(`boss-script stageOf: unknown boss ${String(bossId)}`);
+  return f(hp);
+}
+
 // The stretch of the approved frame each boss's body uses in each phase, size
 // and the mega form: [x0, x1] moved from Plan P's measured wb-cam-data.json
 // (P2, sha1 906bb5832a52138870733770ff8005254b408b29; its committed copy is
@@ -442,7 +523,7 @@ const eOut = (k) => 1 - Math.pow(1 - c01(k), 3);
 const eIn = (k) => Math.pow(c01(k), 3);
 
 // ---- The records ----------------------------------------------------------------------------
-const KINDS = ['phase', 'size', 'atk', 'mega', 'end'];
+const KINDS = ['phase', 'size', 'atk', 'mega', 'end', 'stage'];
 const finite = Number.isFinite;
 const applied = new WeakMap();   // script -> how many records it has read (the plan's cache key)
 const plans = new WeakMap();     // script -> {n, plan}
@@ -453,7 +534,7 @@ export function createScript({ bossId, seed, openAt }, records = null) {
   if (!finite(openAt)) throw new TypeError(`boss-script: openAt is a time in ms, not ${String(openAt)}`);
   const script = {
     bossId, seed, openAt,
-    records: { phases: [], size: [], attacks: [], megaAt: null, end: null, gen: 0 },
+    records: { phases: [], size: [], attacks: [], megaAt: null, end: null, stages: [], gen: 0 },
   };
   applied.set(script, 0);
   if (records) {
@@ -465,6 +546,7 @@ export function createScript({ bossId, seed, openAt }, records = null) {
       ...(records.attacks || []).map((a) => ({ kind: 'atk', a })),
       ...(records.megaAt == null ? [] : [{ kind: 'mega', at: records.megaAt }]),
       ...(records.end ? [{ kind: 'end', end: records.end }] : []),
+      ...(records.stages || []).map((s) => ({ kind: 'stage', stage: s.stage, at: s.at })),
     ];
     const at = (r) => (r.kind === 'atk' ? r.a.t0 : r.kind === 'end' ? r.end.at : r.at);
     recs.sort((p, q) => at(p) - at(q));
@@ -494,6 +576,9 @@ export function applyRecord(script, rec) {
   } else if (rec.kind === 'mega') {
     if (!finite(rec.at)) throw new RangeError(`boss-script applyRecord: a mega record is {at}, not ${JSON.stringify(rec)}`);
     R.megaAt = rec.at;
+  } else if (rec.kind === 'stage') {
+    if (!STAGES[script.bossId].includes(rec.stage) || !finite(rec.at)) throw new RangeError(`boss-script applyRecord: a stage record is {stage: ${STAGES[script.bossId].join('/')}, at}, not ${JSON.stringify(rec)}`);
+    R.stages.push({ stage: rec.stage, at: rec.at });
   } else {
     if (!rec.end || !finite(rec.end.at)) throw new RangeError(`boss-script applyRecord: an end record is {end: {kind, at}}, not ${JSON.stringify(rec)}`);
     R.end = rec.end;
@@ -531,15 +616,29 @@ export function artPoseAt(script, tMs) {
   return IMPL[script.bossId].art(planOf(script), t, phaseAt(script, t), sizeAt(script, t), megaAt(script, t));
 }
 
-// size is the fight's (the hit volumes' table, HIT[boss][size]), which the
+// size is the fight's (the hit volumes' form is size, or 'mega'), which the
 // module-shaped pose need not carry: the Scorpion's mega form is drawn at
-// size S twice over, whatever the fight's size.
+// size S twice over, whatever the fight's size. The stage is the latest stage
+// record's (ruling C10-N13 A1), else the stage of a full bar.
+const stageAt = (script, t) => { const s = latest(script.records.stages, t); return s ? s.stage : stageOf(script.bossId, 1); };
 export function poseAt(script, tMs) {
-  const a = artPoseAt(script, tMs);
-  const d = IMPL[script.bossId].derive(a);
+  const t = frozen(script, tMs);
+  return poseOfArt(script.bossId, artPoseAt(script, tMs), sizeAt(script, t), stageAt(script, t));
+}
+// The pose of an art pose a at the fight's size and damage stage: what poseAt
+// answers, for tools/worldboss/hitshapes.mjs, which draws each pose at every
+// stage it can be seen at. A boss with no BONES entry has no bones and a
+// camera no bone needs.
+const NO_CAM = Object.freeze({ ox: 0, oy: 0, D: null, mn: null, kz: 1 });
+export function poseOfArt(bossId, a, size, stage) {
+  const I = IMPL[bossId];
+  if (!I) throw new RangeError(`boss-script poseOfArt: unknown boss ${String(bossId)}`);
+  if (!STAGES[bossId].includes(stage)) throw new RangeError(`boss-script poseOfArt: ${bossId} has no damage stage ${String(stage)}`);
+  const d = I.derive(a, stage);
   return {
-    x01: d.x01, y01: d.y01, r01: d.r01, facing: d.facing, act: d.act !== undefined ? d.act : a.act, phase: a.phase, size: sizeAt(script, frozen(script, tMs)), mega: a.mega,
-    plane: d.plane, hidden: d.hidden, parts: d.parts, key: d.key,
+    x01: d.x01, y01: d.y01, r01: d.r01, facing: d.facing, act: d.act !== undefined ? d.act : a.act, phase: a.phase, size, mega: a.mega,
+    plane: d.plane, hidden: d.hidden, parts: d.parts, key: d.key, stage,
+    bones: d.bones || {}, cam: d.cam || NO_CAM, clip: d.clip === undefined ? null : d.clip,
   };
 }
 
@@ -628,6 +727,20 @@ IMPL.cratermaw = (() => {
   const rz3 = (a) => { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; };
   const ELM = [1, 0, 0, 0, CE, SE, 0, -SE, CE];
   const pose = (R, T) => ({ R: R || I3, T: T || [0, 0, 0] });
+  // pose composition and inverse (:260-263, :1582-1586)
+  function poseMul(P, R, T) {
+    const t = T ? ap3(P.R, T[0], T[1], T[2]) : [0, 0, 0];
+    return { R: R ? mul3(P.R, R) : P.R, T: [t[0] + P.T[0], t[1] + P.T[1], t[2] + P.T[2]] };
+  }
+  const poseInv = (P) => {
+    const R = P.R, Rt = [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]];
+    const t = ap3(Rt, P.T[0], P.T[1], P.T[2]);
+    return { R: Rt, T: [-t[0], -t[1], -t[2]] };
+  };
+  const ALONG_X = [0, 0, 1, 0, 1, 0, -1, 0, 0];             // :453
+  const UPF = [1, 0, 0, 0, 0, -1, 0, 1, 0];                 // :454
+  const MAW = { x: 41, y: -58, hl: 9 };                     // :596
+  const MAST = { x: -44, y: -96 };                          // :1575
   function mkView(cx, cy, k, yaw, pitch, bank, sq, off) {
     const R = mul3(ELM, mul3(ry3(yaw), mul3(rz3(pitch || 0), rx3(bank || 0))));
     const s = sq == null ? 1 : sq;
@@ -730,7 +843,7 @@ IMPL.cratermaw = (() => {
   const MEGA_ARMS = [84, -126, -0.45], MEGA_SPREAD = 0.85;
   const MEGA_ROAR = [60, -134, -0.65];
   function primeState(s) {
-    return Object.assign({ spread: MEGA_SPREAD, mega: true }, s, { arms: s.arms || MEGA_ARMS.slice() });
+    return Object.assign({ spread: MEGA_SPREAD, mawExt: 8, mega: true }, s, { arms: s.arms || MEGA_ARMS.slice() });
   }
   function coreAtMega(s) {
     const sp = primeState(s);
@@ -1190,7 +1303,72 @@ IMPL.cratermaw = (() => {
       x01: body.x01, y01: body.y01, r01: H / 2 / FH, facing: V.near, plane: 'play', hidden: burrow >= 1,
       parts: { body, armR: arm(1), armL: arm(-1) },
       key: (mega ? 'mega-' : '') + (burrow > 0 ? 'burrow' : a.act || 'idle') + (V.near < 0 ? '-l' : '-r'),
+      bones: bonesOf(sp, V, mega, pz, armP, spread),
+      cam: { ox: V.cx, oy: V.cy, D: FOC, mn: 0.22, kz: 1 / V.k },
+      // drawBoss clips a sinking boss at its flat ground line, groundY + 0.5 (clipAboveGround :1483-1491)
+      clip: burrow > 0 && burrow < 1 ? a.groundY01 + 0.5 / FH : null,
     };
+  }
+  // The bones (ruling C10-N13 6, C10b commit 1), each from the rig's own expressions as the module draws
+  // it (drawArm :1114-1173, pin :1171, drawGauntlet :1777-1811, armGeom :1595-1602, drawPrime's crown and
+  // mast :2129-2133, drawSuitPart :2043-2047, drawMast :1907-1920): m maps the bone's local frame (world
+  // units at w = 1: design units x k) to the camera (X, Y, Z in world units; Z x kz is the module's
+  // depth D), w the perspective factor of the frm the module draws the piece with, or null where it
+  // draws it with several (the body, the jaws, the crown, the dish: cam gives it point by point).
+  // The boom ram's local x is stretched by its length over RAM_L0 design units (it slides in and out).
+  const RAM_L0 = 40;
+  function bonesOf(sp, V, mega, pz, armP, spread) {
+    const k = V.k;
+    // m of the pose P (body coords), turned by Rb about tb (in P's coords) and stretched sx along x
+    const M = (P, tb, Rb, sx) => {
+      const A = mul3(V.M, P.R), L = mul3(A, Rb || I3), s = sx || 1;
+      const c = ap3(A, tb[0], tb[1], tb[2]), t = ap3(V.M, P.T[0], P.T[1], P.T[2]);
+      return [L[0] * s, L[1], L[2], k * (c[0] + t[0] + V.c0[0]), L[3] * s, L[4], L[5], k * (c[1] + t[1] + V.c0[1]), L[6] * s, L[7], L[8], k * (c[2] + t[2] + V.c0[2])];
+    };
+    const Z3 = [0, 0, 0];
+    const out = { body: { m: M(pose(), Z3, null, 1), w: null }, body_crown: null, body_dish: null };
+    if (mega) {
+      const spin = -(sp.t || 0) * (sp.reduced ? 0.5 : 1.3) * (sp.crownRate || 1);
+      out.body_crown = { m: M(poseMul(pose(ALONG_X, [MAW.x, MAW.y, 0]), rz3(spin), [0, 0, MAW.hl + (sp.mawExt || 0)]), Z3, null, 1), w: null };
+      const PM = poseMul(pose(), UPF, [MAST.x, MAST.y, 0]), top2 = 9 + lerp(8, 22, 1) + lerp(4, 16, 1);
+      out.body_dish = { m: M(poseMul(PM, ry3(-lerp(0.62, 0.95, c01(sp.charge || 0))), [0, 0, top2 + 2]), Z3, null, 1), w: null };
+    }
+    for (const sgn of [1, -1]) {
+      const b = sgn > 0 ? 'armR' : 'armL';
+      const PA = armFrame(sgn, spread), J = armJoints(armP(sgn));
+      const F = frm(V, PA, [J.ex * 0.6, J.ey * 0.6, 0]), w = F.p;
+      const bdx = J.ex, bdy = J.ey, bl = Math.hypot(bdx, bdy) || 1, bnx = -bdy / bl, bny = bdx / bl;
+      const ax = -12, ay = 12, px = bdx * 0.55 + bnx * 6.5, py = bdy * 0.55 + bny * 6.5;
+      const fdx = J.wx - J.ex, fdy = J.wy - J.ey, fl = Math.hypot(fdx, fdy) || 1, fnx = -fdy / fl, fny = fdx / fl;
+      const sd = fnx > 0 ? 1 : -1;
+      const q0 = [J.ex + fdx * 0.1 + fnx * 6.4 * sd, J.ey + fdy * 0.1 + fny * 6.4 * sd], q1 = [J.ex + fdx * 0.76 + fnx * 4.6 * sd, J.ey + fdy * 0.76 + fny * 4.6 * sd];
+      const pinOf = (P) => ({ m: M(P, Z3, null, 1), w: frm(V, P, [0, 0, 0]).p });
+      out[b + '_boom'] = { m: M(PA, Z3, rz3(Math.atan2(J.ey, J.ex)), 1), w };
+      out[b + '_boomram'] = { m: M(PA, [ax, ay, 0], rz3(Math.atan2(py - ay, px - ax)), Math.hypot(px - ax, py - ay) / RAM_L0), w };
+      out[b + '_stick'] = { m: M(PA, [J.ex, J.ey, 0], rz3(Math.atan2(fdy, fdx)), 1), w };
+      out[b + '_stickram'] = { m: M(PA, [q0[0], q0[1], 0], rz3(Math.atan2(q1[1] - q0[1], q1[0] - q0[0])), 1), w };
+      out[b + '_pinS'] = pinOf(poseMul(PA, null, [0, 0, 0]));
+      out[b + '_pinE'] = pinOf(poseMul(PA, null, [J.ex, J.ey, 0]));
+      const PB = poseMul(PA, rz3(Math.atan2(fdy, fdx) + pz[2]), [J.wx, J.wy, 0]);
+      if (!mega) {
+        out[b + '_bucket'] = { m: M(PB, Z3, null, 1), w: frm(V, PB, [12, 0, 0]).p };
+        out[b + '_pinB'] = pinOf(poseMul(PB, null, [0, 0, 0]));
+        out[b + '_sleeve'] = null; out[b + '_jaws'] = null;
+      } else {
+        // the gauntlet (armGeom's PS and PB; the giant bucket rides the sleeve, drawSuitPart's rel)
+        const dx = fdx / fl, dy = fdy / fl;
+        const PS = poseMul(PA, [-dy, 0, dx, dx, 0, dy, 0, 1, 0], [J.ex, J.ey, 0]);
+        const rel = poseMul(poseInv(PS), PB.R, PB.T), PBk = poseMul(PS, rel.R, rel.T);
+        out[b + '_bucket'] = { m: M(PBk, Z3, null, 1), w: frm(V, PBk, [16, 0, 0]).p };
+        out[b + '_pinB'] = null;
+        out[b + '_sleeve'] = { m: M(PS, Z3, null, 1), w: frm(V, PS, [0, 0, fl * 0.5]).p };
+        out[b + '_jaws'] = { m: M(PS, Z3, null, 1), w: null };
+      }
+    }
+    // in BONES order
+    const o = {};
+    for (const part of Object.keys(BONES.cratermaw)) for (const id of Object.keys(BONES.cratermaw[part])) o[id] = out[id];
+    return o;
   }
   // The weak spot: the module's own core (coreAt / coreAtMega). Exposure
   // (R16): the louvres open as the eruption's art opens them (vent), and the

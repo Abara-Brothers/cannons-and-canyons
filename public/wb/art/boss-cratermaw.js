@@ -190,6 +190,7 @@
   }
   // Glow: a radial gradient inside a rect (the game's "glare, not a circle" trick).
   function glow(ctx, cx, cy, r, c, a) {
+    if (QFX) return;
     if (a <= 0.003 || r <= 0.5 || !isFinite(cx) || !isFinite(cy)) return;
     const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
     g.addColorStop(0, rgba(c, a)); g.addColorStop(0.45, rgba(c, a * 0.45)); g.addColorStop(1, rgba(c, 0));
@@ -287,7 +288,13 @@
     const p = V.foc / Math.max(V.foc * 0.22, V.foc - D);
     return { A, N, a0, kp: V.k * p, p, cx: V.cx, cy: V.cy, D, V };
   }
-  const PX = (F, x, y, z) => F.cx + (F.A[0] * x + F.A[1] * y + F.A[2] * z + F.a0[0]) * F.kp;
+  // (ruling C10-N13 1.8) the bone pass under way (qaBones, below), or null; and whether a qa draw is under
+  // way, which draws no glow, smoke, flame, sparks, thrusters, seam lines or plumes (ruling C10-N4)
+  let QB = null, QFX = false;
+  const PX = (F, x, y, z) => {
+    if (QB !== null && QB.cur !== null) qbPt(F, x, y, z);
+    return F.cx + (F.A[0] * x + F.A[1] * y + F.A[2] * z + F.a0[0]) * F.kp;
+  };
   const PY = (F, x, y, z) => F.cy + (F.A[3] * x + F.A[4] * y + F.A[5] * z + F.a0[1]) * F.kp;
   const PD = (F, x, y, z) => F.A[6] * x + F.A[7] * y + F.A[8] * z + F.a0[2];
   const facing = (F, nx, ny, nz) => F.N[6] * nx + F.N[7] * ny + F.N[8] * nz;
@@ -363,6 +370,7 @@
     const sg = a2 > 0 ? 1 : -1;
     for (let i = 0; i < n; i++) {
       const x = prof[2 * i], y = prof[2 * i + 1];
+      if (QB !== null && QB.cur !== null) { qbPt(F, x, y, z0); qbPt(F, x, y, z1); }
       const bx = A[0] * x + A[1] * y + a0[0], by = A[3] * x + A[4] * y + a0[1];
       SB0[2 * i] = F.cx + (bx + A[2] * z0) * k; SB0[2 * i + 1] = F.cy + (by + A[5] * z0) * k;
       SB1[2 * i] = F.cx + (bx + A[2] * z1) * k; SB1[2 * i + 1] = F.cy + (by + A[5] * z1) * k;
@@ -473,6 +481,7 @@
     for (let i = 0; i < 12; i++) {
       const v = Rr ? ap3(Rr, m[i][0], m[i][1], m[i][2]) : m[i];
       const x = c[0] + v[0] * R, y = c[1] + v[1] * R, z = c[2] + v[2] * R;
+      if (QB !== null && QB.cur !== null) qbPt(F, x, y, z);
       RV[3 * i] = F.cx + (A[0] * x + A[1] * y + A[2] * z + F.a0[0]) * k;
       RV[3 * i + 1] = F.cy + (A[3] * x + A[4] * y + A[5] * z + F.a0[1]) * k;
       RD[i] = A[6] * x + A[7] * y + A[8] * z;
@@ -521,6 +530,7 @@
   // Thin smoke: a few soft lumpy puffs that rise straight up and fade fast, so it never hides
   // the play area. s = scale in px.
   function smokeTrail(ctx, x, y, t, seed, s, dark, red, n) {
+    if (QFX) return;
     // a thin column: puffs start small at the damaged spot and widen as they climb about two
     // tank heights, drifting a little and fading out well above the boss
     const N = n || 7, spd = red ? 0.16 : 0.26;
@@ -539,6 +549,7 @@
   }
   // A small flame: three teardrop tongues, flickering in size (not in brightness).
   function flame(ctx, x, y, s, t, seed, red, k) {
+    if (QFX) return;
     const kk = k == null ? 1 : k;
     if (kk <= 0.02 || s <= 0.5) return;
     ctx.save(); ctx.globalCompositeOperation = 'screen';
@@ -559,7 +570,7 @@
     tongue(0, s * 1.05, s * 0.28, 'rgba(255,214,120,0.95)', 4.4);
   }
   function sparkBurst(ctx, x, y, a, seed, n, spd, life, dirA, spread, g, lw) {
-    if (!(a >= 0) || a >= life) return;
+    if (QFX || !(a >= 0) || a >= life) return;
     ctx.save(); ctx.lineCap = 'butt';   // drawn over, not screened: overlapping sparks never sum to pure white
     for (let i = 0; i < n; i++) {
       const li = life * (0.55 + 0.45 * hash(seed, i, 1)); if (a >= li) continue;
@@ -895,7 +906,7 @@
     };
   }
   function drawPlume(ctx, x, y, L, hw, jets, t, red, seed) {
-    if (jets <= 0.01 || !(L > 1)) return;
+    if (QFX || jets <= 0.01 || !(L > 1)) return;
     const fl = red ? 0.9 : 0.82 + 0.18 * Math.sin(t * 41 + seed) * Math.sin(t * 23);
     const LL = L * (0.62 + 0.38 * fl);
     ctx.save(); ctx.globalCompositeOperation = 'screen';
@@ -1119,29 +1130,35 @@
     const pt = part || 'all', wantB = pt !== 'fore', wantF = pt !== 'back';
     const items = [];
     const bdx = J.ex, bdy = J.ey, bl = Math.hypot(bdx, bdy) || 1, bnx = -bdy / bl, bny = bdx / bl;
+    // (ruling C10-N13 1.8) each piece is its own bone in a bone pass (qbBone): its frame, as the boss
+    // script's derive builds it, from these same expressions; inert otherwise
+    const B = sgn > 0 ? 'armR_' : 'armL_', Z3 = [0, 0, 0];
     // boom ram (inboard)
     const ax = -12, ay = 12, px = bdx * 0.55 + bnx * 6.5, py = bdy * 0.55 + bny * 6.5;
     const mx = lerp(ax, px, 0.55), my = lerp(ay, py, 0.55);
-    if (wantB) items.push([-sgn * 5.5, 0, () => {
+    if (wantB) items.push([-sgn * 5.5, 0, () => qbBone(B + 'boomram', () => ({ m: qaM(V, PA, [ax, ay, 0], rz3(Math.atan2(py - ay, px - ax)), Math.hypot(px - ax, py - ay) / RAM_L0), w: F.p }), () => {
       prism(ctx, F, taperPts(ax, ay, mx, my, 2.8, 2.8), -sgn * 5.5 - 2, -sgn * 5.5 + 2, { mat: M_STEEL, ao });
       prism(ctx, F, taperPts(mx, my, px, py, 1.4, 1.4), -sgn * 5.5 - 1.4, -sgn * 5.5 + 1.4, { mat: M_CHROME, ao });
-    }]);
+    })]);
     // boom
-    if (wantB) items.push([0, 1, () => prism(ctx, F, taperPts(0, 0, J.ex, J.ey, 7.4, 5.6), -4, 4, { mat: M_STEEL, ao, cap: boomArt(J), gloss: 0.6 })]);
+    if (wantB) items.push([0, 1, () => qbBone(B + 'boom', () => ({ m: qaM(V, PA, Z3, rz3(Math.atan2(J.ey, J.ex)), 1), w: F.p }),
+      () => prism(ctx, F, taperPts(0, 0, J.ex, J.ey, 7.4, 5.6), -4, 4, { mat: M_STEEL, ao, cap: boomArt(J), gloss: 0.6 }))]);
     // stick + its ram
     const fdx = J.wx - J.ex, fdy = J.wy - J.ey, fl = Math.hypot(fdx, fdy) || 1, fnx = -fdy / fl, fny = fdx / fl;
     const sd = fnx > 0 ? 1 : -1;
     const q0 = [J.ex + fdx * 0.1 + fnx * 6.4 * sd, J.ey + fdy * 0.1 + fny * 6.4 * sd], q1 = [J.ex + fdx * 0.76 + fnx * 4.6 * sd, J.ey + fdy * 0.76 + fny * 4.6 * sd];
     const qm = [lerp(q0[0], q1[0], 0.5), lerp(q0[1], q1[1], 0.5)];
-    if (wantF) items.push([-sgn * 4.4, 0, () => {
+    if (wantF) items.push([-sgn * 4.4, 0, () => qbBone(B + 'stickram', () => ({ m: qaM(V, PA, [q0[0], q0[1], 0], rz3(Math.atan2(q1[1] - q0[1], q1[0] - q0[0])), 1), w: F.p }), () => {
       prism(ctx, F, taperPts(q0[0], q0[1], qm[0], qm[1], 2.1, 2.1), -sgn * 4.4 - 1.8, -sgn * 4.4 + 1.8, { mat: M_STEEL, ao });
       prism(ctx, F, taperPts(qm[0], qm[1], q1[0], q1[1], 1.1, 1.1), -sgn * 4.4 - 1.1, -sgn * 4.4 + 1.1, { mat: M_CHROME, ao });
-    }]);
-    if (wantF) items.push([0, 2, () => prism(ctx, F, taperPts(J.ex, J.ey, J.wx, J.wy, 4.8, 3.6), -3.4, 3.4, { mat: M_STEEL, ao, cap: stickArt(J) })]);
-    // joints: pins right through, wider than the bars
+    })]);
+    if (wantF) items.push([0, 2, () => qbBone(B + 'stick', () => ({ m: qaM(V, PA, [J.ex, J.ey, 0], rz3(Math.atan2(fdy, fdx)), 1), w: F.p }),
+      () => prism(ctx, F, taperPts(J.ex, J.ey, J.wx, J.wy, 4.8, 3.6), -3.4, 3.4, { mat: M_STEEL, ao, cap: stickArt(J) }))]);
+    // joints: pins right through, wider than the bars (each pin builds its own frame: its own bone)
+    const pinBone = (id, P0, x, y, fn) => qbBone(id, () => { const P = poseMul(P0, null, [x, y, 0]); return { m: qaM(V, P, Z3, null, 1), w: frm(V, P, [0, 0, 0]).p }; }, fn);
     items.push([0, 3, () => {
-      if (wantF) pin(ctx, V, PA, J.ex, J.ey, 6.6, 6, ao, C.haz);
-      if (wantB) pin(ctx, V, PA, 0, 0, 7.4, 6.6, ao, C.st4);
+      if (wantF) pinBone(B + 'pinE', PA, J.ex, J.ey, () => pin(ctx, V, PA, J.ex, J.ey, 6.6, 6, ao, C.haz));
+      if (wantB) pinBone(B + 'pinS', PA, 0, 0, () => pin(ctx, V, PA, 0, 0, 7.4, 6.6, ao, C.st4));
     }]);
     // bucket claw
     const ang = Math.atan2(fdy, fdx) + pz[2];
@@ -1149,10 +1166,12 @@
     if (wantF && !(extra && extra.hideBucket)) {
       items.push([0, 5, () => {
         const FB = frm(V, PB, [12, 0, 0]);
-        prism(ctx, FB, P_BUCKET, -6.5, 6.5, { mat: M_HAZ, ao, cap: bucketArt(st), wmat: { 6: M_DARK, 5: M_DARK } });
-        const teeth = [-4.2, 0, 4.2].map((zc) => [PD(FB, 28, 0, zc), zc]).sort((a, b) => a[0] - b[0]);
-        for (const [, zc] of teeth) prism(ctx, FB, [23.5, -2.6, 31.5, -1.2, 31.5, 1.8, 24, 3], zc - 1.5, zc + 1.5, { mat: M_CHROME, ao, capMat: M_CHROME });
-        pin(ctx, V, PB, 0, 0, 4.8, 7.5, ao, C.st4);
+        qbBone(B + 'bucket', () => ({ m: qaM(V, PB, Z3, null, 1), w: FB.p }), () => {
+          prism(ctx, FB, P_BUCKET, -6.5, 6.5, { mat: M_HAZ, ao, cap: bucketArt(st), wmat: { 6: M_DARK, 5: M_DARK } });
+          const teeth = [-4.2, 0, 4.2].map((zc) => [PD(FB, 28, 0, zc), zc]).sort((a, b) => a[0] - b[0]);
+          for (const [, zc] of teeth) prism(ctx, FB, [23.5, -2.6, 31.5, -1.2, 31.5, 1.8, 24, 3], zc - 1.5, zc + 1.5, { mat: M_CHROME, ao, capMat: M_CHROME });
+        });
+        pinBone(B + 'pinB', PB, 0, 0, () => pin(ctx, V, PB, 0, 0, 4.8, 7.5, ao, C.st4));
       }]);
     }
     if (wantF && extra && extra.items) for (const it of extra.items(PA, J, PB, F)) items.push(it);
@@ -1434,11 +1453,12 @@
     const H = opt && opt.H ? opt.H : heightPx(s);
     const V = viewOf(s, H), st = stateOf(s, H);
     const burrow = c01(s.burrow || 0), alt = s.alt || 0;
-    // (Plan C task C10, edit e) s.qaPart: only that part's solid pixels, in its own frame (qaFrame)
-    const qa = s.qaPart || null;
+    // (Plan C task C10, edit e) s.qaPart: only that part's solid pixels, in its own frame (qaFrame);
+    // (ruling C10-N13 1.8) s.qaBone: only bones' solid pixels, in the world (qaBones)
+    const qa = s.qaPart || null, qb = s.qaBone || null;
     // contact shadow on the ground plane: turns and stretches with the boss, spreads and fades
     // with height (its own view, pinned to the ground)
-    if (burrow < 0.98 && !(opt && opt.noShadow) && !qa) {
+    if (burrow < 0.98 && !(opt && opt.noShadow) && !qa && !qb) {
       const Vg = mkView(s.x, s.groundY, H / 100, st.yaw, 0, 0, 1, [0, SE * (s.depth || 0), CE * (s.depth || 0)]);
       const Fg = frm(Vg, pose(), [0, 0, 0]);
       const au = alt / (H / 100), spreadK = 1 + au / 180;
@@ -1448,17 +1468,27 @@
     ctx.save();
     const qf = qa ? qaFrame(ctx, s, V, st, qa) : null;
     if (s.alpha != null && s.alpha < 1) ctx.globalAlpha = c01(s.alpha);
-    if (burrow > 0) clipAboveGround(ctx, s, s.x - H * 3, s.x + H * 3);
+    // a qa draw is never clipped at the ground (ruling C10-N13 1.8): the hit-shape tool cuts what is
+    // under the line itself, where the game draws it cut
+    if (burrow > 0 && !qa && !qb) clipAboveGround(ctx, s, s.x - H * 3, s.x + H * 3);
     if (s.bob !== false) {
       const bob = st.act === 'move' && !st.red ? Math.sin(st.t * 15) * 0.6 : st.act === 'idle' && !st.red ? Math.sin(st.t * 2) * 0.4 : 0;
       V.cy += bob * V.k;
     }
     if (qa) {
       // the part's own rig items only (its draw order kept); no emitter, plume, beam or extra
-      const suitQ = opt && opt.suitFn ? opt.suitFn(V, st) : opt && opt.suit;
-      for (const it of rigList(ctx, s, V, st, suitQ)) if (partOfItem(it.name, V.near) === qa) it.fn();
+      QFX = true;
+      try {
+        const suitQ = opt && opt.suitFn ? opt.suitFn(V, st) : opt && opt.suit;
+        for (const it of rigList(ctx, s, V, st, suitQ)) if (partOfItem(it.name, V.near) === qa) it.fn();
+      } finally { QFX = false; }
       ctx.restore();
       return { V, st, H, qa: qf };
+    }
+    if (qb) {
+      const res = qaBones(ctx, s, V, st, opt, qb);
+      ctx.restore();
+      return { V, st, H, qa: res.qa, cam: res.cam };
     }
     drawEmitters(ctx, V, st, 'back');
     const suit = opt && opt.suitFn ? opt.suitFn(V, st) : opt && opt.suit;
@@ -1522,6 +1552,76 @@
     const fr = { x: ox, y: oy, rot: Math.atan2(ey - oy, ex - ox), scale: F.p };
     if (!s.qaWorld) { ctx.scale(1 / fr.scale, 1 / fr.scale); ctx.rotate(-fr.rot); ctx.translate(-fr.x, -fr.y); }
     return fr;
+  }
+  // (ruling C10-N13 1.8, A4, A5) s.qaBone: a bone pass. s.qaBone is a bone id (public/wb/boss-script.js
+  // BONES.cratermaw: body, body_crown, body_dish, armR_* and armL_*), drawn alone on ctx; or
+  // {boneId: ctx2d}, every bone named drawn on its own context in ONE evaluation of the rig (the
+  // others drawn nowhere). It draws in the world (no inverse frame, no ground clip), with no shadow,
+  // emitter, beam, plume, glow, smoke, flame, sparks, thruster or seam line (ruling C10-N4), and
+  // answers each bone's frame from this module's own math: {m, w, box}, m the row-major 3x4 matrix from
+  // the bone's local frame (world units at w 1) to the camera, w its perspective factor (null: its
+  // pieces are drawn at several), box [x0, y0, z0, x1, y1, z1] the bone-local bounds of the 3D points
+  // projected for it; null for a bone nothing of which was drawn. With a bone id, qa is that bone's
+  // {m, w, box} or null; with a map, {boneId: {m, w, box}} for the bones drawn. cam is the projection
+  // centre the pass drew with ({ox: V.cx, oy: V.cy}). The rig draws through a router: each bone's
+  // pieces go to its own context, everything outside the arms, the crown and the dish is the body.
+  // Inert unless s.qaBone is set: the scene path draws exactly as before.
+  const RAM_L0 = 40;                 // the boom ram's length the boss script's derive scales its bone by
+  let qbSink = null;
+  function qaM(V, P, tb, Rb, sx) {
+    const A = mul3(V.M, P.R), L = Rb ? mul3(A, Rb) : A, s = sx || 1, k = V.k;
+    const c = ap3(A, tb[0], tb[1], tb[2]), t = ap3(V.M, P.T[0], P.T[1], P.T[2]);
+    return [L[0] * s, L[1], L[2], k * (c[0] + t[0] + V.c0[0]), L[3] * s, L[4], L[5], k * (c[1] + t[1] + V.c0[1]), L[6] * s, L[7], L[8], k * (c[2] + t[2] + V.c0[2])];
+  }
+  // the inverse of m's 3x3 part, row-major
+  function inv3(m) {
+    const a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
+    const A = e * i - f * h, B = f * g - d * i, Cc = d * h - e * g, det = a * A + b * B + c * Cc;
+    return [A / det, (c * h - b * i) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, (c * d - a * f) / det, Cc / det, (b * g - a * h) / det, (a * e - b * d) / det];
+  }
+  // a 3D point (x, y, z) of frame F projected for the bone under way: into its box
+  function qbPt(F, x, y, z) {
+    const f = QB.cur, A = F.A, a0 = F.a0, k = F.V.k, iv = f.iv, m = f.m;
+    const X = k * (A[0] * x + A[1] * y + A[2] * z + a0[0]) - m[3], Y = k * (A[3] * x + A[4] * y + A[5] * z + a0[1]) - m[7], Z = k * (A[6] * x + A[7] * y + A[8] * z + a0[2]) - m[11];
+    const lx = iv[0] * X + iv[1] * Y + iv[2] * Z, ly = iv[3] * X + iv[4] * Y + iv[5] * Z, lz = iv[6] * X + iv[7] * Y + iv[8] * Z, b = f.box;
+    if (lx < b[0]) b[0] = lx; if (ly < b[1]) b[1] = ly; if (lz < b[2]) b[2] = lz;
+    if (lx > b[3]) b[3] = lx; if (ly > b[4]) b[4] = ly; if (lz > b[5]) b[5] = lz;
+  }
+  // draws fn as bone id: outside a bone pass, just fn(); in one, onto the bone's context (or nowhere),
+  // its frame mk() taken the first time the bone is drawn; answers what fn answers
+  function qbBone(id, mk, fn) {
+    if (QB === null) return fn();
+    const pc = QB.cur, pl = QB.layer;
+    let f = QB.frames[id];
+    if (!f) {
+      const fr = mk();
+      f = QB.frames[id] = { m: fr.m, w: fr.w, box: [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity], iv: inv3(fr.m) };
+    }
+    QB.cur = f; QB.layer = QB.layers[id] || qbSink;
+    try { return fn(); } finally { QB.cur = pc; QB.layer = pl; }
+  }
+  function qaBones(ctx, s, V, st, opt, qb) {
+    if (QB !== null) throw new Error('cratermaw qaBone: a bone pass is already under way');
+    const one = typeof qb === 'string', layers = one ? { [qb]: ctx } : qb;
+    if (!layers || typeof layers !== 'object') throw new TypeError('cratermaw qaBone: a bone id, or {boneId: ctx2d}');
+    if (!qbSink) qbSink = (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('2d');
+    const router = new Proxy({}, {
+      get: (_, k) => { const c = QB.layer; const v = c[k]; return typeof v === 'function' ? v.bind(c) : v; },
+      set: (_, k, v) => { QB.layer[k] = v; return true; },
+    });
+    QB = { layers, layer: qbSink, cur: null, frames: {}, router };
+    QFX = true;
+    let frames;
+    try {
+      qbBone('body', () => ({ m: qaM(V, pose(), [0, 0, 0], null, 1), w: null }), () => {
+        const suitQ = opt && opt.suitFn ? opt.suitFn(V, st) : opt && opt.suit;
+        for (const it of rigList(router, s, V, st, suitQ)) it.fn();
+      });
+      frames = QB.frames;
+    } finally { QB = null; QFX = false; }
+    const out = {};
+    for (const id of Object.keys(frames)) out[id] = { m: frames[id].m, w: frames[id].w, box: frames[id].box };
+    return { qa: one ? out[qb] || null : out, cam: { ox: V.cx, oy: V.cy } };
   }
   // the weak spot on the flank that faces the viewer
   function coreAt(s) {
@@ -1608,6 +1708,7 @@
     return [MEGA_VIS, p];
   }
   function seamLine(ctx, pts, a, lw) {
+    if (QFX) return;
     const sc = seamCol(a); if (!sc) return;
     ctx.save(); ctx.globalCompositeOperation = 'screen'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.strokeStyle = rgba(sc[0], 0.35 * sc[1]); ctx.lineWidth = lw * 3.2;
@@ -1618,7 +1719,7 @@
   }
   // a little retro-thruster: a flame cone from a nozzle, pointing along dir (screen), for flight
   function thruster(ctx, x, y, dx, dy, len, wd, k, t, seed, red) {
-    if (k <= 0.02 || !(len > 0.5)) return;
+    if (QFX || k <= 0.02 || !(len > 0.5)) return;
     const f = red ? 0.9 : 0.8 + 0.2 * Math.sin(t * 47 + seed) * Math.sin(t * 29 + seed * 2);
     const L = len * k * f, nx = -dy, ny = dx;
     ctx.save(); ctx.globalCompositeOperation = 'screen';
@@ -1774,9 +1875,11 @@
 
   // ---- ARM GAUNTLET (sleeve along the stick + giant ripper bucket) ---------------------------------
   const P_MBUCKET = P_BUCKET.map((v, i) => v * 1.32 + (i % 2 === 0 ? -1.5 : 0));
-  function drawGauntlet(ctx, V, st, PS, PBk, fl, a, ao) {
+  function drawGauntlet(ctx, V, st, PS, PBk, fl, a, ao, B) {
     // the sleeve: an octagonal armour tube from just past the elbow to the wrist
     const Fs = frm(V, PS, [0, 0, fl * 0.5]);
+    // (ruling C10-N13 1.8) in a bone pass: the sleeve, the jaws and the giant bucket are B's bones
+    const Z3 = [0, 0, 0], jawF = () => ({ m: qaM(V, PS, Z3, null, 1), w: null });
     const zA = 9, zB = Math.max(zA + 10, fl - 6);
     const collar = c01(a.clamp == null ? 1 : a.clamp);
     // collar clamps at the elbow end: four jaws that swing shut round the stick
@@ -1786,18 +1889,20 @@
       const Pj = poseMul(PS, mul3(rz3(ang), ry3(-open)), [Math.cos(ang) * 8.6, Math.sin(ang) * 8.6, zA]);
       jaws.push(Pj);
     }
-    const drawJaws = () => jaws.forEach((Pj) => prism(ctx, frm(V, Pj, [0, 0, -3]), [-1.5, -3.2, 3.5, -2.4, 3.5, 2.4, -1.5, 3.2], -7, 1, { mat: M_HAZ, ao, capMat: M_HAZ }));
+    const drawJaws = () => qbBone(B + 'jaws', jawF, () => jaws.forEach((Pj) => prism(ctx, frm(V, Pj, [0, 0, -3]), [-1.5, -3.2, 3.5, -2.4, 3.5, 2.4, -1.5, 3.2], -7, 1, { mat: M_HAZ, ao, capMat: M_HAZ })));
     const endFace = facing(Fs, 0, 0, -1) > 0;
     if (!endFace) drawJaws();
-    prism(ctx, Fs, ngonProf(8, 8.8, Math.PI / 8), zA, zB, {
+    qbBone(B + 'sleeve', () => ({ m: qaM(V, PS, Z3, null, 1), w: Fs.p }), () => prism(ctx, Fs, ngonProf(8, 8.8, Math.PI / 8), zA, zB, {
       mat: M_STEEL, ao, cap: sleeveEnd(a), wart: sleeveBands(zB - zA),
-    });
+    }));
     if (endFace) drawJaws();
     // the giant bucket (rides on the bucket's frame)
     const Fb = frm(V, PBk, [16, 0, 0]);
-    prism(ctx, Fb, P_MBUCKET, -10, 10, { mat: M_HAZ, ao, cap: megaBucketArt(a), wmat: { 6: M_DARK, 5: M_DARK } });
-    const T = [-8, -4, 0, 4, 8].map((zc) => [PD(Fb, 38, 0, zc), zc]).sort((p, q) => p[0] - q[0]);
-    for (const [, zc] of T) prism(ctx, Fb, [32, -3.2, 42.5, -1.5, 43, 2.2, 33, 3.6], zc - 1.6, zc + 1.6, { mat: M_CHROME, ao, capMat: M_CHROME });
+    qbBone(B + 'bucket', () => ({ m: qaM(V, PBk, Z3, null, 1), w: Fb.p }), () => {
+      prism(ctx, Fb, P_MBUCKET, -10, 10, { mat: M_HAZ, ao, cap: megaBucketArt(a), wmat: { 6: M_DARK, 5: M_DARK } });
+      const T = [-8, -4, 0, 4, 8].map((zc) => [PD(Fb, 38, 0, zc), zc]).sort((p, q) => p[0] - q[0]);
+      for (const [, zc] of T) prism(ctx, Fb, [32, -3.2, 42.5, -1.5, 43, 2.2, 33, 3.6], zc - 1.6, zc + 1.6, { mat: M_CHROME, ao, capMat: M_CHROME });
+    });
     if (a.thrust > 0.02) {
       const x = PX(Fs, 0, 0, zA), y = PY(Fs, 0, 0, zA), d = a.thrustDir || [0, 1];
       thruster(ctx, x, y, d[0], d[1], 30 * Fs.kp, 4 * Fs.kp, a.thrust, st.t, 9, st.red);
@@ -1918,6 +2023,24 @@
     // the dish: eight petals on a hub, tipped forward and up
     const aim = lerp(0.62, 0.95, c01(a.aim || 0));
     const PD0 = poseMul(PM, ry3(-aim), [0, 0, top2 + 2]);
+    // (ruling C10-N13 1.8) in a bone pass the dish (hub, petals, horn) is its own bone
+    const { hx, hy } = qbBone('body_dish', () => ({ m: qaM(V, PD0, [0, 0, 0], null, 1), w: null }), () => drawDish(ctx, V, st, a, PD0));
+    if (a.thrust > 0.02) {
+      for (const sx of [-1, 1]) {
+        const x = PX(Fb, sx * 9, 0, 1), y = PY(Fb, sx * 9, 0, 1), d = a.thrustDir || [0, 1];
+        thruster(ctx, x, y, d[0], d[1], 34 * Fb.kp, 4.2 * Fb.kp, a.thrust, st.t, sx, st.red);
+      }
+    }
+    const sc = seamCol(a);
+    if (sc) {
+      const pts = [];
+      for (const [x, y] of [[-9, -9], [9, -9], [9, 9], [-9, 9], [-9, -9]]) pts.push(PX(Fb, x, y, 0.5), PY(Fb, x, y, 0.5));
+      seamLine(ctx, pts, a, Math.max(1, 1.1 * Fb.kp));
+    }
+    return { hx, hy, PD0 };
+  }
+  // the dish: its hub, eight petals and the feed horn, on PD0; answers the horn's tip
+  function drawDish(ctx, V, st, a, PD0) {
     const fold = lerp(1.38, 0.38, ease(c01(a.petals == null ? 1 : a.petals)));
     const Fh = frm(V, PD0, [0, 0, 0]);
     prism(ctx, Fh, ngonProf(8, 4.4, 0), -3, 1.5, { mat: M_STEEL, capMat: M_SHELL });
@@ -1948,19 +2071,7 @@
       ctx.restore();
       box(ctx, rgba([150, 245, 255], 0.95), hx - hs * 0.3, hy - hs * 0.3, hs * 0.6, hs * 0.6);
     }
-    if (a.thrust > 0.02) {
-      for (const sx of [-1, 1]) {
-        const x = PX(Fb, sx * 9, 0, 1), y = PY(Fb, sx * 9, 0, 1), d = a.thrustDir || [0, 1];
-        thruster(ctx, x, y, d[0], d[1], 34 * Fb.kp, 4.2 * Fb.kp, a.thrust, st.t, sx, st.red);
-      }
-    }
-    const sc = seamCol(a);
-    if (sc) {
-      const pts = [];
-      for (const [x, y] of [[-9, -9], [9, -9], [9, 9], [-9, 9], [-9, -9]]) pts.push(PX(Fb, x, y, 0.5), PY(Fb, x, y, 0.5));
-      seamLine(ctx, pts, a, Math.max(1, 1.1 * Fb.kp));
-    }
-    return { hx, hy, PD0 };
+    return { hx, hy };
   }
   function mastBase() {
     return (ctx, L, z0, z1) => {
@@ -2070,13 +2181,14 @@
     else if (name === 'helm') drawHelm(ctx, V, st, P, A);
     else if (name === 'crown') {
       const seat = poseMul(pose(ALONG_X, [MAW.x, MAW.y, 0]), rz3(A.spin || 0), [0, 0, MAW.hl + g.ext]);
-      drawCrown(ctx, V, st, A.P ? poseMul(A.P, seat.R, seat.T) : seat, A);
+      const Pc = A.P ? poseMul(A.P, seat.R, seat.T) : seat;
+      qbBone('body_crown', () => ({ m: qaM(V, Pc, [0, 0, 0], null, 1), w: null }), () => drawCrown(ctx, V, st, Pc, A));
     } else if (name === 'gauntP' || name === 'gauntM') {
       const G = g.arms[name === 'gauntP' ? 1 : -1];
       if (!G) return;
       const rel = poseMul(poseInv(G.PS), G.PB.R, G.PB.T);         // bucket relative to the sleeve
       const PS = A.P ? poseMul(A.P, G.PS.R, G.PS.T) : G.PS;
-      drawGauntlet(ctx, V, st, PS, poseMul(PS, rel.R, rel.T), G.fl, A, A.ao == null ? 1 : A.ao);
+      drawGauntlet(ctx, V, st, PS, poseMul(PS, rel.R, rel.T), G.fl, A, A.ao == null ? 1 : A.ao, name === 'gauntP' ? 'armR_' : 'armL_');
     }
   }
   // the suit hook for rigList: pushes seated parts into their slots and dresses the arms
@@ -2134,7 +2246,8 @@
     const g = suitGeom(sp, V0, st0);
     const res = drawBoss(ctx, sp, {
       H, suit: null, extras: extra && extra.extras,
-      suitFn: (V, st) => makeSuit(ctx, V, st, S, g),
+      // in a bone pass the suit draws through the pass's router, as the rig does (qaBones)
+      suitFn: (V, st) => makeSuit(QB !== null ? QB.router : ctx, V, st, S, g),
     });
     return res;
   }
@@ -2946,7 +3059,7 @@
     const bu = W.bu || W.u;
     const x = lerp(x0, x1, k), y = lerp(y0, y1, k) - 4 * ap * k * (1 - k) + SE * depth * Math.sin(Math.PI * k) * bu / 38;
     if (trail) {
-      for (let j = 1; j <= 4; j++) {
+      for (let j = 1, nj = aq(W, 4); j <= nj; j++) {
         const kj = Math.max(0, k - j * 0.055), pj = FOC / (FOC - depth * Math.sin(Math.PI * kj));
         puff(ctx, lerp(x0, x1, kj), lerp(y0, y1, kj) - 4 * ap * kj * (1 - kj) + SE * depth * Math.sin(Math.PI * kj) * bu / 38, R * (0.3 + j * 0.09) * pj, j + seed, [150, 146, 136], 0.34 - j * 0.06);
       }
@@ -3321,7 +3434,7 @@
       clipAboveGround(ctx, { groundY: gy, groundAt: G }, x - u * 4, x + u * 4);
       drawMaw(ctx, V, pose(ALONG_X, [-6, -26, 0]), st, 0);
       ctx.restore();
-      if (!W.red) fxSparks(ctx, x, gy - u * 0.9, frac(W.t * 6) * 0.35, Math.floor(W.t * 6), 7, u * 3.2, 0.35, -Math.PI / 2 - sB.face * 0.9, 1.0, u * 3, Math.max(1.2, u * 0.05), true);
+      if (!W.red) fxSparks(ctx, x, gy - u * 0.9, frac(W.t * 6) * 0.35, Math.floor(W.t * 6), aq(W, 7), u * 3.2, 0.35, -Math.PI / 2 - sB.face * 0.9, 1.0, u * 3, Math.max(1.2, u * 0.05), true);
     }
     poly(ctx, C.rock3, [x - mw, gy + 1, x - mw * 0.5, gy - mh * 0.7, x - mw * 0.1, gy - mh, x + mw * 0.4, gy - mh * 0.8, x + mw, gy + 1]);
     poly(ctx, C.rock2, [x - mw * 0.5, gy - mh * 0.7, x - mw * 0.1, gy - mh, x + mw * 0.4, gy - mh * 0.8, x + mw * 0.2, gy - mh * 0.55, x - mw * 0.3, gy - mh * 0.5]);
@@ -3329,8 +3442,8 @@
     if (!W.red) { ctx.save(); ctx.globalCompositeOperation = 'screen'; glow(ctx, x, gy - mh * 0.4, mw * 0.9, [255, 140, 50], 0.22); ctx.restore(); }
     ctx.strokeStyle = `rgba(255,${W.red ? 120 : Math.round(100 + 50 * Math.sin(W.t * 9))},40,0.85)`; ctx.lineWidth = Math.max(1.2, u * 0.05);
     ctx.beginPath(); ctx.moveTo(x - mw * 0.6, gy - mh * 0.3); ctx.lineTo(x - mw * 0.15, gy - mh * 0.75); ctx.lineTo(x + mw * 0.1, gy - mh * 0.4); ctx.lineTo(x + mw * 0.5, gy - mh * 0.6); ctx.stroke();
-    fxChips(ctx, G, x, gy - mh, frac(W.t * 2.5) * 0.4, Math.floor(W.t * 2.5), 6, u * 2, 0.4, -Math.PI / 2, 1.5, u * 4, u * 0.1, [C.rock1, C.rock2, C.rock3]);
-    for (let j = 0; j < 3; j++) { const q = frac(W.t * 1.3 + j / 3); fxDust(ctx, x - sB.face * mw * 0.3, gy - mh * 0.6, q * 1.0, Math.floor(W.t * 1.3 + j / 3) * 3 + j, 2, u * 0.5, u * 1.1, 1, u * 0.2, u * 0.6, [150, 146, 136], 0.55); }
+    fxChips(ctx, G, x, gy - mh, frac(W.t * 2.5) * 0.4, Math.floor(W.t * 2.5), aq(W, 6), u * 2, 0.4, -Math.PI / 2, 1.5, u * 4, u * 0.1, [C.rock1, C.rock2, C.rock3]);
+    for (let j = 0; j < 3; j++) { const q = frac(W.t * 1.3 + j / 3); fxDust(ctx, x - sB.face * mw * 0.3, gy - mh * 0.6, q * 1.0, Math.floor(W.t * 1.3 + j / 3) * 3 + j, aq(W, 2), u * 0.5, u * 1.1, 1, u * 0.2, u * 0.6, [150, 146, 136], 0.55); }
   }
 
   // ======================================================================================
@@ -3460,8 +3573,8 @@
     }
     if (head >= 1) {
       const ai = a - 0.15;
-      fxChips(ctx, G, x, gy - 2, ai, seed * 3, 30, u * 4.6, 1.4, -Math.PI / 2, 2.2, u * 3, u * 0.16, [C.rock1, C.rock2, C.rock3, C.rock4]);
-      fxSparks(ctx, x, gy - u * 0.2, frac(W.t * 3) * 0.5, Math.floor(W.t * 3), 10, u * 4, 0.5, -Math.PI / 2, 2.6, u * 3, Math.max(1.4, u * 0.06), true);
+      fxChips(ctx, G, x, gy - 2, ai, seed * 3, aq(W, 30), u * 4.6, 1.4, -Math.PI / 2, 2.2, u * 3, u * 0.16, [C.rock1, C.rock2, C.rock3, C.rock4]);
+      fxSparks(ctx, x, gy - u * 0.2, frac(W.t * 3) * 0.5, Math.floor(W.t * 3), aq(W, 10), u * 4, 0.5, -Math.PI / 2, 2.6, u * 3, Math.max(1.4, u * 0.06), true);
       fxRing(ctx, x, gy, ai, 0.7, u * 0.4, u * 4.6, '#ffb347', Math.max(2.5, u * 0.12), SE * 1.6);
       if (!W.red) { ctx.save(); ctx.globalCompositeOperation = 'screen'; glow(ctx, x, gy - u * 0.2, u * 2.2, [255, 140, 50], 0.4 * fade); ctx.restore(); }
     }
@@ -4652,6 +4765,11 @@
   // 0.6, 0.35), picks the thinning s.quality picks (2, 1, 0), never a second scaling on top of it
   const qOf = (s) => (typeof s.cine === 'number' ? (s.cine <= 0.35 ? 0 : s.cine <= 0.6 ? 1 : 2) : s.quality === 0 || s.quality === 1 ? s.quality : 2);
   const nq = (n, q) => Math.floor(n * QMUL[q] + 1e-9);
+  // (ruling C10-N11) an attack's burst of n particles at its detail level W.q (atkX: P.quality 2, 1 or 0,
+  // default 2) keeps nq(n, q), the finale's rule (spec 6.10); the approved scene passes quality 2, so its
+  // frames do not change. QA tally, inert unless a QA page sets globalThis.WB_ATK_TALLY to an array: each
+  // burst's count is pushed. Changes no pixel.
+  const aq = (W, n) => { const r = W.q === 0 || W.q === 1 ? nq(n, W.q) : n; const T = globalThis.WB_ATK_TALLY; if (Array.isArray(T)) T.push(r); return r; };
   // (Plan C task C10, ruling C10-N5) QA tally, inert unless a QA page sets globalThis.WB_ANIM_TALLY to an
   // array: every live burst the finale counts is pushed as [its count, how many times it counts], so a test
   // rebuilds the returned particles from the bursts' own counts at each detail level. Changes no pixel.
@@ -5505,7 +5623,7 @@
   // of the fight's frame, alt in tank heights, t the animation clock, and this module's own fields) and
   // s.P the projection the attacks get ({x(x01), y(y01), u}). The drawing side adds what the script's
   // header says it adds: x = P.x(x01), groundY = P.y(groundY01), u (s.u, else P.u), alt x u, hp (s.hp,
-  // default 1) and reduced; s.qaPart, s.qaWorld, s.cine and s.quality pass through. There is no groundAt:
+  // default 1) and reduced; s.qaPart, s.qaWorld, s.qaBone, s.cine and s.quality pass through. There is no groundAt:
   // a burrow clips at the flat groundY line, as the script's own placement (its derive) assumes. Without
   // s.game, s is drawn exactly as before.
   // ======================================================================================
@@ -5522,7 +5640,7 @@
     if (a.alt !== undefined) o.alt = a.alt * u;
     o.hp = typeof s.hp === 'number' ? s.hp : 1;
     o.reduced = !!s.reduced;
-    for (const k of ['qaPart', 'qaWorld', 'cine', 'quality']) if (s[k] !== undefined) o[k] = s[k];
+    for (const k of ['qaPart', 'qaWorld', 'qaBone', 'cine', 'quality']) if (s[k] !== undefined) o[k] = s[k];
     return o;
   }
 
@@ -5537,7 +5655,8 @@
   // for what rides on the body (the ram dust and charge sparks, the leap's jet wash, the burrow mound, the
   // uplink beam; without P.at they are left out). minion_driller's P.from is the driller's {x01, face}.
   // Markers, damage numbers, callouts, shake and flash are not drawn here: C12 draws its own.
-  // P.quality is accepted and not applied (the approved views draw these at full detail).
+  // (ruling C10-N11) P.quality (2, 1 or 0; default 2) thins every burst of particles as the finale's detail
+  // does (aq); rings, ground columns, boulders and beams are drawn whole.
   // The approved scene() draws every weapon through these same functions: it passes a.art (its own
   // placements and times, its clock T and loop length P) and a scene-only P (G: its ground in px; pieces:
   // the parts of a layer to draw at that point of its draw order), so its frames are the frames it drew
@@ -5555,7 +5674,7 @@
     if (!a.art && !P.G && typeof P.ground !== 'function') throw new TypeError('cratermaw attacks: P.ground(x01) -> y01');
     const w = P.x(1) - P.x(0), h = P.y(1) - P.y(0);
     const G = P.G || ((x) => P.y(P.ground((x - P.x(0)) / w)));
-    const X = { ctx, w, h, u: P.u, bu: BU(P.u), red: !!P.reduced, G };
+    const X = { ctx, w, h, u: P.u, bu: BU(P.u), red: !!P.reduced, G, q: P.quality === 0 || P.quality === 1 ? P.quality : 2 };
     if (a.art) { X.tau = a.art.T; X.P = a.art.P; }
     else {
       const Tk = (a.impactAt - a.t0) / 1000;
@@ -5593,22 +5712,22 @@
   }
   function drawSpit(ctx, a, k, P) {
     const X = atkX(ctx, a, k, P, SPIT_OFF), d = a.art || spitPlan(a, X, P), { h, bu, G } = X;
-    if (X.want('back', 'landDust')) for (const g of d.tg) fxDust(ctx, g.x, G(g.x), ageOf(X, g.land, 1.5), g.x, 4, bu * 0.5, bu * 0.8, 1.4, bu * 0.15, bu * 0.5, [150, 146, 136], 0.55);
+    if (X.want('back', 'landDust')) for (const g of d.tg) fxDust(ctx, g.x, G(g.x), ageOf(X, g.land, 1.5), g.x, aq(X, 4), bu * 0.5, bu * 0.8, 1.4, bu * 0.15, bu * 0.5, [150, 146, 136], 0.55);
     if (!X.want('front', 'flight')) return;
     const a1 = ageOf(X, d.rel, d.split - d.rel);
     if (a1 >= 0) spitRock(ctx, X, d.M.x, d.M.y, d.S0.x, d.S0.y, a1 / (d.split - d.rel), h * 0.04, 120, bu * 0.4, 3, X.red ? 0.7 : 0.5 + 0.5 * Math.sin(X.t * 20), true);
     const am = ageOf(X, d.rel, 0.3);
-    if (am >= 0) fxDust(ctx, d.M.x, d.M.y, am, 9, 3, bu * 0.3, bu * 0.2, 0.5, bu * 0.1, bu * 0.3, [150, 146, 136], 0.6);
+    if (am >= 0) fxDust(ctx, d.M.x, d.M.y, am, 9, aq(X, 3), bu * 0.3, bu * 0.2, 0.5, bu * 0.1, bu * 0.3, [150, 146, 136], 0.6);
     const as = ageOf(X, d.split, 0.6);
-    if (as >= 0) { fxSparks(ctx, d.S0.x, d.S0.y, as, 77, 10, bu * 3, 0.5, 0, TAU, bu * 2, Math.max(1.2, bu * 0.05), true); fxRing(ctx, d.S0.x, d.S0.y, as, 0.35, bu * 0.1, bu * 0.7, '#ffb347', Math.max(2, bu * 0.07), 1); }
+    if (as >= 0) { fxSparks(ctx, d.S0.x, d.S0.y, as, 77, aq(X, 10), bu * 3, 0.5, 0, TAU, bu * 2, Math.max(1.2, bu * 0.05), true); fxRing(ctx, d.S0.x, d.S0.y, as, 0.35, bu * 0.1, bu * 0.7, '#ffb347', Math.max(2, bu * 0.07), 1); }
     for (const g of d.tg) {
       const af = ageOf(X, d.split, g.land - d.split);
       if (af >= 0) spitRock(ctx, X, d.S0.x, d.S0.y, g.x, G(g.x), af / (g.land - d.split), h * 0.06, g.depth, bu * 0.26, g.x, 1, true);
       const al = ageOf(X, g.land, 1.2);
       if (al >= 0) {
-        fxChips(ctx, G, g.x, G(g.x) - 2, al, g.x, 12, bu * 3, 1.0, -Math.PI / 2, 1.9, bu * 3.5, bu * 0.12, [C.rock1, C.rock2, C.rock3, C.rock4]);
+        fxChips(ctx, G, g.x, G(g.x) - 2, al, g.x, aq(X, 12), bu * 3, 1.0, -Math.PI / 2, 1.9, bu * 3.5, bu * 0.12, [C.rock1, C.rock2, C.rock3, C.rock4]);
         fxRing(ctx, g.x, G(g.x), al, 0.45, bu * 0.1, bu * 0.9, '#ffb347', Math.max(2, bu * 0.08), 0.3);
-        fxSparks(ctx, g.x, G(g.x) - bu * 0.1, al, g.x + 3, 6, bu * 2.4, 0.4, -Math.PI / 2, 2, bu * 2, Math.max(1.2, bu * 0.05), true);
+        fxSparks(ctx, g.x, G(g.x) - bu * 0.1, al, g.x + 3, aq(X, 6), bu * 2.4, 0.4, -Math.PI / 2, 2, bu * 2, Math.max(1.2, bu * 0.05), true);
       }
     }
   }
@@ -5634,21 +5753,21 @@
       for (let i = 0; i < 6; i++) {
         const tt = d.ram + i * 0.11, a2 = X.tau - tt; if (a2 < 0) continue;
         const bx = d.ramX(tt); if (bx == null) continue;
-        fxDust(ctx, bx, G(bx), a2, 50 + i, 3, bu * 0.7, bu * 0.9, 1.1, bu * 0.2, bu * 0.6, [150, 146, 136], 0.55);
+        fxDust(ctx, bx, G(bx), a2, 50 + i, aq(X, 3), bu * 0.7, bu * 0.9, 1.1, bu * 0.2, bu * 0.6, [150, 146, 136], 0.55);
       }
     }
     if (X.want('front', 'impact')) {
       const ai = ageOf(X, d.hit.t, 1.0);
       if (ai >= 0) {
         const x = d.hit.x, y = G(x) - bu * 0.5;
-        fxSparks(ctx, x, y, ai, 31, 20, bu * 5, 0.55, Math.PI, 2.6, bu * 3, Math.max(1.4, bu * 0.06), true);
-        fxChips(ctx, G, x, G(x), ai, 32, 16, bu * 3, 1.0, -Math.PI * 0.75, 1.4, bu * 4, bu * 0.13, [C.rock1, C.rock2, C.rock3]);
+        fxSparks(ctx, x, y, ai, 31, aq(X, 20), bu * 5, 0.55, Math.PI, 2.6, bu * 3, Math.max(1.4, bu * 0.06), true);
+        fxChips(ctx, G, x, G(x), ai, 32, aq(X, 16), bu * 3, 1.0, -Math.PI * 0.75, 1.4, bu * 4, bu * 0.13, [C.rock1, C.rock2, C.rock3]);
         fxRing(ctx, x, y, ai, 0.4, bu * 0.2, bu * 1.3, '#ffd9a0', Math.max(2, bu * 0.1), 1);
       }
     }
     if (X.want('front', 'charge') && d.cur) {
       const ch = kIn(X.tau, d.ram, d.ramHit);
-      if (ch > 0 && ch < 1) fxSparks(ctx, d.chargeX, G(d.cur.x) - 2, frac(X.t * 5) * 0.3, Math.floor(X.t * 5), 8, bu * 3, 0.3, d.chargeDir, 0.8, bu * 3, Math.max(1.2, bu * 0.05), true);
+      if (ch > 0 && ch < 1) fxSparks(ctx, d.chargeX, G(d.cur.x) - 2, frac(X.t * 5) * 0.3, Math.floor(X.t * 5), aq(X, 8), bu * 3, 0.3, d.chargeDir, 0.8, bu * 3, Math.max(1.2, bu * 0.05), true);
     }
   }
 
@@ -5665,15 +5784,15 @@
   }
   function drawSlam(ctx, a, k, P) {
     const X = atkX(ctx, a, k, P, a.art ? 1 : slamRight(a, P) ? 3.125 : 3.15), d = a.art || slamPlan(a, X, P), { bu, G } = X;
-    if (X.want('back', 'landDust')) fxDust(ctx, d.slam.x, G(d.slam.x), ageOf(X, d.slam.t, 2.4), d.slam.t, 12, bu * 3.6, bu * 1.6, 2.4, bu * 0.4, bu * 1.3, [150, 146, 136], 0.6);
-    if (X.want('back', 'launchDust')) fxDust(ctx, d.launchX, G(d.launchX), ageOf(X, d.launch, 1.4), d.launch + 5, 6, bu * 2, bu * 0.6, 1.4, bu * 0.25, bu * 0.8, [150, 146, 136], 0.5);
+    if (X.want('back', 'landDust')) fxDust(ctx, d.slam.x, G(d.slam.x), ageOf(X, d.slam.t, 2.4), d.slam.t, aq(X, 12), bu * 3.6, bu * 1.6, 2.4, bu * 0.4, bu * 1.3, [150, 146, 136], 0.6);
+    if (X.want('back', 'launchDust')) fxDust(ctx, d.launchX, G(d.launchX), ageOf(X, d.launch, 1.4), d.launch + 5, aq(X, 6), bu * 2, bu * 0.6, 1.4, bu * 0.25, bu * 0.8, [150, 146, 136], 0.5);
     // the jump-jets' wash on the ground under it, while this leap is in the air
     const sB = d.cur;
     if (X.want('back', 'wash') && sB && ageOf(X, d.flight.a, d.flight.b - d.flight.a) >= 0 && sB.act === 'fly' && sB.jets > 0) {
       const thr = bu * 4.2, near = c01(1 - (sB.alt || 0) / thr) * sB.jets;
       if (near > 0.02) {
         const gx = sB.x, gyy = G(gx);
-        for (let j = 0; j < 8; j++) {
+        for (let j = 0, nj = aq(X, 8); j < nj; j++) {
           const q = frac(X.t * (X.red ? 0.6 : 1.5) + j / 8), sg = j % 2 ? 1 : -1;
           const px = gx + sg * (bu * 0.6 + q * bu * 2.8), py = G(px) - q * bu * 0.45;
           puff(ctx, px, py, bu * (0.18 + 0.42 * q), j * 1.7, [150, 146, 136], 0.5 * (1 - q) * near);
@@ -5693,8 +5812,8 @@
         fxRing(ctx, sl.x, gy, a2, 0.8, bu * 0.5, bu * 5.6, '#c9b391', Math.max(3, bu * 0.16), 0.24);
         fxRing(ctx, sl.x, gy, a2 - 0.06, 0.6, bu * 0.3, bu * 3.6, '#ffb347', Math.max(2.5, bu * 0.12), 0.24);
         fxRing(ctx, sl.x, gy - bu * 0.6, a2, 0.35, bu * 0.4, bu * 2.2, '#ffe2b8', Math.max(2, bu * 0.08), 0.55);
-        fxChips(ctx, G, sl.x, gy - 2, a2, sl.t * 7, 40, bu * 4.6, 1.5, -Math.PI / 2, 2.4, bu * 3.0, bu * 0.17, [C.rock1, C.rock2, C.rock3, C.rock4]);
-        fxSparks(ctx, sl.x, gy - bu * 0.2, a2, sl.t * 9, 16, bu * 5, 0.5, -Math.PI / 2, 2.8, bu * 3, Math.max(1.4, bu * 0.06), true);
+        fxChips(ctx, G, sl.x, gy - 2, a2, sl.t * 7, aq(X, 40), bu * 4.6, 1.5, -Math.PI / 2, 2.4, bu * 3.0, bu * 0.17, [C.rock1, C.rock2, C.rock3, C.rock4]);
+        fxSparks(ctx, sl.x, gy - bu * 0.2, a2, sl.t * 9, aq(X, 16), bu * 5, 0.5, -Math.PI / 2, 2.8, bu * 3, Math.max(1.4, bu * 0.06), true);
         if (!X.red && a2 < 0.3) { ctx.save(); ctx.globalCompositeOperation = 'screen'; glow(ctx, sl.x, gy - bu * 0.3, bu * 2.4, [255, 170, 80], 0.45 * (1 - a2 / 0.3)); ctx.restore(); }
       }
     }
@@ -5716,22 +5835,22 @@
   function drawMine(ctx, a, k, P) {
     const X = atkX(ctx, a, k, P, MINE_OFF), d = a.art || minePlan(a, X, P), { u, bu, G } = X;
     const e = d.erupt, l = d.land, v = d.dive;
-    if (X.want('back', 'eruptDust')) fxDust(ctx, e.x, G(e.x), ageOf(X, e.t, 2.4), e.so + 11, 12, bu * 2.0, bu * 2.8, 2.4, bu * 0.35, bu * 1.2, [150, 146, 136], 0.65);
-    if (X.want('back', 'landDust')) fxDust(ctx, l.x, G(l.x), ageOf(X, l.t, 1.6), l.so + 21, 6, bu * 2.2, bu * 0.5, 1.6, bu * 0.3, bu * 0.8, [150, 146, 136], 0.5);
-    if (X.want('back', 'diveDust')) fxDust(ctx, v.x, G(v.x), ageOf(X, v.tDust, 1.8), v.so + 31, 7, bu * 1.2, bu * 1.6, 1.8, bu * 0.3, bu * 0.9, [150, 146, 136], 0.6);
+    if (X.want('back', 'eruptDust')) fxDust(ctx, e.x, G(e.x), ageOf(X, e.t, 2.4), e.so + 11, aq(X, 12), bu * 2.0, bu * 2.8, 2.4, bu * 0.35, bu * 1.2, [150, 146, 136], 0.65);
+    if (X.want('back', 'landDust')) fxDust(ctx, l.x, G(l.x), ageOf(X, l.t, 1.6), l.so + 21, aq(X, 6), bu * 2.2, bu * 0.5, 1.6, bu * 0.3, bu * 0.8, [150, 146, 136], 0.5);
+    if (X.want('back', 'diveDust')) fxDust(ctx, v.x, G(v.x), ageOf(X, v.tDust, 1.8), v.so + 31, aq(X, 7), bu * 1.2, bu * 1.6, 1.8, bu * 0.3, bu * 0.9, [150, 146, 136], 0.6);
     if (X.want('back', 'mound') && d.cur && d.cur.burrow >= 0.999 && ageOf(X, d.mound.t, d.mound.life) >= 0) burrowMound(X, d.cur);
     if (X.want('front', 'diveChips')) {
       const a2 = ageOf(X, v.tChips, 0.75);
       if (a2 >= 0) {
         const x = v.x + v.face * bu * 1.2;
-        fxChips(ctx, G, x, G(x) - 2, frac(a2 * 4) * 0.5, Math.floor(a2 * 4) + v.so, 9, bu * 3, 0.5, -Math.PI / 2, 1.4, bu * 4, bu * 0.12, [C.rock1, C.rock2, C.rock3]);
+        fxChips(ctx, G, x, G(x) - 2, frac(a2 * 4) * 0.5, Math.floor(a2 * 4) + v.so, aq(X, 9), bu * 3, 0.5, -Math.PI / 2, 1.4, bu * 4, bu * 0.12, [C.rock1, C.rock2, C.rock3]);
       }
     }
     if (X.want('front', 'erupt')) {
       const a2 = ageOf(X, e.t, 1.6), x = e.x, gy = G(x);
       if (a2 >= 0) {
-        fxChips(ctx, G, x, gy - 2, a2, e.so + 41, 46, bu * 5.4, 1.6, -Math.PI / 2, 1.2, bu * 3.2, bu * 0.19, [C.rock1, C.rock2, C.rock3, C.rock4]);
-        fxSparks(ctx, x, gy - bu * 0.2, a2, e.so + 42, 14, bu * 4, 0.6, -Math.PI / 2, 1.4, bu * 3, Math.max(1.3, bu * 0.06), true);
+        fxChips(ctx, G, x, gy - 2, a2, e.so + 41, aq(X, 46), bu * 5.4, 1.6, -Math.PI / 2, 1.2, bu * 3.2, bu * 0.19, [C.rock1, C.rock2, C.rock3, C.rock4]);
+        fxSparks(ctx, x, gy - bu * 0.2, a2, e.so + 42, aq(X, 14), bu * 4, 0.6, -Math.PI / 2, 1.4, bu * 3, Math.max(1.3, bu * 0.06), true);
         fxRing(ctx, x, gy, a2, 0.7, bu * 0.4, bu * 4.4, '#c9b391', Math.max(2.5, bu * 0.12), 0.24);
         fxColumns(ctx, G, x, a2, 1.0, bu * 2.6, bu);
         // big tumbling boulders thrown out of the eruption, through depth
@@ -5756,7 +5875,7 @@
   }
   function drawOrb(ctx, a, k, P) {
     const X = atkX(ctx, a, k, P, ORB_OFF), d = a.art || orbPlan(a, X, P), { bu, G } = X;
-    if (X.want('back', 'dust')) fxDust(ctx, d.x, G(d.x), ageOf(X, d.hit, 2.4), d.seed, 10, bu * 2.2, bu * 1.8, 2.4, bu * 0.3, bu * 1.1, [150, 146, 136], 0.6);
+    if (X.want('back', 'dust')) fxDust(ctx, d.x, G(d.x), ageOf(X, d.hit, 2.4), d.seed, aq(X, 10), bu * 2.2, bu * 1.8, 2.4, bu * 0.3, bu * 1.1, [150, 146, 136], 0.6);
     if (X.want('front', 'uplink') && d.dish) {
       const a2 = ageOf(X, d.c0 + 0.4, 1.6), dish = d.dish;
       if (a2 >= 0) {
@@ -5786,7 +5905,7 @@
   }
   function drawDrillerSparks(ctx, a, k, P) {
     const X = atkX(ctx, a, k, P, 1), d = a.art || drillerSparkPlan(X, P);
-    if (X.want('front', 'sparks') && d.on) fxSparks(ctx, d.x, d.y, frac(X.t * 4) * 0.4, Math.floor(X.t * 4), d.n, d.spd, 0.4, d.dir, d.spread, d.g, d.lw, true);
+    if (X.want('front', 'sparks') && d.on) fxSparks(ctx, d.x, d.y, frac(X.t * 4) * 0.4, Math.floor(X.t * 4), aq(X, d.n), d.spd, 0.4, d.dir, d.spread, d.g, d.lw, true);
   }
 
   const ATTACKS = {

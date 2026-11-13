@@ -20,6 +20,8 @@
 //       weak spot;
 //   bossCirclesAt(script, tMs)   the boss's hit circles at tMs, placed as
 //       hitBoss places them, for the splash of a shell landing beside it;
+//   placeSpheres(script, pose, who, visit, near)   that one placement, for
+//       a pose in hand (the hit-shape tool and its suite measure with it);
 //   wellsAt(attackRecords, tMs)  the Black Sun wells a shell fired at tMs
 //       flies through (ruling RL-8);
 //   pointTime(t0, i)   when a shell fired at t0 shows its point i.
@@ -88,55 +90,154 @@ function gapsOf(arenaId) {
   return gaps;
 }
 
-// ---- The boss (5.8, R16) ----------------------------------------------------------
-// The boss is the hit volumes of the pose it stands in at that moment
-// (HIT[bossId][size][pose key]): for each part, circles in the part's own
-// frame, [cx, cy, r, cx, cy, r, ...] in world units, moved by that part's
-// transform. A part's transform {x01, y01, rot, scale} places the part's
-// origin at (WB_FX + x01 x WB_FW, y01 x WB_H) and turns its frame by rot
-// radians (as a canvas turns, y down: x' = x cos - y sin, y' = x sin + y cos)
-// and scales it, so a circle's centre is the origin plus scale x the turned
-// (cx, cy), and its radius scale x r. Facing is not applied here: the pose
-// key and the part transforms the boss script gives already say how the boss
-// stands.
+// ---- The boss (5.8, R16; ruling C10-N13 1.5, 1.6) ----------------------------------
+// The boss is its hit volumes placed by the bones of the pose it stands in at
+// that moment. HIT[bossId][form][part][bone] is a list of spheres
+// [x, y, z, r, ...] in whole world units in the bone's own frame, one list per
+// bone for each form (form = 'mega' in the mega form, else the pose's size).
+// The pose (boss-script.js poseAt) gives each bone's frame, {m, w} or null
+// (nothing of the bone drawn now), and the boss's camera cam {ox, oy, D, mn,
+// kz}. A sphere's centre (x, y, z) goes to (X, Y, Z) = m (x, y, z, 1), m a
+// row-major 3x4 matrix; its perspective is the frame's w, or (w null) the
+// camera's w = D / max(mn D, D - kz Z) at that point; and it stands on the
+// screen at (WB_FX + ox + X w, oy + Y w). The sphere is drawn as an ellipse:
+// J = w [[m0 m1 m2] [m4 m5 m6]], plus (w^2 kz / D) [X; Y] [m8 m9 m10] where
+// the camera's w is not at its floor, and the semi-axes a >= b are r times
+// the square roots of J J^T's eigenvalues. The ellipse is answered as circles
+// inside it: none when b < 1, one of radius b when a <= 1.05 b, else a chain
+// along the major axis, n = min(9, 1 + 2 ceil(2L / b)) circles at t from -L
+// to L (L = (a^2 - b^2) / a), each the largest circle about its centre that
+// the ellipse holds, b sqrt(1 - t^2 / (a^2 - b^2)).
 //
-// A pose the hit volumes do not cover, or a part with no transform, is a
-// fault in the generated volumes or the script, never a miss: it throws, so
-// it is found the first time a suite flies a shell at that pose, instead of
-// leaving a boss that nothing can hit.
+// A frame the pose lacks, or one that is not 12 finite numbers with a w that
+// is null or a number above 0 (and, for w null, a camera with a finite D > 0,
+// 0 < mn < 1 and kz > 0), or a form the volumes lack, is a fault in the
+// generated volumes or the script, never a miss: it throws, so it is found
+// the first time a suite flies a shell at that pose, instead of leaving a
+// boss that nothing can hit.
 //
 // The boss is asked two questions, and both are answered from this one
-// placement (placeCircles): is a shell's point on it (hitBoss, for a contact
+// placement (placeSpheres): is a shell's point on it (hitBoss, for a contact
 // at fire time and at every re-test), and where are its circles (bossCirclesAt,
 // for a splash when a shell lands beside it). A shell must find the boss in
 // the same place whether it touches it or lands next to it, so the transform
-// is written once, here. When the background-plane projection (5.8) or the
-// approved hit volumes change how a part is placed, they change it in
-// placeCircles, and the contact and the splash move together.
+// is written once, here; the hit-shape tool (tools/worldboss/hitshapes.mjs)
+// and its render suite measure the volumes through bossCirclesAt as well.
 //
-// placeCircles hands visit(part, x, y, r) each circle of the pose in world
-// units, part by part in the volumes' order, and stops at the first circle
-// visit answers true for. It answers that circle's part, or null when visit
-// never answered true.
-function placeCircles(script, pose, who, visit) {
-  const sizes = script.HIT[script.bossId];
-  const table = sizes && sizes[pose.size] && sizes[pose.size][pose.key];
-  if (!table) throw new RangeError(`shot-state ${who}: no hit volumes for ${script.bossId} size ${pose.size} pose ${pose.key}`);
+// placeSpheres hands visit(part, x, y, r) each circle of the pose in world
+// units, part by part in the volumes' order (a part's bones one after
+// another), and stops at the first circle visit answers true for. It answers
+// that circle's part, or null when visit never answered true. Given a point
+// `near` ({x, y}), visit is only ever asked about circles that could hold it:
+// a bone, and then a sphere, is passed over when the point is farther from
+// its centre than any circle of it reaches (ruling C10-N13 A2), so hitBoss
+// answers what the full placement answers, in less time.
+const SPHERE_EPS = 1e-9;
+const BOUNDS = new WeakMap();      // a bone's spheres -> the sphere round them all [x, y, z, R]
+function boundOf(c) {
+  let b = BOUNDS.get(c);
+  if (b) return b;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let k = 0; k + 3 < c.length; k += 4) {
+    x0 = Math.min(x0, c[k]); x1 = Math.max(x1, c[k]);
+    y0 = Math.min(y0, c[k + 1]); y1 = Math.max(y1, c[k + 1]);
+    z0 = Math.min(z0, c[k + 2]); z1 = Math.max(z1, c[k + 2]);
+  }
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
+  let R = 0;
+  for (let k = 0; k + 3 < c.length; k += 4) R = Math.max(R, Math.hypot(c[k] - cx, c[k + 1] - cy, c[k + 2] - cz) + c[k + 3]);
+  b = [cx, cy, cz, R];
+  BOUNDS.set(c, b);
+  return b;
+}
+export function placeSpheres(script, pose, who, visit, near = null) {
+  const id = script.bossId;
+  const form = pose.mega ? 'mega' : pose.size;
+  const forms = script.HIT[id];
+  const table = forms && Object.prototype.hasOwnProperty.call(forms, form) ? forms[form] : null;
+  if (!table) throw new RangeError(`shot-state ${who}: no hit volumes for ${id} form ${String(form)} (pose ${pose.key})`);
+  const where = (bone) => `${id} form ${form} pose ${pose.key} bone ${bone}`;
+  const cam = pose.cam;
+  const bones = pose.bones || {};
   for (const part of Object.keys(table)) {
-    const tr = pose.parts && pose.parts[part];
-    if (!tr || ![tr.x01, tr.y01, tr.rot, tr.scale].every(Number.isFinite)) {
-      throw new RangeError(`shot-state ${who}: ${script.bossId} pose ${pose.key} has no transform for part ${part}`);
-    }
-    const ox = WB_FX + tr.x01 * WB_FW, oy = tr.y01 * WB_H;
-    const cos = Math.cos(tr.rot), sin = Math.sin(tr.rot), sc = tr.scale;
-    const c = table[part];
-    for (let k = 0; k + 2 < c.length; k += 3) {
-      const cx = ox + sc * (c[k] * cos - c[k + 1] * sin);
-      const cy = oy + sc * (c[k] * sin + c[k + 1] * cos);
-      if (visit(part, cx, cy, sc * c[k + 2])) return part;
+    const list = table[part];
+    for (const bone of Object.keys(list)) {
+      const f = bones[bone];
+      if (f === null) continue;
+      if (f === undefined || typeof f !== 'object') throw new RangeError(`shot-state ${who}: ${where(bone)} has no frame`);
+      const m = f.m;
+      if (!Array.isArray(m) || m.length !== 12 || !m.every(Number.isFinite)) throw new RangeError(`shot-state ${who}: ${where(bone)}'s m is not 12 finite numbers`);
+      const fw = f.w;
+      if (fw !== null && !(Number.isFinite(fw) && fw > 0)) throw new RangeError(`shot-state ${who}: ${where(bone)}'s w is neither null nor a number above 0`);
+      if (!cam || !Number.isFinite(cam.ox) || !Number.isFinite(cam.oy)) throw new RangeError(`shot-state ${who}: ${where(bone)}: the pose has no camera (ox, oy)`);
+      const D = cam.D, mn = cam.mn, kz = cam.kz;
+      if (fw === null && !(Number.isFinite(D) && D > 0 && Number.isFinite(mn) && mn > 0 && mn < 1 && Number.isFinite(kz) && kz > 0)) {
+        throw new RangeError(`shot-state ${who}: ${where(bone)} has w null and the camera has no D > 0, 0 < mn < 1 and kz > 0`);
+      }
+      const c = list[bone];
+      if (!c.length) continue;
+      const ox = WB_FX + cam.ox, oy = cam.oy;
+      const nxy = Math.hypot(m[0], m[1], m[2], m[4], m[5], m[6]), nz = Math.hypot(m[8], m[9], m[10]);
+      const wOf = (Z) => (fw !== null ? fw : D / Math.max(mn * D, D - kz * Z));
+      if (near) {
+        // The bone's sphere: no circle of it reaches past `reach` from its centre.
+        const [bx, by, bz, R] = boundOf(c);
+        const X = m[0] * bx + m[1] * by + m[2] * bz + m[3], Y = m[4] * bx + m[5] * by + m[6] * bz + m[7], Z = m[8] * bx + m[9] * by + m[10] * bz + m[11];
+        const w = wOf(Z);
+        let reach = R * w * nxy;
+        if (fw === null) {
+          const rho = Math.hypot(nxy, nz) * R, w1 = wOf(Z + rho), w0 = wOf(Z - rho), xy = Math.hypot(X, Y);
+          reach = R * w1 * nxy + xy * (w1 - w0) + R * w1 * w1 * (kz / D) * (xy + rho) * nz;
+        }
+        const dx = near.x - (ox + X * w), dy = near.y - (oy + Y * w);
+        const lim = reach * (1 + SPHERE_EPS) + SPHERE_EPS;
+        if (dx * dx + dy * dy > lim * lim) continue;
+      }
+      for (let k = 0; k + 3 < c.length; k += 4) {
+        const x = c[k], y = c[k + 1], z = c[k + 2], r = c[k + 3];
+        const X = m[0] * x + m[1] * y + m[2] * z + m[3], Y = m[4] * x + m[5] * y + m[6] * z + m[7], Z = m[8] * x + m[9] * y + m[10] * z + m[11];
+        const persp = fw === null && D - kz * Z > mn * D;
+        const w = wOf(Z);
+        const cx = ox + X * w, cy = oy + Y * w;
+        if (near) {
+          const lim = r * w * (nxy + (persp ? w * Math.hypot(X, Y) * kz * nz / D : 0)) * (1 + SPHERE_EPS) + SPHERE_EPS;
+          const dx = near.x - cx, dy = near.y - cy;
+          if (dx * dx + dy * dy > lim * lim) continue;
+        }
+        // J, the sphere's ellipse on the screen, and J J^T = [[p, q], [q, s]].
+        const g = persp ? (w * w * kz) / D : 0;
+        const j0 = w * m[0] + g * X * m[8], j1 = w * m[1] + g * X * m[9], j2 = w * m[2] + g * X * m[10];
+        const j3 = w * m[4] + g * Y * m[8], j4 = w * m[5] + g * Y * m[9], j5 = w * m[6] + g * Y * m[10];
+        const p = j0 * j0 + j1 * j1 + j2 * j2, q = j0 * j3 + j1 * j4 + j2 * j5, s = j3 * j3 + j4 * j4 + j5 * j5;
+        const mid = (p + s) / 2, dev = Math.hypot((p - s) / 2, q);
+        const a = r * Math.sqrt(mid + dev), b = r * Math.sqrt(Math.max(0, mid - dev));
+        if (!(b >= 1)) continue;
+        if (a <= 1.05 * b) {
+          if (visit(part, cx, cy, b)) return part;
+          continue;
+        }
+        let ux, uy;
+        if (q !== 0) { ux = mid + dev - s; uy = q; } else if (p >= s) { ux = 1; uy = 0; } else { ux = 0; uy = 1; }
+        const ul = Math.hypot(ux, uy);
+        ux /= ul; uy /= ul;
+        const e2 = a * a - b * b, L = e2 / a, n = Math.min(9, 1 + 2 * Math.ceil((2 * L) / b));
+        for (let i = 0; i < n; i++) {
+          const t = -L + (2 * L * i) / (n - 1);
+          if (visit(part, cx + t * ux, cy + t * uy, b * Math.sqrt(Math.max(0, 1 - (t * t) / e2)))) return part;
+        }
+      }
     }
   }
   return null;
+}
+
+// The line a sinking boss is clipped at, in world y (ruling C10-N13 1.6), or
+// null: the boss script's pose.clip, a frame fraction.
+function clipOf(script, pose, who) {
+  const c = pose.clip;
+  if (c === null) return null;
+  if (!Number.isFinite(c)) throw new RangeError(`shot-state ${who}: ${script.bossId} pose ${pose.key} has a clip that is neither null nor a number`);
+  return c * WB_H;
 }
 
 // Whether (x, y) is on the boss at tMs: null, or {part, weak}.
@@ -145,27 +246,38 @@ function placeCircles(script, pose, who, visit) {
 // weak hit, even off every part's circles (the hit volumes are "the parts'
 // circles plus the weak-spot circle", 5.8), and then part is null. Exposure is
 // in the circle's radius, which the boss script changes; there is no other
-// gate (R16). A burrowed boss (hidden) cannot be hit at all.
+// gate (R16). A burrowed boss (hidden) cannot be hit at all, and a sinking
+// one only above the line it is drawn cut at (pose.clip): a point under it
+// touches neither a part nor the weak spot.
 export function hitBoss(script, x, y, tMs) {
   const pose = script.poseAt(script.s, tMs);
   if (pose.hidden) return null;
+  const clipY = clipOf(script, pose, 'hitBoss');
+  if (clipY !== null && y > clipY) return null;
   const ws = script.weakSpotAt(script.s, tMs);
   const wx = WB_FX + ws.x01 * WB_FW, wy = ws.y01 * WB_H, wr = ws.r01 * WB_H;
   const weak = (x - wx) * (x - wx) + (y - wy) * (y - wy) <= wr * wr;
-  const part = placeCircles(script, pose, 'hitBoss', (p, cx, cy, r) => (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r);
+  const part = placeSpheres(script, pose, 'hitBoss', (p, cx, cy, r) => (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r, { x, y });
   if (part !== null) return { part, weak };
   return weak ? { part: null, weak: true } : null;
 }
 
-// The boss's hit circles at tMs, in world units: [{part, x, y, r}], every
-// part's circles placed exactly as hitBoss places them, and none while the
-// boss is burrowed. The fight measures a splash to these (4.1). The weak
-// spot is not among them: a splash is never weak.
+// The boss's hit circles at tMs, in world units: [{part, x, y, r, clipY}],
+// every part's circles placed exactly as hitBoss places them, and none while
+// the boss is burrowed. While it is sinking, a circle wholly under its clip
+// line is left out, and every circle carries the line (clipY, world y, or
+// null), for the splash is measured to what of the circle shows above it
+// (score.js splashToCircles). The fight measures a splash to these (4.1).
+// The weak spot is not among them: a splash is never weak.
 export function bossCirclesAt(script, tMs) {
   const pose = script.poseAt(script.s, tMs);
   if (pose.hidden) return [];
+  const clipY = clipOf(script, pose, 'bossCirclesAt');
   const circles = [];
-  placeCircles(script, pose, 'bossCirclesAt', (part, x, y, r) => { circles.push({ part, x, y, r }); return false; });
+  placeSpheres(script, pose, 'bossCirclesAt', (part, x, y, r) => {
+    if (clipY === null || y - r < clipY) circles.push({ part, x, y, r, clipY });
+    return false;
+  });
   return circles;
 }
 

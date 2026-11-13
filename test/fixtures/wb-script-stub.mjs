@@ -18,22 +18,45 @@
 //   applyRecord(script, rec) pushes rec onto script.recs, in time order.
 //   poseAt(script, tMs) and weakSpotAt(script, tMs): frame fractions.
 //   reach() -> {x0: 0.31, x1: 0.69}, the boss stage.
+//   stageOf(bossId, hp): each boss's damage stage, as the real script's.
 //   MOVES: the stub's two moving attacks. PARTS: one part, 'body'.
-//   HIT[bossId][size].idle.body = [0, 0, 1000]: the disc, in its part frame.
+//   BONES: one bone, 'body', of the part 'body' (ruling C10-N13 1.7).
+//   HIT[bossId][form].body.body = [0, 0, 0, 1000]: the disc, a sphere in its
+//   bone's frame, which poseAt's bones.body (w 1, no turn) places exactly
+//   where the disc stands, for every form (S, M, L and mega).
 //
 // Positions are frame fractions, as the real script gives them: the server
 // converts with x = WB_FX + x01 * WB_FW, y = y01 * WB_H, r = r01 * WB_H.
 import { groundY01, x01Of } from '../../public/wb/arena-ground.js';
-import { BOSSES, WB_H } from '../../public/wb/wb-const.js';
+import { BOSSES, WB_FW, WB_H } from '../../public/wb/wb-const.js';
 
-const SIZES = ['S', 'M', 'L'];
-const KINDS = ['phase', 'size', 'atk', 'mega', 'end'];
+const FORMS = ['S', 'M', 'L', 'mega'];
+const KINDS = ['phase', 'size', 'atk', 'mega', 'end', 'stage'];
 
 export const MOVES = Object.freeze({ moon_slam: true, undermine: true });
 export const PARTS = Object.freeze(Object.fromEntries(Object.keys(BOSSES).map((b) => [b, Object.freeze(['body'])])));
+export const BONES = Object.freeze(Object.fromEntries(Object.keys(BOSSES).map((b) => [b, Object.freeze({
+  body: Object.freeze({ body: Object.freeze({ kind: 'solid', forms: 'all' }) }),
+})])));
 export const HIT = Object.freeze(Object.fromEntries(Object.keys(BOSSES).map((b) => [b, Object.freeze(Object.fromEntries(
-  SIZES.map((size) => [size, Object.freeze({ idle: Object.freeze({ body: Object.freeze([0, 0, 1000]) }) })]),
+  FORMS.map((form) => [form, Object.freeze({ body: Object.freeze({ body: Object.freeze([0, 0, 0, 1000]) }) })]),
 ))])));
+
+// Each boss's damage stage of its health fraction: the real script's
+// stageOf (public/wb/boss-script.js, from each boss's art), copied so the
+// server's suites need nothing of the real script. wb_script.mjs checks
+// the two give the same stage over every boss and the threshold ties.
+const STAGE_OF = {
+  cratermaw: (hp) => (hp >= 0.66 ? 0 : hp >= 0.33 ? 1 : hp >= 0.1 ? 2 : 3),
+  scorpion: (hp) => { hp = hp == null || !Number.isFinite(+hp) ? 1 : +hp; return hp > 0.66 ? 0 : hp > 0.33 ? 1 : hp > 0.1 ? 2 : 3; },
+  hydra: (hp) => (hp >= 0.66 ? 0 : hp >= 0.33 ? 1 : hp >= 0.1 ? 2 : 3),
+  stormwing: (hp) => (hp > 0.66 ? 0 : hp > 0.33 ? 1 : hp > 0.1 ? 2 : 3),
+  warden: (hp) => (hp > 0.66 ? 1 : hp > 0.33 ? 2 : hp >= 0.1 ? 3 : 4),
+};
+export function stageOf(bossId, hp) {
+  arenaOf(bossId);
+  return STAGE_OF[bossId](hp);
+}
 
 const arenaOf = (bossId) => {
   if (!BOSSES[bossId]) throw new RangeError(`wb-script-stub: unknown boss ${bossId}`);
@@ -53,6 +76,7 @@ export function createScript({ bossId, seed, openAt }, records = null) {
       ...(records.attacks || []).map((a) => ({ kind: 'atk', a })),
       ...(records.megaAt == null ? [] : [{ kind: 'mega', at: records.megaAt }]),
       ...(records.end ? [{ kind: 'end', end: records.end }] : []),
+      ...(records.stages || []).map((s) => ({ kind: 'stage', stage: s.stage, at: s.at })),
     ];
     const at = (r) => (r.kind === 'atk' ? r.a.t0 : r.kind === 'end' ? r.end.at : r.at);
     recs.sort((p, q) => at(p) - at(q));
@@ -104,13 +128,20 @@ export function poseAt(script, tMs) {
   const phase = latest(script, 'phase', tMs);
   const size = latest(script, 'size', tMs);
   const mega = !!latest(script, 'mega', tMs);
+  const stage = latest(script, 'stage', tMs);
   // Burrowed (Undermine) from the record's t0 until it erupts at impactAt.
   const hidden = attacks(script, 'undermine').some((a) => a.t0 <= tMs && tMs < a.impactAt);
   return {
     x01, y01, r01: 1000 / WB_H, facing: 1, act: 'idle',
     phase: phase ? phase.phase : 1, size: size ? size.size : 'S', mega,
     plane: 'play', hidden, key: 'idle',
+    stage: stage ? stage.stage : stageOf(script.bossId, 1),
     parts: { body: { x01, y01, rot: 0, scale: 1 } },
+    // The disc's one bone, unturned at w 1, its origin at the disc's centre
+    // (x from WB_FX, as cam's ox is): no perspective and no clip.
+    bones: { body: { m: [1, 0, 0, x01 * WB_FW, 0, 1, 0, y01 * WB_H, 0, 0, 1, 0], w: 1 } },
+    cam: { ox: 0, oy: 0, D: null, mn: null, kz: 1 },
+    clip: null,
   };
 }
 

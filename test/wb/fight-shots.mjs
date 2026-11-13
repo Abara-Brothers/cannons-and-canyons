@@ -31,7 +31,7 @@ import { makeArena } from './kit.mjs';
 import * as STUB from '../fixtures/wb-script-stub.mjs';
 import { simulateShot, surfaceAt, pointHitsTank, WEAPON_BY_ID, FIRE_TICK } from '../../public/game-core.js';
 import { baseTerrain, digCrater, groundY01, inGap, x01Of } from '../../public/wb/arena-ground.js';
-import { BOSSES, BLACK_SUN, WB_W, WB_H, HAZARDS_MAX } from '../../public/wb/wb-const.js';
+import { BOSSES, BLACK_SUN, WB_W, WB_H, WB_FX, WB_FW, HAZARDS_MAX } from '../../public/wb/wb-const.js';
 
 // The shared module is loaded inside the cases, so that before it exists the
 // other sections still run and each case here fails on its own line.
@@ -703,7 +703,7 @@ export async function run(t) {
     eq([...files].map((f) => f.slice(PUBLIC_DIR.length).split(sep).join('/')).sort(), ['game-core.js', 'wb/arena-ground.js', 'wb/shot-state.js', 'wb/wb-const.js'], 'its whole import graph');
     const child = spawnSync(process.execPath, ['--input-type=module', '-e',
       `const m = await import(${JSON.stringify(SHOT_STATE.href)}); console.log(Object.keys(m).sort().join(','));`], { encoding: 'utf8' });
-    eq([child.status, child.stdout.trim()], [0, 'bossCirclesAt,hitBoss,makeIntercept,pointTime,shotState,wellsAt'], 'it loads on its own');
+    eq([child.status, child.stdout.trim()], [0, 'bossCirclesAt,hitBoss,makeIntercept,placeSpheres,pointTime,shotState,wellsAt'], 'it loads on its own');
 
     // Shared: the state the fight flew a shot with is shotState's, so the shot
     // frame's ends are what any client gets from the frame alone.
@@ -724,19 +724,26 @@ export async function run(t) {
     eq(res.projectiles.map((q) => [q.path[q.endIndex][0], q.path[q.endIndex][1], q.endIndex, q.end]), f.ends, 'the frame alone gives every client the server\'s ends');
     eq(res.damage, [0], 'and it damages no tank');
 
-    // hitBoss: each part's circles moved by the part's transform (turned by
-    // rot as a canvas turns, scaled), the weak circle on its own, nothing
-    // while hidden, and a pose with no volumes is a fault.
+    // hitBoss: each bone's spheres moved by the bone's frame (m turns and
+    // moves it, w scales it; ruling C10-N13 1.5), the weak circle on its
+    // own, nothing while hidden, and a form with no volumes is a fault.
     const asked = [];
-    let hidden = false, weakAt = { x01: 0, y01: 0, r01: 0.01 }, key = 'k1', arm = { x01: 0.5, y01: 0.5 };
+    let hidden = false, weakAt = { x01: 0, y01: 0, r01: 0.01 }, size = 'S', arm = { x01: 0.5, y01: 0.5 };
+    const CAM0 = { ox: 0, oy: 0, D: null, mn: null, kz: 1 };
     const fake = {
       bossId: 'cratermaw', s: {},
-      poseAt: (sc, tMs) => { asked.push(tMs); return { hidden, size: 'S', key, parts: { arm: { ...arm, rot: Math.PI / 2, scale: 2 } } }; },
+      poseAt: (sc, tMs) => {
+        asked.push(tMs);
+        // turned a quarter (as a canvas turns, y down) and doubled (w 2), its
+        // origin at the arm's place
+        const m = [0, -1, 0, (arm.x01 * WB_FW) / 2, 1, 0, 0, (arm.y01 * WB_H) / 2, 0, 0, 1, 0];
+        return { hidden, size, mega: false, key: 'k1', clip: null, cam: CAM0, bones: { arm_x: { m, w: 2 } } };
+      },
       weakSpotAt: () => weakAt,
-      HIT: { cratermaw: { S: { k1: { arm: [100, 0, 50] } } } },
+      HIT: { cratermaw: { S: { arm: { arm_x: [100, 0, 0, 50] } } } },
     };
-    // The arm's origin is (24,900, 2,760); its circle (100, 0) r 50, turned a
-    // quarter and doubled, is centred at (24,900, 2,960) with r 100.
+    // The arm's origin is (24,900, 2,760); its sphere (100, 0, 0) r 50, turned
+    // a quarter and doubled, is centred at (24,900, 2,960) with r 100.
     eq(SS.hitBoss(fake, 24900, 2960, 0), { part: 'arm', weak: false }, 'the moved circle\'s centre');
     eq([SS.hitBoss(fake, 24900, 3059, 0) !== null, SS.hitBoss(fake, 24900, 3061, 0)], [true, null], 'its radius doubled');
     eq(SS.hitBoss(fake, 25100, 2760, 0), null, 'not where the circle would be unturned');
@@ -747,38 +754,51 @@ export async function run(t) {
     hidden = true;
     eq(SS.hitBoss(fake, 24900, 2960, 0), null, 'burrowed: no hit at all');
     hidden = false;
-    key = 'k2';
+    size = 'M';
     let threw = null;
     try { SS.hitBoss(fake, 24900, 2960, 0); } catch (e) { threw = e; }
-    ok(threw instanceof RangeError && /cratermaw/.test(threw.message) && /k2/.test(threw.message), 'a pose the volumes do not cover throws, naming it');
-    key = 'k1';
+    ok(threw instanceof RangeError && /cratermaw/.test(threw.message) && /form M/.test(threw.message), 'a form the volumes do not cover throws, naming it');
+    size = 'S';
     weakAt = { x01: 0, y01: 0, r01: 0.01 };
 
     // bossCirclesAt: the boss's circles as a list, for the splash (S7),
     // placed by the same code as hitBoss: the arm's circle moved, turned and
-    // doubled, none while hidden, and the same fault for a pose the volumes
+    // doubled, none while hidden, and the same fault for a form the volumes
     // do not cover.
-    eq(SS.bossCirclesAt(fake, 0), [{ part: 'arm', x: 24900, y: 2960, r: 100 }], 'the moved circle, listed');
+    eq(SS.bossCirclesAt(fake, 0), [{ part: 'arm', x: 24900, y: 2960, r: 100, clipY: null }], 'the moved circle, listed');
     hidden = true;
     eq(SS.bossCirclesAt(fake, 0), [], 'burrowed: no circles');
     hidden = false;
-    key = 'k2';
+    size = 'M';
     threw = null;
     try { SS.bossCirclesAt(fake, 0); } catch (e) { threw = e; }
-    ok(threw instanceof RangeError && /cratermaw/.test(threw.message) && /k2/.test(threw.message), 'and the same fault for a pose the volumes do not cover');
-    key = 'k1';
-    // One placement for both questions: across a boss of two parts, each
-    // turned and scaled its own way, a point is on the boss for hitBoss
-    // exactly when it is inside a circle bossCirclesAt lists, and on that
-    // circle's part (the first in the volumes' order).
+    ok(threw instanceof RangeError && /cratermaw/.test(threw.message) && /form M/.test(threw.message), 'and the same fault for a form the volumes do not cover');
+    size = 'S';
+    // One placement for both questions: across a boss of two parts and three
+    // bones, each turned its own way (one squashed into a chain of circles,
+    // one in the camera's own perspective), a point is on the boss for
+    // hitBoss exactly when it is inside a circle bossCirclesAt lists, and on
+    // that circle's part (the first in the volumes' order).
+    const rz = (a, sx = 1, sy = 1) => [Math.cos(a) * sx, -Math.sin(a) * sy, 0, Math.sin(a) * sx, Math.cos(a) * sy, 0, 0, 0, 1];
+    const frame = (R, tx, ty, tz) => [R[0], R[1], R[2], tx, R[3], R[4], R[5], ty, R[6], R[7], R[8], tz];
     const two = {
       bossId: 'cratermaw', s: {},
-      poseAt: () => ({ hidden: false, size: 'S', key: 'k1', parts: { body: { x01: 0.5, y01: 0.6, rot: 0.3, scale: 1.2 }, arm: { x01: 0.55, y01: 0.5, rot: -1.1, scale: 0.8 } } }),
+      poseAt: () => ({
+        hidden: false, size: 'S', mega: false, key: 'k1', clip: null,
+        cam: { ox: 6000, oy: 3300, D: 1100, mn: 0.22, kz: 0.06 },
+        bones: {
+          body_a: { m: frame(rz(0.3), 0, 0, 0), w: 1.2 },
+          body_b: { m: frame(rz(0.3, 1, 0.45), 300, -250, 0), w: 1.2 },
+          arm_a: { m: frame([0.5, 0, 0.866, 0, 1, 0, -0.866, 0, 0.5], 600, -800, 2500), w: null },
+        },
+      }),
       weakSpotAt: () => ({ x01: 0, y01: 0, r01: 0.001 }),
-      HIT: { cratermaw: { S: { k1: { body: [0, 0, 700, 400, -200, 300], arm: [150, 40, 220, -260, 90, 180, 500, 0, 120] } } } },
+      HIT: { cratermaw: { S: { body: { body_a: [0, 0, 0, 700], body_b: [400, -200, 0, 300] }, arm: { arm_a: [150, 40, 30, 220, -260, 90, 0, 180, 500, 0, -40, 120] } } } },
     };
     const placed = SS.bossCirclesAt(two, 0);
-    eq(placed.map((c) => c.part), ['body', 'body', 'arm', 'arm', 'arm'], 'every circle of every part, in the volumes\' order');
+    const order = placed.map((c) => c.part);
+    eq([order[0], order[order.length - 1], order.indexOf('arm') === order.lastIndexOf('body') + 1], ['body', 'arm', true], 'every circle of every part, in the volumes\' order');
+    ok(order.length > 5, `the squashed bone gives a chain (${order.length} circles)`);
     let points = 0, on = 0;
     const differ = [];
     for (let x = 23000; x <= 27000; x += 37) {
@@ -821,7 +841,7 @@ export async function run(t) {
     eq([ic(23400, gap2 + 1, 1, 0), ic(23400, gap2 - 1, 1, 0)], ['vanish', null], 'the second gap, its own edge');
     eq(contacts.length, 2, 'a vanish touches nothing');
     // The boss reaching down into a gap: a point on it there touched the boss.
-    arm = { x01: (21100 - 18900) / 12000, y01: 4100 / WB_H };       // its circle now centred at (21,100, 4,300)
+    arm = { x01: (21100 - 18900) / WB_FW, y01: 4100 / WB_H };       // its circle now centred at (21,100, 4,300)
     eq(ic(21100, 4300, 1, 0), 'burst', 'on the boss inside a gap: a burst, not a vanish');
     arm = { x01: 0.5, y01: 0.5 };
     const lunarIc = SS.makeIntercept({ arenaId: 'lunar', script: fake, t0: 0, minions: () => [] });
@@ -854,5 +874,173 @@ export async function run(t) {
     eq(W.fire(ID(3), pull).ok, true, 'fired as the Black Sun bursts');
     eq(W.frames.map((e) => e.frame).filter((x) => x.op === 'shot').map((x) => x.ends), [bent.ends, late.ends], 'the first flew with the well, the second without');
     eq(SS.wellsAt(W.fight.rec.attacks, W.clock.now()), [], 'the pull is over');
+  });
+
+  // The placement of ruling C10-N13 1.5 and 1.6, case by case, worked out
+  // here by hand: a sphere through its bone's frame, the ellipse it draws and
+  // the chain of circles inside it, the visit order, the shortcut, the
+  // faults, and the clip line of a sinking boss.
+  t.case('placement: spheres through bone frames, the chain, the clip', () => {
+    need();
+    const CAM0 = { ox: 0, oy: 0, D: null, mn: null, kz: 1 };
+    const one = (HIT) => ({ bossId: 'cratermaw', HIT: { cratermaw: HIT } });
+    const poseOf = (bones, extra = {}) => ({ size: 'S', mega: false, key: 'k', clip: null, cam: CAM0, bones, ...extra });
+    const circlesOf = (script, pose, near = null) => {
+      const out = [];
+      SS.placeSpheres(script, pose, 'test', (part, x, y, r) => { out.push([part, x, y, r]); return false; }, near);
+      return out;
+    };
+    const rel = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+    const same = (got, want, what) => ok(got.length === want.length && got.every((c, i) => c[0] === want[i][0] && [1, 2, 3].every((j) => rel(c[j], want[i][j]))),
+      `${what}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+    const sphereAt = (m, w, sph, cam = CAM0) => circlesOf(one({ S: { body: { body_a: sph } } }), poseOf({ body_a: { m, w } }, { cam }));
+
+    // Identity: the centre moved by m's last column and the camera's centre.
+    same(sphereAt([1, 0, 0, 1000, 0, 1, 0, 2000, 0, 0, 1, 0], 1, [10, 20, 30, 50], { ...CAM0, ox: 100, oy: 200 }),
+      [['body', WB_FX + 1110, 2220, 50]], 'identity');
+    // A turn about y (z comes into X) at w 1.5: a circle, r x 1.5.
+    const c4 = Math.cos(0.4), s4 = Math.sin(0.4);
+    same(sphereAt([c4, 0, s4, 7, 0, 1, 0, -3, -s4, 0, c4, 0], 1.5, [40, -10, 25, 30]),
+      [['body', WB_FX + 1.5 * (40 * c4 + 25 * s4 + 7), 1.5 * (-10 - 3), 45]], 'a rotation');
+    // A squash to half height: an ellipse 40 by 20, a chain of 7 along x.
+    const chain = (cx, cy, ux, uy) => [-30, -20, -10, 0, 10, 20, 30].map((t) => ['body', cx + t * ux, cy + t * uy, 20 * Math.sqrt(1 - (t * t) / 1200)]);
+    same(sphereAt([1, 0, 0, 500, 0, 0.5, 0, 600, 0, 0, 1, 0], 1, [0, 0, 0, 40]), chain(WB_FX + 500, 600, 1, 0), 'a squash');
+    // A plate (third column 0) seen at 60 degrees about y: 20 wide, 40 tall,
+    // the chain along y.
+    same(sphereAt([0.5, 0, 0, 500, 0, 1, 0, 600, -Math.sqrt(3) / 2, 0, 0, 0], 1, [0, 0, 0, 40]), chain(WB_FX + 500, 600, 0, 1), 'a plate at 60 degrees');
+    // Off the axis in the camera's own perspective: w = D / (D - kz Z) =
+    // 1000 / (1000 - 0.5 x 400) = 1.25, and the depth pulls the ellipse out
+    // along (X, Y): J = [w I | v], v = (w^2 kz / D) (X, Y), so J J^T =
+    // w^2 I + v v^T, its axes r sqrt(w^2 + |v|^2) along v and r w across it.
+    const camP = { ox: 50, oy: -40, D: 1000, mn: 0.2, kz: 0.5 };
+    const g = (1.25 * 1.25 * 0.5) / 1000, vx = g * 2000, vy = g * -1500, vl = Math.hypot(vx, vy);
+    const pa = 20 * Math.sqrt(1.25 * 1.25 + vl * vl), pb = 20 * 1.25, pe = pa * pa - pb * pb, pL = pe / pa, pn = Math.min(9, 1 + 2 * Math.ceil((2 * pL) / pb));
+    ok(pa > 1.05 * pb && pn === 7, `the case: a chain of 7 (aspect ${(pa / pb).toFixed(3)})`);
+    const pcx = WB_FX + 50 + 1.25 * 2000, pcy = -40 + 1.25 * -1500;
+    same(sphereAt([1, 0, 0, 2000, 0, 1, 0, -1500, 0, 0, 1, 400], null, [0, 0, 0, 20], camP),
+      Array.from({ length: pn }, (_, i) => { const t = -pL + (2 * pL * i) / (pn - 1); return ['body', pcx + (t * vx) / vl, pcy + (t * vy) / vl, pb * Math.sqrt(1 - (t * t) / pe)]; }),
+      'an off-axis point with per-point perspective');
+    // Nearer than the camera's floor: w = 1 / mn = 5, and no depth term.
+    same(sphereAt([1, 0, 0, 300, 0, 1, 0, -200, 0, 0, 1, 3000], null, [0, 0, 0, 20], camP), [['body', WB_FX + 50 + 1500, -40 - 1000, 100]], 'at the perspective floor');
+    // b under 1: nothing.
+    eq(sphereAt([0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 1, 0], 1, [0, 0, 0, 50]), [], 'a sphere drawn under 1 unit across gives no circle');
+
+    // The chain: every circle inside its ellipse, at each aspect, and the
+    // circles cover at least 95% of the ellipse up to aspect 3.
+    for (const A of [1, 1.05, 1.06, 1.14, 2, 3, 4, 8]) {
+      const cs = sphereAt([A, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], 1, [0, 0, 0, 30]).map(([, x, y, r]) => [x - WB_FX, y, r]);
+      const a = 30 * A, b = 30, e2 = a * a - b * b;
+      let worst = -Infinity;
+      for (const [cx, cy, r] of cs) {
+        ok(Math.abs(cy) <= 1e-9 && Math.abs(cx) <= (a > b ? e2 / a : 0) + 1e-9 && r <= (e2 > 0 ? b * Math.sqrt(Math.max(0, 1 - (cx * cx) / e2)) : b) + 1e-9, `aspect ${A}: the circle at ${cx} is the largest the ellipse holds there, no larger`);
+        for (let k = 0; k < 3600; k++) {
+          const x = cx + r * Math.cos((k * Math.PI) / 1800), y = cy + r * Math.sin((k * Math.PI) / 1800);
+          worst = Math.max(worst, (x * x) / (a * a) + (y * y) / (b * b));
+        }
+      }
+      ok(cs.length > 0 && worst <= 1 + 1e-9, `aspect ${A}: every circle inside the ellipse (${cs.length} circles, the farthest point at ${worst})`);
+      if (A <= 3) {
+        let inE = 0, cov = 0;
+        for (let x = -a; x <= a; x += b / 80) {
+          for (let y = -b; y <= b; y += b / 80) {
+            if ((x * x) / (a * a) + (y * y) / (b * b) > 1) continue;
+            inE++;
+            if (cs.some(([cx, cy, r]) => (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r)) cov++;
+          }
+        }
+        ok(cov / inE >= 0.95, `aspect ${A}: the circles cover ${(100 * cov / inE).toFixed(2)}% of the ellipse`);
+      }
+    }
+
+    // The visit order: part by part as the volumes list them, a part's bones
+    // one after another, whatever order the pose lists its bones in; and a
+    // point on two parts is on the first.
+    const vo = one({ S: { body: { body_a: [0, 0, 0, 100], body_b: [1000, 0, 0, 100] }, arm: { arm_a: [2000, 0, 0, 100, 0, 0, 0, 100] } } });
+    const id = [1, 0, 0, 0, 0, 1, 0, 3000, 0, 0, 1, 0];
+    const voPose = poseOf({ arm_a: { m: id, w: 1 }, body_b: { m: id, w: 1 }, body_a: { m: id, w: 1 } });
+    same(circlesOf(vo, voPose), [['body', WB_FX, 3000, 100], ['body', WB_FX + 1000, 3000, 100], ['arm', WB_FX + 2000, 3000, 100], ['arm', WB_FX, 3000, 100]], 'part by part, bones consecutive');
+    const voScript = { ...vo, s: {}, poseAt: () => voPose, weakSpotAt: () => ({ x01: 0, y01: 0, r01: 0.001 }) };
+    eq(SS.hitBoss(voScript, WB_FX + 10, 3000, 0), { part: 'body', weak: false }, 'on the body and the arm: the body, first in the volumes');
+
+    // The form: 'mega' in the mega form whatever the size, else the size.
+    const fo = one({ S: { body: { body_a: [0, 0, 0, 100] } }, mega: { body: { body_a: [500, 0, 0, 200] } } });
+    same(circlesOf(fo, poseOf({ body_a: { m: id, w: 1 } }, { mega: true })), [['body', WB_FX + 500, 3000, 200]], 'a mega pose takes the mega form');
+    same(circlesOf(fo, poseOf({ body_a: { m: id, w: 1 } })), [['body', WB_FX, 3000, 100]], 'a size S pose takes the S form');
+
+    // Faults: each throws, naming the bone; a null frame is passed over.
+    const fz = one({ S: { body: { body_a: [0, 0, 0, 100] }, arm: { arm_a: [0, 0, 0, 50] } } });
+    const throws = (bones, cam, what, re) => {
+      let e = null;
+      try { circlesOf(fz, poseOf(bones, cam ? { cam } : {})); } catch (x) { e = x; }
+      ok(e instanceof RangeError && re.test(e.message) && /cratermaw/.test(e.message), `${what} throws a RangeError naming it (${e && e.message})`);
+    };
+    const good = { m: id, w: 1 };
+    throws({ body_a: good }, null, 'a missing frame', /arm_a/);
+    throws({ body_a: good, arm_a: { m: id.slice(0, 11), w: 1 } }, null, 'a short m', /arm_a/);
+    throws({ body_a: good, arm_a: { m: [NaN, ...id.slice(1)], w: 1 } }, null, 'a NaN in m', /arm_a/);
+    throws({ body_a: good, arm_a: { m: id, w: 0 } }, null, 'w 0', /arm_a/);
+    throws({ body_a: good, arm_a: { m: id, w: null } }, null, 'w null with no camera depth', /arm_a/);
+    throws({ body_a: good, arm_a: { m: id, w: null } }, { ox: 0, oy: 0, D: 1000, mn: 1, kz: 1 }, 'w null with mn 1', /arm_a/);
+    same(circlesOf(fz, poseOf({ body_a: good, arm_a: null })), [['body', WB_FX, 3000, 100]], 'a null frame is passed over');
+    let missingForm = null;
+    try { circlesOf(fz, poseOf({ body_a: good, arm_a: good }, { size: 'L' })); } catch (x) { missingForm = x; }
+    ok(missingForm instanceof RangeError && /form L/.test(missingForm.message), 'a missing form throws, naming it');
+
+    // The shortcut (A2): a bone, then a sphere, is passed over only when no
+    // circle of it could hold the point, so hitBoss answers as the full
+    // placement does, over 100,000 points around a boss of turned, squashed,
+    // plate and perspective bones.
+    const rnd = (() => { let a = 7; return () => { a = (a * 1103515245 + 12345) % 2147483648; return a / 2147483648; }; })();
+    const turn = (ax, ay, az) => {
+      const [ca, sa, cb, sb, cc, sc] = [Math.cos(ax), Math.sin(ax), Math.cos(ay), Math.sin(ay), Math.cos(az), Math.sin(az)];
+      return [cb * cc, -cb * sc, sb, ca * sc + sa * sb * cc, ca * cc - sa * sb * sc, -sa * cb, sa * sc - ca * sb * cc, sa * cc + ca * sb * sc, ca * cb];
+    };
+    const fr = (R, t, sx = 1) => [R[0] * sx, R[1], R[2], t[0], R[3] * sx, R[4], R[5], t[1], R[6] * sx, R[7], R[8], t[2]];
+    const spheres = (n, span) => Array.from({ length: n }, () => [Math.round((rnd() - 0.5) * span), Math.round((rnd() - 0.5) * span), Math.round((rnd() - 0.5) * span * 0.6), 20 + Math.floor(rnd() * 160)]).flat();
+    const fuzzHIT = { cratermaw: { S: { body: { body_a: spheres(30, 1600), body_b: spheres(12, 900) }, arm: { arm_a: spheres(10, 700), arm_b: spheres(8, 500) } } } };
+    const fuzzPose = {
+      hidden: false, size: 'S', mega: false, key: 'k', clip: null,
+      cam: { ox: 6000, oy: 3300, D: 1100, mn: 0.22, kz: 0.06 },
+      bones: {
+        body_a: { m: fr(turn(0.3, 0.9, 0.2), [0, 0, 800]), w: null },
+        body_b: { m: fr(turn(1.2, 0.1, -0.4), [500, -400, 9000], 0.4), w: null },
+        arm_a: { m: fr([0.5, 0, 0, 0, 1, 0, -Math.sqrt(3) / 2, 0, 0], [-700, -300, 0]), w: 1.1 },
+        arm_b: { m: fr(turn(-0.5, 2.2, 0.7), [900, 200, -3000]), w: null },
+      },
+    };
+    const fuzz = { bossId: 'cratermaw', s: {}, poseAt: () => fuzzPose, weakSpotAt: () => ({ x01: 0, y01: 0, r01: 0.0001 }), HIT: fuzzHIT };
+    const all = SS.bossCirclesAt(fuzz, 0);
+    const x0 = Math.min(...all.map((c) => c.x - c.r)), x1 = Math.max(...all.map((c) => c.x + c.r));
+    const y0 = Math.min(...all.map((c) => c.y - c.r)), y1 = Math.max(...all.map((c) => c.y + c.r));
+    let onIt = 0, wrong = 0;
+    for (let k = 0; k < 100000; k++) {
+      const x = x0 - 300 + rnd() * (x1 - x0 + 600), y = y0 - 300 + rnd() * (y1 - y0 + 600);
+      const inside = all.find((c) => (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y) <= c.r * c.r);
+      const hb = SS.hitBoss(fuzz, x, y, 0);
+      if (hb) onIt++;
+      if ((inside ? inside.part : null) !== (hb ? hb.part : null)) wrong++;
+    }
+    ok(onIt > 10000 && onIt < 90000, `the fuzz crosses the boss (${onIt} of 100,000 points on it, ${all.length} circles)`);
+    eq(wrong, 0, 'the shortcut answers as the full placement over 100,000 points');
+    let asked = 0;
+    SS.placeSpheres(fuzz, fuzzPose, 'test', () => { asked++; return false; }, { x: x1 + 5000, y: y1 + 5000 });
+    eq(asked, 0, 'a point far off the boss asks about no circle');
+
+    // The clip (1.6): a sinking boss is hit only above its line, the weak
+    // spot included, and its circles wholly under the line are left out, the
+    // rest carrying the line.
+    const clipY = 0.5 * WB_H;
+    const cl = {
+      bossId: 'cratermaw', s: {},
+      poseAt: () => poseOf({ body_a: { m: [1, 0, 0, 0, 0, 1, 0, clipY, 0, 0, 1, 0], w: 1 } }, { clip: 0.5 }),
+      weakSpotAt: () => ({ x01: 0.1, y01: (clipY + 20) / WB_H, r01: 100 / WB_H }),
+      HIT: { cratermaw: { S: { body: { body_a: [0, -50, 0, 200, 3000, 300, 0, 300, 4000, 100, 0, 250] } } } },
+    };
+    eq(SS.hitBoss(cl, WB_FX, clipY - 10, 0), { part: 'body', weak: false }, 'above the line: a hit');
+    eq(SS.hitBoss(cl, WB_FX, clipY + 10, 0), null, 'under the line, inside the circle: nothing');
+    eq(SS.hitBoss(cl, WB_FX + 1200, clipY + 30, 0), null, 'under the line, inside the weak circle: nothing');
+    eq(SS.hitBoss(cl, WB_FX + 1200, clipY - 30, 0), { part: null, weak: true }, 'the weak circle above the line: a weak hit');
+    eq(SS.bossCirclesAt(cl, 0), [{ part: 'body', x: WB_FX, y: clipY - 50, r: 200, clipY }, { part: 'body', x: WB_FX + 4000, y: clipY + 100, r: 250, clipY }],
+      'the circle sunk wholly under the line (its top on it) is left out; the rest carry the line');
   });
 }

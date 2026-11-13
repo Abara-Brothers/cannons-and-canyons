@@ -37,12 +37,29 @@ import { VOLLEY_MUL, VOLLEY_WINDOW_MS, VOLLEY_MIN, CREDIT_SHARE, ACHIEVEMENTS } 
 // boss is its circles (each {x, y, r} in world units), so d is the distance
 // to the nearest circle's edge, and 0 for a blast inside a circle. Past R
 // there is no damage at all, as in game-core's blastDamage.
+//
+// A circle of a sinking boss carries clipY, the world y of the line the boss
+// is drawn cut at (shot-state.js bossCirclesAt; ruling C10-N13 1.6), and is
+// only the part of its disc above that line (y <= clipY): d is the distance to
+// the nearest point of that part. The nearest point of the whole disc, when
+// it is above the line, is that point; otherwise it is on the line, at the
+// blast's x held to the chord the line cuts. A circle with no clipY (null, or
+// none at all, as a minion's) is its whole disc.
+function toCircle(x, y, c) {
+  const dx = x - c.x, dy = y - c.y, l = Math.hypot(dx, dy);
+  if (c.clipY == null) return Math.max(0, l - c.r);
+  if (!Number.isFinite(c.clipY)) throw new RangeError(`score splashToCircles: a circle's clipY is a number or null, not ${String(c.clipY)}`);
+  const qx = l <= c.r ? x : c.x + (c.r * dx) / l, qy = l <= c.r ? y : c.y + (c.r * dy) / l;
+  if (qy <= c.clipY) return Math.hypot(x - qx, y - qy);
+  const h = Math.sqrt(Math.max(0, c.r * c.r - (c.clipY - c.y) * (c.clipY - c.y)));
+  return Math.hypot(x - Math.min(c.x + h, Math.max(c.x - h, x)), y - c.clipY);
+}
 export function splashToCircles(x, y, R, dmg, circles) {
   if (![x, y, R, dmg].every(Number.isFinite)) throw new RangeError(`score splashToCircles: x, y, R and dmg are numbers, not ${[x, y, R, dmg].map(String).join(', ')}`);
   if (!Array.isArray(circles)) throw new TypeError('score splashToCircles: circles is a list of {x, y, r}');
   if (!(R > 0) || !(dmg > 0) || !circles.length) return 0;
   let d = Infinity;
-  for (const c of circles) d = Math.min(d, Math.max(0, Math.hypot(x - c.x, y - c.y) - c.r));
+  for (const c of circles) d = Math.min(d, toCircle(x, y, c));
   if (d > R) return 0;
   return dmg * (1 - Math.pow(d / R, 1.5));
 }

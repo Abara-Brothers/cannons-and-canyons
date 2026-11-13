@@ -1056,7 +1056,8 @@ export async function run(t) {
     const g = A.fight.rec.gen;
     A.to(X);
     near(A.fight.boss.hp / A.fight.boss.max, 0.659, 1e-9, '65.9% left');
-    eq([A.fight.phase, A.fight.phaseAt, A.fight.rec.phases, A.fight.rec.gen], [2, X, [{ phase: 2, at: X }], g + 1], 'phase 2 at once, recorded, a new pose generation');
+    eq([A.fight.phase, A.fight.phaseAt, A.fight.rec.phases, A.fight.rec.gen], [2, X, [{ phase: 2, at: X }], g + 2], 'phase 2 at once, recorded, a new pose generation (after the damage stage\'s, ruling C10-N13 A1)');
+    eq(A.fight.rec.stages, [{ stage: 1, at: X }], 'the damage stage, recorded at the hit');
     eq(A.of('phase').map((e) => e.frame), [{ type: 'wb', op: 'phase', phase: 2, at: X }], 'phase {phase, at}');
     const order = A.frames.filter((e) => ['impact', 'phase'].includes(e.frame.op) && e.at === X).map((e) => e.frame.op);
     eq(order.slice(-2), ['impact', 'phase'], 'after the hit\'s impact');
@@ -1099,8 +1100,10 @@ export async function run(t) {
     ok(lastL.at < lastR.at, 'in the last round the left shell lands first');
     E.to(lastL.at);
     eq([E.fight.boss.hp, E.fight.phase], [825, 1], '17 hits: 825 of 1,250 is exactly 66%: phase 1');
+    eq(E.fight.rec.stages, [], 'and still the full bar\'s damage stage: the Cratermaw draws stage 0 down to exactly 66% (its art\'s hp >= 0.66; ruling C10-N13 A1)');
     E.to(lastR.at);
     eq([E.fight.boss.hp, E.fight.phase, E.fight.phaseAt], [800, 2, lastR.at], 'the 18th takes it below: phase 2');
+    eq(E.fight.rec.stages, [{ stage: 1, at: lastR.at }], 'and stage 1, recorded with it');
     // The merge refills the bar and the boss stays in phase 2. H 60: one
     // player (60); the crown hit leaves 35 of 60 (58%); then fourteen more
     // fire and the boss merges.
@@ -1122,6 +1125,9 @@ export async function run(t) {
     const m = M.fight.merge;
     ok(m.at !== null && m.filled, 'it ran');
     eq([M.fight.phase, M.fight.rec.phases.length, M.of('phase').length], [2, 1, 1], 'the bar full again, the boss still in phase 2: never back');
+    const ms = M.fight.rec.stages;
+    ok(ms.length === 2 && ms[0].stage === 1 && ms[0].at === hm.at && ms[1].stage === 0 && ms[1].at > m.at && ms[1].at < m.at + MERGE_MS,
+      `the damage stage: 1 at the hit, then 0 again when the merge refills the bar (${JSON.stringify(ms)})`);
     eq(M.atks().filter((a) => a.t0 >= m.at && a.t0 < m.at + MERGE_MS).length, 0, 'no attack in the merge\'s 6 s');
     ok(M.atks().some((a) => a.t0 >= m.at + MERGE_MS), 'they start again after it');
     // A fire under the boss takes it past a tick as a hit does. fight-damage's
@@ -1175,11 +1181,13 @@ export async function run(t) {
     const X = hit.at;
     const g = A.fight.rec.gen;
     A.to(X);
-    eq([A.fight.phase, A.fight.rec.gen], [2, g + 1], 'phase 2 first');
+    eq([A.fight.phase, A.fight.rec.gen], [2, g + 2], 'phase 2 first (after the damage stage\'s generation, ruling C10-N13 A1)');
+    eq(A.fight.rec.stages, [{ stage: STUB.stageOf('cratermaw', A.fight.boss.hp / A.fight.boss.max), at: X }], 'the damage stage at once, its transition or not');
+    ok(A.fight.rec.stages[0].stage >= 2, 'past both ticks');
     A.to(X + 1999);
     eq(A.fight.phase, 2, 'for its whole transition');
     A.to(X + 2000);
-    eq([A.fight.phase, A.fight.rec.gen], [3, g + 2], 'then phase 3 the moment it ends, another generation');
+    eq([A.fight.phase, A.fight.rec.gen], [3, g + 3], 'then phase 3 the moment it ends, another generation');
     eq(A.of('phase').map((e) => e.frame), [{ type: 'wb', op: 'phase', phase: 2, at: X }, { type: 'wb', op: 'phase', phase: 3, at: X + 2000 }], 'two phase frames');
     eq(A.fight.rec.phases, [{ phase: 2, at: X }, { phase: 3, at: X + 2000 }], 'two records');
     A.to(X + 5000);
@@ -1263,9 +1271,45 @@ export async function run(t) {
     P.fire(1, CROWN_L);
     const gp = P.fight.rec.gen;
     P.to(hit.at);
-    eq([P.fight.phase, P.fight.rec.gen], [2, gp + 1], 'phase 2: a new generation');
+    eq([P.fight.phase, P.fight.rec.gen, P.fight.rec.stages], [2, gp + 2, [{ stage: 1, at: hit.at }]], 'the damage stage and phase 2: a new generation each');
     const next = P.next(F);
-    eq([next.weapon, next.t0, P.of('atk').filter((e) => e.frame.a.id === next.id)[0].frame.gen], ['moon_slam', hit.at + 2000, gp + 2],
+    eq([next.weapon, next.t0, P.of('atk').filter((e) => e.frame.a.id === next.id)[0].frame.gen], ['moon_slam', hit.at + 2000, gp + 3],
       'the next attack, phase 2\'s Moon Slam after the transition, is one generation on from the phase change and carries it');
+  });
+
+  // The damage stage (ruling C10-N13 A1): each boss draws its damage at a
+  // stage of its bar (its art's stageOf, which the boss script keeps), and
+  // its hit volumes follow it, so the fight records the stage whenever the
+  // health changes it, and only then: at once, inside a phase's transition
+  // or not, each record a new pose generation; and a fight brought back
+  // from its snapshot has the stage of the health it kept.
+  t.case('the damage stage is a record at every change', () => {
+    const A = arena({ boss: 'cratermaw', n: 2, max: 25 / 0.341 });
+    A.fight.hooks.holdAttacks();
+    const h1 = fly(A, 1, CROWN_L)[0];
+    A.fire(1, CROWN_L);
+    const g = A.fight.rec.gen;
+    A.to(h1.at - 1);
+    eq(A.fight.rec.stages, [], 'no record while the bar is above 66%');
+    A.to(h1.at);
+    eq([A.fight.rec.stages, A.fight.phase, A.fight.rec.gen], [[{ stage: 1, at: h1.at }], 2, g + 2], 'crossing 66%: stage 1 at the hit, and phase 2, a generation each');
+    // A second hit inside phase 2's transition takes it past 33%: the stage
+    // is recorded at that hit, while phase 3 waits for the transition's end.
+    A.to(h1.at + 1);
+    const h2 = fly(A, 2, CROWN_R)[0];
+    A.fire(2, CROWN_R);
+    ok(h2.at < h1.at + 2000, 'the second lands inside the transition');
+    A.to(h2.at);
+    eq([A.fight.rec.stages, A.fight.phase, A.fight.rec.gen], [[{ stage: 1, at: h1.at }, { stage: 2, at: h2.at }], 2, g + 3], 'inside the transition: stage 2 at once, phase 3 not yet');
+    A.to(h1.at + 2000);
+    eq([A.fight.phase, A.fight.rec.gen, A.fight.rec.stages.length], [3, g + 4, 2], 'phase 3 at the transition\'s end, no stage record with it');
+    // Every record reaches the boss script the fight's shells are tested
+    // against, and the snapshot's script records carry them.
+    const snap = A.fight.snapshot(A.now());
+    const back = createFight({ level: LEVEL('cratermaw'), idx: 1, seed: 1, openAt: A.fight.rec.openAt, tuning: TUNING, script: STUB, volumes: STUB.HIT, out: () => {}, from: { arena: snap, at: A.now(), now: A.now() + 30000 } });
+    eq([back.boss.hp / back.boss.max, back.rec.stages], [A.fight.boss.hp / A.fight.boss.max, [{ stage: 2, at: A.now() }]], 'brought back: the stage of the health it kept, one record at the snapshot');
+    const full = arena({ boss: 'cratermaw', n: 1 });
+    const fullBack = createFight({ level: LEVEL('cratermaw'), idx: 1, seed: 1, openAt: full.fight.rec.openAt, tuning: TUNING, script: STUB, volumes: STUB.HIT, out: () => {}, from: { arena: full.fight.snapshot(full.now()), at: full.now(), now: full.now() + 30000 } });
+    eq(fullBack.rec.stages, [], 'a full bar brought back needs no stage record');
   });
 }

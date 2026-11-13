@@ -39,8 +39,8 @@
 //   openAt   the moment the arena opens: the entrance runs from here;
 //   tuning   server/worldboss/tuning.json, for the crowd and the boss (S8, S9);
 //   script   the boss script module (public/wb/boss-script.js: createScript,
-//            applyRecord, poseAt, weakSpotAt, MOVES), whose pose every shell
-//            is tested against;
+//            applyRecord, poseAt, weakSpotAt, stageOf, MOVES), whose pose
+//            every shell is tested against;
 //   volumes  its hit volumes (public/wb/hit-volumes.js HIT);
 //   out(frame, to)    sends a frame, to one identity or (to null) to the arena;
 //   test     a developer test arena (S14): it may be merged on request
@@ -300,8 +300,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   }
   // A fight with no boss script, or no hit volumes for its boss, could not
   // tell a hit from a miss; that is a wiring fault, not a fight.
-  if (!script || !['createScript', 'applyRecord', 'poseAt', 'weakSpotAt'].every((f) => typeof script[f] === 'function') || !script.MOVES) {
-    throw new TypeError('createFight: script is the boss script module (createScript, applyRecord, poseAt, weakSpotAt, MOVES)');
+  if (!script || !['createScript', 'applyRecord', 'poseAt', 'weakSpotAt', 'stageOf'].every((f) => typeof script[f] === 'function') || !script.MOVES) {
+    throw new TypeError('createFight: script is the boss script module (createScript, applyRecord, poseAt, weakSpotAt, stageOf, MOVES)');
   }
   if (!volumes || !volumes[bossId]) throw new TypeError(`createFight: volumes are the hit volumes, with the ${bossId}'s`);
   const rng = makeRng(seed);                 // throws on a seed that is not a safe whole number
@@ -327,7 +327,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // A minion's attack record is among the attacks only while it is under
   // way, and the server's boss script never gets it (S10: the minions'
   // section, below).
-  const rec = { seed, openAt, startAt, size: [], phases: [], attacks: [], megaAt: null, end: null, gen: 0 };
+  const rec = { seed, openAt, startAt, size: [], phases: [], attacks: [], megaAt: null, end: null, stages: [], gen: 0 };
 
   // The boss's pose comes from the boss script, a pure function of time and
   // the records the fight gives it (5.8): every client builds its own from the
@@ -350,6 +350,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   const base = (n) => ct.H * n * crowdFactor(ct, n);
   const boss = { max: base(1), hp: 0 };
   boss.hp = boss.max;
+  // The damage stage the boss is drawn at, from its own stageOf of the bar's
+  // percentage (ruling C10-N13 A1): the full bar's until a stage record
+  // (checkStage, below) says otherwise.
+  let stageNow = script.stageOf(bossId, 1);
   const volleys = createVolleys();
   const tally = { volleys: 0, minions: 0, weak: 0 };
   let finalBlow = null;
@@ -996,6 +1000,22 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   function setBar(next) {
     boss.hp = (boss.hp / boss.max) * next;
     boss.max = next;
+    checkStage();
+  }
+  // The damage stage (ruling C10-N13 A1). Each boss draws its damage at a
+  // stage of the bar's percentage (its art's stageOf, which the boss script
+  // keeps), and its hit volumes follow what is drawn, so the stage is a
+  // record for the boss script like the phase: written the moment the health
+  // changes it (a hit, a bite, a change of the maximum, the merge's refill,
+  // inside a phase's transition or not), and only then. It moves the boss,
+  // so it starts a new pose generation and the re-test.
+  function checkStage() {
+    const st = script.stageOf(bossId, boss.hp / boss.max);
+    if (st === stageNow) return;
+    stageNow = st;
+    const at = t;
+    rec.stages.push({ stage: st, at });
+    scriptRecord({ kind: 'stage', stage: st, at }, true);
   }
   const growFrame = () => ({ type: 'wb', op: 'grow', max: boss.max, hp: boss.hp, size: crowd.size });
   function changeMax(next) {
@@ -1128,8 +1148,12 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       // was taken by this bite.
       if (boss.hp <= 0) {
         blow(hz.by, hz.h, hz.from.id, hz.from.k, hz.from.frame, hz.type);
+        checkStage();
         defeat();
-      } else checkPhase();
+      } else {
+        checkStage();
+        checkPhase();
+      }
     }
     for (let i = hazards.length - 1; i >= 0; i--) if (hazards[i].bites <= 0 || hazards[i].until <= t) hazards.splice(i, 1);
     biteAt = hazards.length ? t + FIRE_TICK : null;
@@ -1262,8 +1286,12 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       // defeat's re-test can change the shell's other ends.
       if (boss.hp <= 0) {
         blow(sh.by, sh.h, id, k, shotFrame(sh), null);
+        checkStage();
         defeat();
-      } else checkPhase();
+      } else {
+        checkStage();
+        checkPhase();
+      }
     }
     if (sh.proj.every((p) => p.arrived || p.dropped)) shots.delete(id);
     prune();
@@ -1470,6 +1498,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     boss.max = merge.max;
     boss.hp = merge.max;
     merge.filled = true;
+    checkStage();
   }
   function endMerge() {
     state = 'fighting';
@@ -2344,10 +2373,16 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     for (let k = 2; k <= b.phase; k++) recs.push({ at: b.phaseAt, order: k, r: { kind: 'phase', phase: k, at: b.phaseAt } });
     if (b.size !== 'S') recs.push({ at, order: 4, r: { kind: 'size', size: b.size, at } });
     if (b.mega) recs.push({ at: b.megaAt, order: 5, r: { kind: 'mega', at: b.megaAt } });
+    // The damage stage of the stored health (ruling C10-N13 A1): the entry
+    // keeps no stage records, and needs none, since the stage is a function
+    // of the health.
+    const st = script.stageOf(bossId, b.hp / b.max);
+    if (st !== stageNow) recs.push({ at, order: 6, r: { kind: 'stage', stage: st, at } });
     recs.sort((p, q) => p.at - q.at || p.order - q.order);
     for (const { r: x } of recs) {
       if (x.kind === 'phase') rec.phases.push({ phase: x.phase, at: x.at });
       else if (x.kind === 'size') rec.size.push({ size: x.size, at: x.at });
+      else if (x.kind === 'stage') { rec.stages.push({ stage: x.stage, at: x.at }); stageNow = x.stage; }
       else rec.megaAt = x.at;
       scriptRecord(x, true);
     }

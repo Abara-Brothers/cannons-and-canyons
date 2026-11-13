@@ -250,27 +250,28 @@ export async function run(t) {
     eq(impactsOf(A, 3).map((f) => [f.dmg, f.hp]), [[0, START_MAX - dmg]], 'no splash on a burrowed boss');
 
     // The splash is measured to the boss's hit circles as the boss script
-    // places them at the arrival, each part's circles turned by the part's
-    // rot and scaled by its scale, as the shot test (hitBoss) places them.
-    // Here the body is three circles on a part turned half a radian and
-    // grown by a quarter; the nearest to the landing point is a small one
-    // off the part's origin, so a splash measured without the turn, the
-    // scale or the offset would miss it.
-    const ROT = 0.5, SCALE = 1.25, BODY = [0, 0, 600, -44.2, 753.4, 150, 600, -300, 250];
+    // places them at the arrival, each bone's spheres moved by the bone's
+    // frame (m turns and moves it, w scales it; ruling C10-N13 1.5), as the
+    // shot test (hitBoss) places them. Here the body is three spheres on a
+    // bone turned half a radian and grown by a quarter; the nearest to the
+    // landing point is a small one off the bone's origin, so a splash
+    // measured without the turn, the scale or the offset would miss it.
+    const ROT = 0.5, SCALE = 1.25, BODY = [0, 0, 0, 600, -44.2, 753.4, 0, 150, 600, -300, 0, 250];
+    const cos = Math.cos(ROT), sin = Math.sin(ROT);
     const tilted = Object.freeze({
       ...STUB,
       poseAt(s, tMs) {
         const p = STUB.poseAt(s, tMs);
-        return { ...p, key: 'tilt', parts: { body: { x01: p.x01, y01: p.y01, rot: ROT, scale: SCALE } } };
+        const m = [cos, -sin, 0, (p.x01 * WB_FW) / SCALE, sin, cos, 0, (p.y01 * WB_H) / SCALE, 0, 0, 1, 0];
+        return { ...p, key: 'tilt', bones: { body: { m, w: SCALE } } };
       },
     });
-    const VOL = { [BOSS]: { S: { tilt: { body: BODY } } } };
+    const VOL = { [BOSS]: { S: { body: { body: BODY } } } };
     const T = arena({ n: 1, script: tilted, volumes: VOL });
     const o = disc(T, T.clock.now());
-    const cos = Math.cos(ROT), sin = Math.sin(ROT);
     const circles = [];
-    for (let i = 0; i < BODY.length; i += 3) {
-      circles.push({ x: o.x + SCALE * (BODY[i] * cos - BODY[i + 1] * sin), y: o.y + SCALE * (BODY[i] * sin + BODY[i + 1] * cos), r: SCALE * BODY[i + 2] });
+    for (let i = 0; i < BODY.length; i += 4) {
+      circles.push({ x: o.x + SCALE * (BODY[i] * cos - BODY[i + 1] * sin), y: o.y + SCALE * (BODY[i] * sin + BODY[i + 1] * cos), r: SCALE * BODY[i + 3] });
     }
     const view = viewOf(T);
     ok(circles.every((c) => { const hb = hitBoss(view, c.x, c.y, T.clock.now()); return hb && hb.part === 'body'; }), 'every circle worked out here is on the boss as the shot test sees it');
@@ -289,6 +290,27 @@ export async function run(t) {
     eq(T.fire(1, NEAR_L).ok, true, 'fired at the turned boss');
     T.to(tg.at);
     eq(impactsOf(T, 1).map((f) => [f.dmg, f.weak]), [[tenth(tw.dmg), false]], 'the splash on the nearest turned, scaled circle');
+  });
+
+  // A sinking Cratermaw is drawn cut at a flat line (pose.clip), and its
+  // circles carry that line (clipY, from shot-state's bossCirclesAt): the
+  // splash is measured to what of each disc shows above it (ruling C10-N13
+  // 1.6). y grows downward, so "above" is y <= clipY.
+  t.case('splash to a sinking boss: what shows above its line', () => {
+    need();
+    const R = 1000, dmg = 40, rule = (d) => dmg * (1 - Math.pow(d / R, 1.5));
+    const c = { x: 0, y: 0, r: 100 }, cut = { ...c, clipY: 40 }, h = Math.sqrt(100 * 100 - 40 * 40);
+    near(SC.splashToCircles(300, 0, R, dmg, [{ ...c, clipY: null }]), rule(200), 1e-12, 'clipY null: the whole disc, as before');
+    near(SC.splashToCircles(300, 0, R, dmg, [c]), rule(200), 1e-12, 'no clipY (a minion\'s circle): the whole disc');
+    eq(SC.splashToCircles(10, -20, R, dmg, [cut]), dmg, 'above the line, inside the disc: the full splash');
+    near(SC.splashToCircles(10, 70, R, dmg, [cut]), rule(30), 1e-12, 'under the line, inside the disc: the distance to the chord');
+    near(SC.splashToCircles(200, 90, R, dmg, [cut]), rule(Math.hypot(200 - h, 50)), 1e-12, 'under the line, beside the disc: the distance to the chord\'s end');
+    near(SC.splashToCircles(0, 400, R, dmg, [cut]), rule(360), 1e-12, 'straight under the disc: the distance up to the chord');
+    near(SC.splashToCircles(300, -50, R, dmg, [cut]), rule(Math.hypot(300, -50) - 100), 1e-12, 'beside the disc, above the line: the distance to the disc');
+    near(SC.splashToCircles(0, 400, R, dmg, [cut, { x: 0, y: 600, r: 150 }]), rule(50), 1e-12, 'a minion\'s circle beside it is whole');
+    let threw = null;
+    try { SC.splashToCircles(0, 0, R, dmg, [{ ...c, clipY: NaN }]); } catch (e) { threw = e; }
+    ok(threw instanceof RangeError, 'a clipY that is not a number or null throws');
   });
 
   t.case('volley: 3 distinct within 1 s, +25% each', () => {
@@ -634,10 +656,18 @@ export async function run(t) {
     const LIFT = 2000 / WB_H;
     const high = Object.freeze({
       ...STUB,
-      poseAt(sc, tMs) { const q = STUB.poseAt(sc, tMs); return { ...q, y01: q.y01 - LIFT, parts: { body: { ...q.parts.body, y01: q.y01 - LIFT } } }; },
+      // the bone's origin lifted in m (its Y row's last entry), as the boss
+      // script would place a boss standing higher
+      poseAt(sc, tMs) {
+        const q = STUB.poseAt(sc, tMs), m = q.bones.body.m.slice();
+        m[7] -= 2000;
+        return { ...q, y01: q.y01 - LIFT, parts: { body: { ...q.parts.body, y01: q.y01 - LIFT } }, bones: { body: { ...q.bones.body, m } } };
+      },
       weakSpotAt(sc, tMs) { const w = STUB.weakSpotAt(sc, tMs); return { ...w, y01: w.y01 - LIFT }; },
     });
     const H = arena({ n: 1, script: high });
+    const lifted = SS.bossCirclesAt(viewOf(H), H.clock.now()), level = SS.bossCirclesAt(viewOf(arena({ n: 1 })), H.clock.now());
+    eq([lifted.length, level.length, lifted[0].x - level[0].x, level[0].y - lifted[0].y, lifted[0].r], [1, 1, 0, 2000, 1000], 'the bone\'s sphere stands 2,000 higher, as wide as before');
     const hn = fly(H, 1, NAPALM_L);
     ok(hn.every((q) => !q.contact), 'under the high boss the napalm touches nothing in the air');
     eq(H.fire(1, NAPALM_L).ok, true, 'fired under the high boss');

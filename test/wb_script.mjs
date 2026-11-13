@@ -886,14 +886,58 @@ t('the server\'s stub has the same shape', () => {
       assert.deepEqual(keys(weakSpotAt(real, tm)), keys(STUB.weakSpotAt(stub, tm)), `${boss} weakSpotAt`);
       for (const k of ['x01', 'y01', 'r01']) assert.equal(typeof p[k], 'number');
       assert.ok([1, -1].includes(p.facing) && typeof p.act === 'string' && typeof p.key === 'string' && ['play', 'behind'].includes(p.plane) && typeof p.hidden === 'boolean');
+      // the bones, the camera, the clip and the stage (ruling C10-N13 1.2, 1.7, A1, A11)
+      assert.deepEqual(keys(p.cam), keys(q.cam), `${boss} cam`);
+      assert.deepEqual(keys(q.cam), ['D', 'kz', 'mn', 'ox', 'oy'], `${boss} cam: {ox, oy, D, mn, kz}`);
+      for (const c of [p.clip, q.clip]) assert.ok(c === null || Number.isFinite(c), `${boss} clip is null or a number`);
+      for (const f of [...Object.values(p.bones), ...Object.values(q.bones)]) {
+        assert.ok(f === null || (keys(f).join() === 'm,w' && f.m.length === 12 && f.m.every(Number.isFinite) && (f.w === null || (Number.isFinite(f.w) && f.w > 0))), `${boss} bones are {m, w} or null`);
+      }
+      assert.deepEqual(keys(p.bones), Object.values(SCRIPT.BONES[boss] || {}).flatMap((o) => Object.keys(o)).sort(), `${boss}: a frame (or null) for every bone`);
+      assert.deepEqual(keys(q.bones), ['body'], `${boss}: the stub's one bone`);
+      assert.ok(Number.isInteger(p.stage) && p.stage === q.stage, `${boss} stage ${p.stage} and the stub's ${q.stage}`);
     }
     assert.deepEqual(keys(reach(boss, 1, 'S', false)), keys(STUB.reach(boss, 1, 'S', false)), `${boss} reach`);
   }
   assert.deepEqual(keys(PARTS), keys(STUB.PARTS), 'PARTS names every boss');
+  assert.deepEqual(keys(STUB.BONES), keys(BOSSES), 'the stub\'s BONES names every boss');
+  for (const bones of [...Object.values(SCRIPT.BONES), ...Object.values(STUB.BONES)]) {
+    for (const [part, list] of Object.entries(bones)) {
+      for (const [id, b] of Object.entries(list)) {
+        assert.ok(['solid', 'plate'].includes(b.kind) && ['all', 'base', 'mega'].includes(b.forms) && !id.includes('.') && (id === part || id.startsWith(`${part}_`)), `bone ${id} of ${part}: {kind, forms}, named <part>_<piece>`);
+      }
+    }
+  }
+  // each boss's damage stage, the stub's and the real script's, over the
+  // thresholds and either side of each by one step (ruling C10-N13 A1)
+  const step = (v, d) => v + d * Number.EPSILON * Math.max(1, Math.abs(v));
+  const hps = [1, 0.9, 0.5, 0.2, 0.05, 0, null, undefined, NaN].concat(...[0.66, 0.33, 0.1].map((v) => [step(v, -1), v, step(v, 1)]));
+  for (const boss of Object.keys(BOSSES)) {
+    for (const hp of hps) assert.equal(STUB.stageOf(boss, hp), SCRIPT.stageOf(boss, hp), `${boss} stageOf(${hp})`);
+  }
+  assert.deepEqual(['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'].map((b) => [SCRIPT.stageOf(b, 0.66), SCRIPT.stageOf(b, 0.1)]),
+    [[0, 2], [1, 3], [0, 2], [1, 3], [2, 3]], 'each boss\'s own comparator at the ties (its art\'s stageOf)');
   for (const w of Object.keys(STUB.MOVES)) assert.equal(MOVES[w], true, `the stub moves the boss for ${w}`);
   // every boss is moved, so none can fight on made-up poses
   assert.deepEqual([...MOVED].sort(), Object.keys(BOSSES).sort(), 'a boss whose poses are not in the boss script');
   assert.throws(() => createScript({ bossId: 'nobody', seed: 1, openAt: OPEN }), RangeError);
+});
+
+// ---- 8b. the damage stage record (ruling C10-N13 A1) -------------------------------------------
+t('a stage record sets the damage stage from its moment, for every boss', () => {
+  for (const boss of Object.keys(BOSSES)) {
+    const s = createScript({ bossId: boss, seed: 7, openAt: OPEN });
+    const full = SCRIPT.stageOf(boss, 1), next = full + 1;
+    assert.equal(poseAt(s, START + 1000).stage, full, `${boss}: the full bar's stage with no record`);
+    const gen = s.records.gen;
+    applyRecord(s, { kind: 'stage', stage: next, at: START + 5000 });
+    assert.equal(s.records.gen, gen + 1, `${boss}: a stage record moves the boss`);
+    assert.deepEqual([poseAt(s, START + 4999).stage, poseAt(s, START + 5000).stage], [full, next], `${boss}: stage ${next} from the record's at`);
+    assert.throws(() => applyRecord(s, { kind: 'stage', stage: full - 1, at: START + 6000 }), RangeError, `${boss}: a stage it never draws`);
+    assert.throws(() => applyRecord(s, { kind: 'stage', stage: next, at: NaN }), RangeError, `${boss}: a stage record with no time`);
+    const again = createScript({ bossId: boss, seed: 7, openAt: OPEN }, { phases: [], size: [], attacks: [], megaAt: null, end: null, stages: [{ stage: next, at: START + 5000 }] });
+    assert.deepEqual(poseAt(again, START + 9000), poseAt(s, START + 9000), `${boss}: a snap's stages give the same pose`);
+  }
 });
 
 // ---- 9. a pose shown never changes (ruling C9-F2) -------------------------------------------------
