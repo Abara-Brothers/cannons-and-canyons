@@ -30,6 +30,15 @@
 //      over the bone's measuring frames next; the bone's fit stops when that recall reaches 92% or the
 //      best next ball adds under 0.2 points (A3), keeping at most 128 balls a bone and 1,024 a form (A2;
 //      ruling C10-N14). A bone with no thick cell gets no sphere and is listed (A8).
+//   4b. The floor top-up (ruling C10-N15), only for a boss with a (group, part) under the 85% recall floor
+//      after 4 (so a boss with none, Cratermaw, keeps 4's volumes): for the bones of each such part, in
+//      rounds until every cell clears, (1) more of the bone's own candidates, best projected gain first,
+//      measured only on the measuring frames of the part's failing groups; (2) once no candidate of theirs
+//      adds anything there, a denser tier of inscribed balls on the bone's kept cells (a finer grid across
+//      the whole cross-section, still at most CAND offered and MAX_BALLS kept a bone); (3) only if a cell
+//      still misses, a radius margin on that part's bones in that form, the smallest of 4, 8, 12 or 16 world
+//      units that clears it while every (group, part) it touches keeps 95% precision. Every sphere and
+//      margin it adds is listed in the report.
 //   5. Measure, per (group, part), on the measuring frames: the circles bossCirclesAt places on a pose
 //      view, against the part drawn alone (s.qaPart, in the world), both cut at the clip line (C).
 //      Floors (A13): precision >= 95% and recall >= 85% per (group, part) with thick pixels, 90-95%
@@ -59,8 +68,9 @@ export const R_MIN = 0.075 * U;                             // the thinnest radi
 export const KEEP = 0.8, VOTE = 6, CARVE_MAX = 48, GROUP_MIN = 6, EVAL_PER = 12, CONTAIN = 0.995;
 export const STOP_REC = 0.92, STOP_GAIN = 0.002, MAX_BALLS = 128, MAX_FORM = 1024, MAX_PLACED = 2048;
 // the candidate balls a bone's fit offers (the greedy and fallback phases run until this many); the
-// projected-recall order keeps at most MAX_BALLS of them as the bone's volumes (ruling C10-N14)
-export const CAND = 512;
+// projected-recall order keeps at most MAX_BALLS of them as the bone's volumes (ruling C10-N14). The floor
+// top-up's denser tier stays within it (ruling C10-N15); its last resort is the smallest of MARGINS
+export const CAND = 512, MARGINS = [4, 8, 12, 16];
 export const CAP_BYTES = 600000;                            // a boss's volumes in the file, at most
 export const FLOOR = { prec: 0.95, rec: 0.85, low: 0.90, share: 0.05 }, FLOOR_PART = { prec: 0.95, rec: 0.90 };
 export const FRAME_TOL = 1e-9;
@@ -69,8 +79,33 @@ export const OUT = 'public/wb/hit-volumes.js';
 export const SIZES = ['S', 'M', 'L'], FORMS = ['S', 'M', 'L', 'mega'];
 // the measuring canvas: SC world units a pixel, the pose's ground point at (GX, GY)
 export const MEASURE = { SC: SCALE, CW: 800, CH: 1000, GX: 400, GY: 700 };
-const ACTS = ['idle', 'move', 'attack', 'fly', 'special', 'burrow'];
-export const keyDomain = () => ['', 'mega-'].flatMap((m) => ACTS.flatMap((a) => ['-l', '-r'].map((s) => m + a + s)));
+const ACTS = ['idle', 'move', 'attack', 'fly', 'special', 'burrow'], SIDES = ['-l', '-r'];
+// every key a boss's poseAt can name (public/wb/boss-script.js derive): Cratermaw's (mega-)act-side; the
+// Scorpion's acts are idle, move, attack and fly (no special, no burrow), its surface the floor (''), a wall or
+// the roof from its root's up vector, none in flight
+const DOMAIN = {
+  cratermaw: () => ['', 'mega-'].flatMap((m) => ACTS.flatMap((a) => SIDES.map((s) => m + a + s))),
+  scorpion: () => ['', 'mega-'].flatMap((m) => ['', 'wall-', 'roof-'].flatMap((sf) => ['idle', 'move', 'attack'].map((a) => sf + a)).concat(['fly']).flatMap((a) => SIDES.map((s) => m + a + s))),
+};
+export function keyDomain(boss) {
+  if (!DOMAIN[boss]) throw new RangeError(`hitshapes: no key domain for ${boss}`);
+  return DOMAIN[boss]();
+}
+// the key the module drew a pose with: the pose's own fields and the facing it drew (near < 0: '-l'), as derive
+// names it
+const KEY_DRAWN = {
+  cratermaw: (a, near) => (a.mega ? 'mega-' : '') + ((a.burrow || 0) > 0 ? 'burrow' : a.act || 'idle') + (near < 0 ? '-l' : '-r'),
+  scorpion: (a, near) => {
+    const U = a.root.U, up = U[1] / (Math.hypot(U[0], U[1], U[2]) || 1);
+    return (a.mega ? 'mega-' : '') + (a.act === 'fly' || up >= 0.5 ? '' : up <= -0.5 ? 'roof-' : 'wall-') + (a.act || 'idle') + (near < 0 ? '-l' : '-r');
+  },
+};
+// the weak spot's circle against the module's core: the glow the art draws grows with Cratermaw's vents and the
+// Scorpion's open plate (derive's weak)
+const WEAK_GROW = {
+  cratermaw: (a) => (7.2 + 1.8 * Math.min(1, Math.max(0, a.vent || 0))) / 7.2,
+  scorpion: (a) => (2.2 + 1.6 * Math.min(1, Math.max(0, a.plateOpen || 0))) / 2.2,
+};
 export const FUZZ_SEEDS = [11, 23, 37, 41];
 // the hp each stage is drawn at (A1): a stage's middle, and the critical stage under 10%
 export const STAGE_HP = [0.83, 0.5, 0.2, 0.05];
@@ -117,6 +152,15 @@ export function fuzzRecords(boss, seed) {
     const W = WEAPONS[w], x = X(x01);
     if (W.marker === 'strip') return [{ k: 'strip', x0: x - W.len / 2, x1: x + W.len / 2 }];
     if (W.marker === 'beam') return [{ k: 'beam', x, w: W.w }];
+    if (W.marker === 'line') {
+      // count lines, each within +-0.25 of its length of the target (one alone at it), their directions
+      // alternating from a random first (attacks.js markersFor's LINE_JITTER); y on the ground is not read
+      const n = W.count ? W.count[0] : 1, first = R() < 0.5 ? 1 : -1;
+      return Array.from({ length: n }, (_, i) => {
+        const c = n === 1 ? x : x + Math.round((R() * 2 - 1) * 0.25 * W.len), dir = i % 2 ? -first : first;
+        return { k: 'line', x0: c - (dir * W.len) / 2, y0: 0, x1: c + (dir * W.len) / 2, y1: 0, w: 0 };
+      });
+    }
     if (w === 'moon_slam') { const [a, b] = W.landX; return [{ k: 'circle', x: Math.abs(x - a) <= Math.abs(x - b) ? a : b, r: W.r }]; }
     const n = W.count ? W.count[0] : 1;
     return Array.from({ length: n }, (_, i) => ({ k: 'circle', x: x + (i ? Math.round((R() * 2 - 1) * 1.5 * W.r) : 0), r: W.r }));
@@ -188,7 +232,7 @@ const frameOf = (sm, stage, hp) => ({ sm, stage, hp });
 // fewer than GROUP_MIN frames is sampled again around its frames (densify); a key no sample reaches at a
 // form is listed, never synthesized. Answers { groups: Map (sorted), unreached: ['form|key'] }.
 export function groupsOf(boss, out) {
-  const domain = new Set(keyDomain()), groups = new Map();
+  const domain = new Set(keyDomain(boss)), groups = new Map();
   for (const sm of out) {
     if (!domain.has(sm.key)) throw new Error(`${boss}: poseAt named key ${sm.key} (${sm.src}), outside the key domain`);
     if (sm.hidden) continue;
@@ -200,7 +244,7 @@ export function groupsOf(boss, out) {
   }
   for (const [gk, list] of groups) densify(boss, gk, list);
   const unreached = [];
-  for (const key of keyDomain()) for (const form of key.startsWith('mega-') ? ['mega'] : SIZES) {
+  for (const key of keyDomain(boss)) for (const form of key.startsWith('mega-') ? ['mega'] : SIZES) {
     if (![...groups.keys()].some((gk) => gk.startsWith(`${form}|${key}|`))) unreached.push(`${form}|${key}`);
   }
   return { groups: new Map([...groups].sort((p, q) => (p[0] < q[0] ? -1 : 1))), unreached };
@@ -246,7 +290,11 @@ export const poseOf = (boss, f) => SCRIPT.poseOfArt(boss, f.sm.a, f.sm.size, f.s
 //     each of the balls in turn, placed by shot-state.js placeSpheres.
 export function boneLib(cfg) {
   const { WFX, WFW, WH, U, SC, CW, CH, GX, GY } = cfg, N = CW * CH;
-  const PW = { x: (x01) => x01 * WFW, y: (y01) => y01 * WH, u: U };
+  // the world frame's projection for a boss, with its arena's ground (P.ground: the Scorpion's camera stands on
+  // it at the frame's middle)
+  let GROUND = null;
+  const PWS = {};
+  const PW = (boss) => PWS[boss] || (PWS[boss] = { x: (x01) => x01 * WFW, y: (y01) => y01 * WH, u: U, ground: (x01) => GROUND.groundY01(window.WB_BOSSES[boss].arena, x01) });
   const sinkCv = document.createElement('canvas'); sinkCv.width = 1; sinkCv.height = 1;
   const g0 = sinkCv.getContext('2d');
   const LW = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'lineWidth');
@@ -261,12 +309,15 @@ export function boneLib(cfg) {
   };
   const B = (boss) => window.WB_BOSSES[boss];
   const draw = (boss, a, hp, layers, reduced) => {
-    const s = { game: true, pose: a, P: PW, hp, qaBone: layers, reduced: !!reduced };
+    const s = { game: true, pose: a, P: PW(boss), hp, qaBone: layers, reduced: !!reduced };
     const r = a.mega ? B(boss).drawMega(g0, s) : B(boss).draw(g0, s);
     if (!r || !r.cam || !r.qa) throw new Error(`${boss}: the module answered no bone pass (t ${a.t})`);
     return r;
   };
-  const txOf = (a) => GX - a.x01 * WFW / SC, tyOf = (a) => GY - a.groundY01 * WH / SC;
+  // the canvas offset that puts the pose's ground point at (GX, GY): a Cratermaw-shaped pose's x01 / groundY01,
+  // else the module's own groundPoint (the Scorpion's poses have none)
+  const gpOf = (boss, a) => (a.x01 !== undefined ? [a.x01 * WFW, a.groundY01 * WH] : ((g) => [g.x, g.y])(B(boss).groundPoint({ game: true, pose: a, P: PW(boss) })));
+  const txOf = (boss, a) => GX - gpOf(boss, a)[0] / SC, tyOf = (boss, a) => GY - gpOf(boss, a)[1] / SC;
   const begin = (L, tx, ty, full) => {
     const g = L.g;
     g.setTransform(1, 0, 0, 1, 0, 0);
@@ -293,9 +344,10 @@ export function boneLib(cfg) {
     return [x0, y0, x1, y1];
   };
   const HSB = {};
-  HSB.init = async () => { HSB.SS = await import('/wb/shot-state.js'); return true; };
-  HSB.frames = (boss, list) => list.map(([a, hp, reduced]) => { const r = draw(boss, a, hp, {}, reduced); return { qa: r.qa, cam: r.cam, near: r.V ? r.V.near : null }; });
-  HSB.core = (boss, a) => { const s = { game: true, pose: a, P: PW }, c = a.mega ? B(boss).coreAtMega(s) : B(boss).coreAt(s); return { x01: c.x / WFW, y01: c.y / WH, r01: c.r / WH }; };
+  HSB.init = async () => { HSB.SS = await import('/wb/shot-state.js'); GROUND = await import('/wb/arena-ground.js'); return true; };
+  // the facing the module drew: its own answer (near), else Cratermaw's view's near side
+  HSB.frames = (boss, list) => list.map(([a, hp, reduced]) => { const r = draw(boss, a, hp, {}, reduced); return { qa: r.qa, cam: r.cam, near: r.near !== undefined ? r.near : r.V ? r.V.near : null }; });
+  HSB.core = (boss, a) => { const s = { game: true, pose: a, P: PW(boss) }, c = a.mega ? B(boss).coreAtMega(s) : B(boss).coreAt(s); return { x01: c.x / WFW, y01: c.y / WH, r01: c.r / WH }; };
 
   // ---- the carve ----
   let CV = null;
@@ -313,7 +365,7 @@ export function boneLib(cfg) {
     const ids = Object.keys(allow), layers = {};
     for (const id of ids) layers[id] = layerOf(id).g;
     for (const f of frames) {
-      const tx = txOf(f.a), ty = tyOf(f.a);
+      const tx = txOf(boss, f.a), ty = tyOf(boss, f.a);
       for (const id of ids) begin(lay[id], tx, ty, false);
       draw(boss, f.a, f.hp, layers, false);
       for (const id of ids) {
@@ -382,7 +434,7 @@ export function boneLib(cfg) {
     const layers = {}, out = [], m = new Uint8Array(N);
     for (const id of ids) layers[id] = layerOf(id).g;
     for (const f of frames) {
-      const tx = txOf(f.a), ty = tyOf(f.a), clipPx = f.clipY === null ? Infinity : ty + f.clipY / SC;
+      const tx = txOf(boss, f.a), ty = tyOf(boss, f.a), clipPx = f.clipY === null ? Infinity : ty + f.clipY / SC;
       for (const id of ids) begin(lay[id], tx, ty, true);
       const r = draw(boss, f.a, f.hp, layers, false), row = {};
       for (const id of ids) {
@@ -403,7 +455,7 @@ export function boneLib(cfg) {
           if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
         }
         const T = x1 >= 0 ? thickOf(m, x0, y0, x1, y1) : { x0: 0, y0: 0, w: 0, h: 0, t: new Uint8Array(0), n: 0 };
-        (MB[id] = MB[id] || []).push(Object.assign(T, { tx, ty, bones: { [id]: fr }, cam: f.cam, key: f.key }));
+        (MB[id] = MB[id] || []).push(Object.assign(T, { tx, ty, bones: { [id]: fr }, cam: f.cam, key: f.key, gk: f.gk }));
         row[id] = [solid, inside, T.n];
       }
       out.push(row);
@@ -416,29 +468,10 @@ export function boneLib(cfg) {
   // (A3), or at opt.max balls. Answers { total (thick px), frames, picked (ball indices, in order),
   // curve (the recall after each) }.
   HSB.pick = (boss, form, part, id, balls, opt) => {
-    const list = MB[id] || [], nb = balls.length / 4, touched = [];
+    const list = MB[id] || [], nb = balls.length / 4;
     let total = 0;
     for (const F of list) { total += F.n; for (let i = 0; i < F.t.length; i++) if (F.t[i]) F.t[i] = 1; }
-    // the thick px ball j would cover that no taken ball covers (F.t 1 -> 3 while counted; 2 once taken)
-    const gainOf = (j, take) => {
-      const script = { bossId: boss, HIT: { [boss]: { [form]: { [part]: { [id]: balls.slice(4 * j, 4 * j + 4) } } } } };
-      let g = 0;
-      for (const F of list) {
-        if (!F.n) continue;
-        const pose = { mega: form === 'mega', size: form === 'mega' ? 'S' : form, key: F.key, bones: F.bones, cam: F.cam };
-        touched.length = 0;
-        HSB.SS.placeSpheres(script, pose, 'hitshapes', (p, cx, cy, r) => {
-          const ccx = F.tx + (cx - WFX) / SC - F.x0, ccy = F.ty + cy / SC - F.y0, rr = r / SC, R = Math.ceil(rr);
-          for (let y = Math.max(0, Math.floor(ccy - R)); y <= Math.min(F.h - 1, Math.ceil(ccy + R)); y++) for (let x = Math.max(0, Math.floor(ccx - R)); x <= Math.min(F.w - 1, Math.ceil(ccx + R)); x++) {
-            const i = y * F.w + x;
-            if (F.t[i] === 1 && (x + 0.5 - ccx) * (x + 0.5 - ccx) + (y + 0.5 - ccy) * (y + 0.5 - ccy) <= rr * rr) { F.t[i] = 3; touched.push(i); g++; }
-          }
-          return false;
-        });
-        for (const i of touched) F.t[i] = take ? 2 : 1;
-      }
-      return g;
-    };
+    const gainOf = gainer(boss, form, part, id, balls, list);
     const ub = new Float64Array(nb), used = new Uint8Array(nb), picked = [], curve = [];
     for (let j = 0; j < nb; j++) ub[j] = gainOf(j, false);
     let cov = 0;
@@ -460,6 +493,67 @@ export function boneLib(cfg) {
     }
     return { total, frames: list.length, picked, curve };
   };
+  // The floor top-up's pick (ruling C10-N15 steps 1 and 2), for the bones of one part: bones [{id, balls,
+  // taken (the indices the bone keeps already, their px counted as covered), room (how many more it may
+  // keep)}], measured only on the frames of the groups in only (the part's groups under the floor). A lazy
+  // greedy over all their untaken balls at once takes next the ball that adds the most thick px, until the
+  // gains add up to need px or the best adds none. Answers [{id, j, gain}] in the order taken.
+  HSB.more = (boss, form, part, bones, only, need) => {
+    const ws = new Set(only), C = [], out = [];
+    for (const b of bones) {
+      const list = (MB[b.id] || []).filter((F) => ws.has(F.gk)), nb = b.balls.length / 4;
+      for (const F of list) for (let i = 0; i < F.t.length; i++) if (F.t[i]) F.t[i] = 1;
+      const gainOf = gainer(boss, form, part, b.id, b.balls, list), used = new Uint8Array(nb), ub = new Float64Array(nb);
+      for (const j of b.taken) { gainOf(j, true); used[j] = 1; }
+      for (let j = 0; j < nb; j++) ub[j] = used[j] ? -1 : gainOf(j, false);
+      C.push({ id: b.id, gainOf, used, ub, room: b.room });
+    }
+    // the open ball with the highest bound, but for one (skip): [bone, j], or null
+    const top = (skip) => {
+      let c = null, j = -1;
+      for (const q of C) if (q.room > 0) for (let i = 0; i < q.ub.length; i++) if (!q.used[i] && !(skip && q === skip[0] && i === skip[1]) && (c === null || q.ub[i] > c.ub[j])) { c = q; j = i; }
+      return c === null ? null : [c, j];
+    };
+    let sum = 0;
+    while (sum < need) {
+      let best = null;
+      for (let cand = top(null); cand; cand = top(null)) {
+        const [c, j] = cand;
+        c.ub[j] = c.gainOf(j, false);
+        const next = top(cand);
+        if (!next || next[0].ub[next[1]] <= c.ub[j]) { best = cand; break; }
+      }
+      if (!best || best[0].ub[best[1]] <= 0) break;
+      const [c, j] = best, g = c.ub[j];
+      c.gainOf(j, true); c.used[j] = 1; c.room--; sum += g;
+      out.push({ id: c.id, j, gain: g });
+    }
+    return out;
+  };
+  // the thick px ball j of a bone would cover on the frames of list that no taken ball covers (F.t 1 -> 3 while
+  // counted; 2 once taken)
+  function gainer(boss, form, part, id, balls, list) {
+    const touched = [];
+    return (j, take) => {
+      const script = { bossId: boss, HIT: { [boss]: { [form]: { [part]: { [id]: balls.slice(4 * j, 4 * j + 4) } } } } };
+      let g = 0;
+      for (const F of list) {
+        if (!F.n) continue;
+        const pose = { mega: form === 'mega', size: form === 'mega' ? 'S' : form, key: F.key, bones: F.bones, cam: F.cam };
+        touched.length = 0;
+        HSB.SS.placeSpheres(script, pose, 'hitshapes', (p, cx, cy, r) => {
+          const ccx = F.tx + (cx - WFX) / SC - F.x0, ccy = F.ty + cy / SC - F.y0, rr = r / SC, R = Math.ceil(rr);
+          for (let y = Math.max(0, Math.floor(ccy - R)); y <= Math.min(F.h - 1, Math.ceil(ccy + R)); y++) for (let x = Math.max(0, Math.floor(ccx - R)); x <= Math.min(F.w - 1, Math.ceil(ccx + R)); x++) {
+            const i = y * F.w + x;
+            if (F.t[i] === 1 && (x + 0.5 - ccx) * (x + 0.5 - ccx) + (y + 0.5 - ccy) * (y + 0.5 - ccy) <= rr * rr) { F.t[i] = 3; touched.push(i); g++; }
+          }
+          return false;
+        });
+        for (const i of touched) F.t[i] = take ? 2 : 1;
+      }
+      return g;
+    };
+  }
   HSB.measureEnd = () => { MB = null; return true; };
   window.HSB = HSB;
   return true;
@@ -480,18 +574,24 @@ export function coverLib(cfg) {
   const g = cv.getContext('2d', { willReadFrequently: true });
   const RM = 0.075 * U / SC, ER = [], DI = [];
   for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const d2 = dx * dx + dy * dy; if (d2 < (RM + 0.5) * (RM + 0.5)) ER.push([dx, dy]); if (d2 <= RM * RM) DI.push([dx, dy]); }
-  const PW = { x: (x01) => x01 * WFW, y: (y01) => y01 * WH, u: U };
+  // the world frame's projection for a boss, with its arena's ground (HSC.init loads it)
+  let GROUND = null;
+  const PWS = {};
+  const PW = (boss) => PWS[boss] || (PWS[boss] = { x: (x01) => x01 * WFW, y: (y01) => y01 * WH, u: U, ground: (x01) => GROUND.groundY01(window.WB_BOSSES[boss].arena, x01) });
   let frames = [];
   const HSC = {};
+  HSC.init = async () => { GROUND = await import('/wb/arena-ground.js'); return true; };
   HSC.reset = () => { frames = []; return true; };
   HSC.prep = (boss, a, parts, hp, clipY) => {
-    const B = window.WB_BOSSES[boss], tx = GX - a.x01 * WFW / SC, ty = GY - a.groundY01 * WH / SC, solid = {};
+    // the pose's ground point at (GX, GY): a Cratermaw-shaped pose's x01 / groundY01, else the module's groundPoint
+    const B = window.WB_BOSSES[boss], gp = a.x01 !== undefined ? [a.x01 * WFW, a.groundY01 * WH] : ((g) => [g.x, g.y])(B.groundPoint({ game: true, pose: a, P: PW(boss) }));
+    const tx = GX - gp[0] / SC, ty = GY - gp[1] / SC, solid = {};
     const clipPx = clipY === null || clipY === undefined ? Infinity : ty + clipY / SC;
     let x0 = CW, x1 = -1, y0 = CH, y1 = -1;
     for (const p of parts) {
       g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, CW, CH);
       g.setTransform(1 / SC, 0, 0, 1 / SC, tx, ty);
-      const s = { game: true, pose: a, P: PW, qaPart: p, qaWorld: true, hp: hp === undefined ? 1 : hp };
+      const s = { game: true, pose: a, P: PW(boss), qaPart: p, qaWorld: true, hp: hp === undefined ? 1 : hp };
       if (a.mega) B.drawMega(g, s); else B.draw(g, s);
       const d = g.getImageData(0, 0, CW, CH).data, m = new Uint8Array(N);
       for (let i = 0, j = 3; i < N; i++, j += 4) {
@@ -572,6 +672,7 @@ export async function pageUp(cdp, port, bosses) {
   await cdp.ev(`(${boneLib.toString()})(${J({ WFX: WB_FX, WFW: WB_FW, WH: WB_H, U, ...MEASURE })})`);
   await cdp.ev('HSB.init()');
   await cdp.ev(`(${coverLib.toString()})(${J({ WFW: WB_FW, WH: WB_H, U, ...MEASURE })})`);
+  await cdp.ev('HSC.init()');
 }
 
 // ---- the frame check (ruling C10-N13 2.3, A4, A5) --------------------------------------------------
@@ -593,7 +694,7 @@ export async function checkFrames(cdp, boss, list) {
     chunk.forEach((f, j) => {
       const sm = f.sm, pose = poseOf(boss, f), form = formOf(pose), r = got[j], where = `${boss} ${sm.src} t ${sm.t} (${form} ${pose.key} stage ${f.stage})`;
       res.n++;
-      const kDrawn = (sm.a.mega ? 'mega-' : '') + ((sm.a.burrow || 0) > 0 ? 'burrow' : sm.a.act || 'idle') + (r.near < 0 ? '-l' : '-r');
+      const kDrawn = KEY_DRAWN[boss](sm.a, r.near);
       if (kDrawn !== pose.key) bad(`${where}: the module drew key ${kDrawn}`);
       for (const k of ['ox', 'oy']) { const e = relErr(r.cam[k], pose.cam[k]); if (e > res.err) res.err = e; if (!(e <= FRAME_TOL)) bad(`${where}: cam.${k} ${r.cam[k]}, poseAt ${pose.cam[k]}`); }
       const box = res.boxes[form] = res.boxes[form] || {};
@@ -655,24 +756,9 @@ export function edt3(kept, nx, ny, nz) {
 // thick cells and the share of them all the balls cover in 3D. The grid's outer layer is never kept;
 // the fit runs on the kept cells' box, 2 cells out (the crop: the distances and balls are the same).
 export function fitBalls(kept0, G0, cap = MAX_BALLS) {
-  const [mx, my, mz] = G0.n;
-  let x0 = mx, y0 = my, z0 = mz, x1 = -1, y1 = -1, z1 = -1;
-  for (let iz = 1; iz < mz - 1; iz++) for (let iy = 1; iy < my - 1; iy++) for (let ix = 1; ix < mx - 1; ix++) {
-    if (!kept0[(iz * my + iy) * mx + ix]) continue;
-    if (ix < x0) x0 = ix; if (ix > x1) x1 = ix; if (iy < y0) y0 = iy; if (iy > y1) y1 = iy; if (iz < z0) z0 = iz; if (iz > z1) z1 = iz;
-  }
-  if (x1 < 0) return { balls: [], thick: 0, kept: 0 };
-  x0 -= 2; y0 -= 2; z0 -= 2; x1 += 2; y1 += 2; z1 += 2;
-  const nx = x1 - x0 + 1, ny = y1 - y0 + 1, nz = z1 - z0 + 1, n3 = nx * ny * nz, kept = new Uint8Array(n3);
-  const G = { o: [G0.o[0] + x0 * SCALE, G0.o[1] + y0 * SCALE, G0.o[2] + z0 * SCALE], n: [nx, ny, nz] };
-  for (let iz = 0; iz < nz; iz++) for (let iy = 0; iy < ny; iy++) for (let ix = 0; ix < nx; ix++) {
-    const X0 = ix + x0, Y0 = iy + y0, Z0 = iz + z0;
-    if (X0 < 1 || Y0 < 1 || Z0 < 1 || X0 > mx - 2 || Y0 > my - 2 || Z0 > mz - 2) continue;
-    kept[(iz * ny + iy) * nx + ix] = kept0[(Z0 * my + Y0) * mx + X0];
-  }
-  let nKept = 0;
-  for (let i = 0; i < n3; i++) nKept += kept[i];
-  const D = edt3(kept, nx, ny, nz), RM = R_MIN / SCALE, R2 = (RM + 0.5) * (RM + 0.5);
+  const C = cropOf(kept0, G0);
+  if (!C) return { balls: [], thick: 0, kept: 0 };
+  const { kept, D, G, nx, ny, nz, n3, nKept } = C, RM = R_MIN / SCALE, R2 = (RM + 0.5) * (RM + 0.5);
   // the thick cells: within R_MIN of a centre whose inscribed ball is at least R_MIN
   const core = new Uint8Array(n3);
   for (let i = 0; i < n3; i++) core[i] = D[i] >= R2 ? 0 : 1;
@@ -716,6 +802,50 @@ export function fitBalls(kept0, G0, cap = MAX_BALLS) {
     add(best, bd);
   }
   return { balls, thick: total, kept: nKept, cover3: covered / total };
+}
+// A bone's kept cells cropped to their box 2 cells out (the grid's outer layer is never kept) and their exact
+// distance transform: { kept, D, G (the crop's grid), nx, ny, nz, n3, nKept }, or null when none is kept.
+function cropOf(kept0, G0) {
+  const [mx, my, mz] = G0.n;
+  let x0 = mx, y0 = my, z0 = mz, x1 = -1, y1 = -1, z1 = -1;
+  for (let iz = 1; iz < mz - 1; iz++) for (let iy = 1; iy < my - 1; iy++) for (let ix = 1; ix < mx - 1; ix++) {
+    if (!kept0[(iz * my + iy) * mx + ix]) continue;
+    if (ix < x0) x0 = ix; if (ix > x1) x1 = ix; if (iy < y0) y0 = iy; if (iy > y1) y1 = iy; if (iz < z0) z0 = iz; if (iz > z1) z1 = iz;
+  }
+  if (x1 < 0) return null;
+  x0 -= 2; y0 -= 2; z0 -= 2; x1 += 2; y1 += 2; z1 += 2;
+  const nx = x1 - x0 + 1, ny = y1 - y0 + 1, nz = z1 - z0 + 1, n3 = nx * ny * nz, kept = new Uint8Array(n3);
+  const G = { o: [G0.o[0] + x0 * SCALE, G0.o[1] + y0 * SCALE, G0.o[2] + z0 * SCALE], n: [nx, ny, nz] };
+  for (let iz = 0; iz < nz; iz++) for (let iy = 0; iy < ny; iy++) for (let ix = 0; ix < nx; ix++) {
+    const X0 = ix + x0, Y0 = iy + y0, Z0 = iz + z0;
+    if (X0 < 1 || Y0 < 1 || Z0 < 1 || X0 > mx - 2 || Y0 > my - 2 || Z0 > mz - 2) continue;
+    kept[(iz * ny + iy) * nx + ix] = kept0[(Z0 * my + Y0) * mx + X0];
+  }
+  let nKept = 0;
+  for (let i = 0; i < n3; i++) nKept += kept[i];
+  return { kept, D: edt3(kept, nx, ny, nz), G, nx, ny, nz, n3, nKept };
+}
+// The floor top-up's denser tier for one bone (ruling C10-N15 step 2): an inscribed ball on every kept cell
+// whose own ball is at least R_MIN (so rows across a flat face, not only its medial line) that is not one of the
+// fit's balls (have), on the finest lattice of the bone's grid (every cell, then every 2nd, 3rd, ... in each
+// axis) that gives at most room of them; in the fit's units and rounding. Answers [x, y, z, r, ...].
+export function denseBalls(kept0, G0, have, room) {
+  const C = room > 0 ? cropOf(kept0, G0) : null;
+  if (!C) return [];
+  const { kept, D, G, nx, ny, n3 } = C, RM = R_MIN / SCALE, R2 = (RM + 0.5) * (RM + 0.5), seen = new Set(), cells = [];
+  for (let i = 0; i < have.length; i += 4) seen.add(have[i] + ',' + have[i + 1] + ',' + have[i + 2]);
+  for (let i = 0; i < n3; i++) {
+    if (!kept[i] || D[i] < R2) continue;
+    const ix = i % nx, rr = (i - ix) / nx, iy = rr % ny, iz = (rr - iy) / ny;
+    const b = [Math.round(G.o[0] + (ix + 0.5) * SCALE), Math.round(G.o[1] + (iy + 0.5) * SCALE), Math.round(G.o[2] + (iz + 0.5) * SCALE), Math.floor((Math.sqrt(D[i]) - 0.5) * SCALE)];
+    // the cell's index on the bone's whole grid (whole multiples of the pitch), so the lattice is the grid's
+    if (!seen.has(b[0] + ',' + b[1] + ',' + b[2])) cells.push([G.o[0] / SCALE + ix, G.o[1] / SCALE + iy, G.o[2] / SCALE + iz, b]);
+  }
+  const on = (v, st) => ((v % st) + st) % st === 0;
+  for (let st = 1; ; st++) {
+    const pick = cells.filter(([a, b, c]) => on(a, st) && on(b, st) && on(c, st));
+    if (pick.length <= room) return pick.flatMap((c) => c[3]);
+  }
 }
 const unbits = (b64, n3) => { const s = Buffer.from(b64, 'base64'), m = new Uint8Array(n3); for (let i = 0; i < n3; i++) m[i] = (s[i >> 3] >> (i & 7)) & 1; return m; };
 // a bone's cell grid over a union box, 2 cells out, on whole multiples of the pitch
@@ -779,6 +909,94 @@ export function floors(boss, m) {
   return { fails, low, unmeasured, parts, rows };
 }
 
+// The floor top-up (ruling C10-N15; section 4b above) on the measure m of the fit's volumes: false when no
+// (group, part) is under the recall floor (it never runs; the volumes stay the fit's), else true once it has
+// run. vols (HIT[boss]) and fits (form -> bone -> {cand, picked, G, b64}) grow in place; info.topup lists every
+// sphere, tier and margin added; m.agg follows the groups it measures again.
+async function topUp(cdp, boss, groups, vols, fits, m, info, log, deadline) {
+  const J = JSON.stringify;
+  const under = () => {
+    const out = [];
+    for (const [gk, a] of m.agg) for (const [part, v] of Object.entries(a)) if (v[4] && rates(v)[1] < FLOOR.rec) out.push({ gk, form: gk.split('|')[0], part, need: Math.ceil(FLOOR.rec * v[4]) - v[5] });
+    return out;
+  };
+  let fail = under();
+  if (!fail.length) return false;
+  const T = info.topup = { start: fail.map((c) => `${c.gk} ${c.part}`), added: [], tiers: [], margins: [], left: [] };
+  const remeasure = async (gks) => {
+    const ms = await measure(cdp, boss, new Map(gks.map((gk) => [gk, groups.get(gk)])), { [boss]: vols });
+    for (const [gk, a] of ms.agg) m.agg.set(gk, a);
+    return ms;
+  };
+  const count = (form) => Object.values(vols[form]).reduce((s, bs) => s + Object.values(bs).reduce((q, l) => q + l.length / 4, 0), 0);
+  const cells = (form) => [...new Set(fail.filter((c) => c.form === form).map((c) => c.part))];
+  // steps 1 and 2: rounds of the best projected gain over the failing groups' measuring frames, then a measure
+  for (const step of [1, 2]) {
+    if (step === 2) {
+      // every bone of a part still under the floor has no candidate left that adds anything there (step 1 ran
+      // until none did): each with room gets its denser tier
+      for (const form of [...new Set(fail.map((c) => c.form))]) for (const [part, id] of bonesOf(boss, form)) {
+        const F = fits[form][id];
+        if (!F || !cells(form).includes(part) || F.picked.length >= MAX_BALLS) continue;
+        const add = denseBalls(unbits(F.b64, F.G.n[0] * F.G.n[1] * F.G.n[2]), F.G, F.cand, CAND - F.cand.length / 4);
+        T.tiers.push({ form, id, had: F.cand.length / 4, added: add.length / 4 });
+        F.cand = F.cand.concat(add);
+      }
+    }
+    for (let round = 1; fail.length; round++) {
+      let added = 0;
+      for (const form of [...new Set(fail.map((c) => c.form))]) {
+        const mine = fail.filter((c) => c.form === form), parts = cells(form), gks = [...new Set(mine.map((c) => c.gk))];
+        const bones = bonesOf(boss, form).filter(([part, id]) => parts.includes(part) && fits[form][id]), ids = bones.map(([, id]) => id);
+        await cdp.ev('HSB.measureBegin()');
+        try {
+          for (const gk of gks) {
+            const ev = evalFrames(groups.get(gk)).map((f) => { const p = poseOf(boss, f); return { gk, a: f.sm.a, hp: f.hp, bones: p.bones, cam: p.cam, key: p.key, clipY: p.clip === null ? null : p.clip * WB_H }; });
+            for (let i = 0; i < ev.length; i += 6) await cdp.ev(`HSB.measureBones(${J(boss)}, ${J(ev.slice(i, i + 6))}, ${J(ids)})`);
+          }
+          for (const part of parts) {
+            const own = mine.filter((c) => c.part === part), arg = bones.filter(([p]) => p === part).map(([, id]) => ({ id, balls: fits[form][id].cand, taken: fits[form][id].picked, room: MAX_BALLS - fits[form][id].picked.length }));
+            const res = await cdp.ev(`HSB.more(${J(boss)}, ${J(form)}, ${J(part)}, ${J(arg)}, ${J(own.map((c) => c.gk))}, ${J(own.reduce((s, c) => s + c.need, 0))})`);
+            for (const r of res) {
+              const F = fits[form][r.id], ball = F.cand.slice(4 * r.j, 4 * r.j + 4);
+              F.picked.push(r.j); vols[form][part][r.id].push(...ball); added++;
+              T.added.push({ form, step, round, id: r.id, ball, gain: r.gain, tier: r.j >= F.of });
+            }
+          }
+        } finally { await cdp.ev('HSB.measureEnd()'); }
+        info.spheres[form] = count(form);
+        if (info.spheres[form] > MAX_FORM) throw new Error(`${boss} form ${form}: ${info.spheres[form]} spheres after the floor top-up (at most ${MAX_FORM}, ruling C10-N13 A2)`);
+      }
+      if (!added) break;
+      await remeasure([...new Set(fail.map((c) => c.gk))]);
+      fail = under();
+      log(`${boss}: floor top-up step ${step} round ${round}: ${added} spheres, ${fail.length} (group, part)s under the floor`);
+      deadline();
+    }
+    if (!fail.length) return true;
+  }
+  // step 3: the smallest margin that clears a part's cells in a form while its precision holds at 95% in every
+  // group of that form
+  for (const [form, part] of [...new Set(fail.map((c) => c.form + '|' + c.part))].map((k) => k.split('|'))) {
+    const ids = Object.keys(vols[form][part]).filter((id) => vols[form][part][id].length), keep = Object.fromEntries(ids.map((id) => [id, vols[form][part][id]]));
+    const gks = [...groups.keys()].filter((gk) => gk.startsWith(form + '|')), mine = fail.filter((c) => c.form === form && c.part === part);
+    let won = null;
+    for (const mg of MARGINS) {
+      for (const id of ids) vols[form][part][id] = keep[id].map((v, i) => (i % 4 === 3 ? v + mg : v));
+      const ms = await remeasure(gks), rate = (gk) => rates(ms.agg.get(gk)[part]);
+      const prec = gks.filter((gk) => ms.agg.get(gk)[part][0]).map((gk) => rate(gk)[0]);
+      deadline();
+      if (mine.every((c) => rate(c.gk)[1] >= FLOOR.rec) && prec.every((p) => p >= FLOOR.prec)) { won = { form, part, bones: ids, margin: mg, cells: mine.map((c) => `${c.gk} ${part} ${pct(rate(c.gk)[1])}% covered, ${pct(rate(c.gk)[0])}% on the boss`), prec: Math.min(...prec) }; break; }
+    }
+    if (won) { T.margins.push(won); log(`${boss}: floor top-up step 3: ${form} ${part} margin ${won.margin} world units`); continue; }
+    for (const id of ids) vols[form][part][id] = keep[id];
+    await remeasure(gks);
+  }
+  fail = under();
+  T.left = fail.map((c) => `${c.gk} ${c.part}`);
+  return true;
+}
+
 // One boss: { vols (HIT[boss]), info }.
 export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
   const J = JSON.stringify, t0 = Date.now(), PARTS = SCRIPT.PARTS[boss];
@@ -787,7 +1005,7 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
   const { out, weak } = samples(boss);
   for (const q of weak) {
     const c = await cdp.ev(`HSB.core(${J(boss)}, ${J(q.a)})`);
-    const grow = boss === 'cratermaw' ? (7.2 + 1.8 * Math.min(1, Math.max(0, q.a.vent || 0))) / 7.2 : 1;
+    const grow = WEAK_GROW[boss](q.a);
     info.weak.n++;
     const dx = Math.abs(c.x01 - q.w.x01), dy = Math.abs(c.y01 - q.w.y01), dr = Math.abs(c.r01 * grow - q.w.r01);
     if (!(dx < 1e-9 && dy < 1e-9 && dr < 1e-9)) info.weak.bad.push(`${boss} ${q.where}: weakSpotAt (${q.w.x01}, ${q.w.y01}, ${q.w.r01}), the core (${c.x01}, ${c.y01}, ${c.r01 * grow})`);
@@ -804,10 +1022,11 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
   if (fc.bad.length) throw new Error(`the module's bone frames are not poseAt's:\n  ${fc.bad.slice(0, 8).join('\n  ')}`);
   log(`${boss}: ${fc.n} samples checked, frames within ${fc.err.toExponential(2)}; ${groups.size} groups (${Math.round((Date.now() - t0) / 1000)} s)`);
   deadline();
-  const vols = {};
+  const vols = {}, fits = {};
   for (const form of FORMS) {
     const bones = bonesOf(boss, form), gks = [...groups.keys()].filter((gk) => gk.startsWith(form + '|'));
     vols[form] = Object.fromEntries(PARTS.map((p) => [p, {}]));
+    fits[form] = {};
     if (!gks.length) throw new Error(`${boss} form ${form}: no group reached`);
     for (const [, , kind] of bones) if (kind !== 'solid') throw new Error(`${boss}: a ${kind} bone (this tool fits solid bones; plates come with the bosses that have them)`);
     const grids = {};
@@ -859,6 +1078,8 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
           cv = await cdp.ev(`HSB.pick(${J(boss)}, ${J(form)}, ${J(part)}, ${J(id)}, ${J(cand)}, ${J({ rec: STOP_REC, gain: STOP_GAIN, max: MAX_BALLS })})`);
           k = cv.picked.length;
           balls = cv.picked.flatMap((j) => cand.slice(4 * j, 4 * j + 4));
+          // what the floor top-up picks on from (section 4b)
+          fits[form][id] = { cand, picked: cv.picked.slice(), of: cand.length / 4, G, b64: c.b64 };
         }
       }
       if (!balls.length) info.thin.push(`${boss} ${form} ${id}: ${!G ? 'never drawn' : !c || !c.voted ? 'no group votes on it' : !fit.kept ? 'no cell kept' : 'no thick cell'} (no sphere: unhittable, ruling C10-N13 A8)`);
@@ -874,8 +1095,10 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
     deadline();
   }
   for (const [id, [solid, inside]] of Object.entries(info.contain)) if (solid && inside / solid < CONTAIN) throw new Error(`${boss} ${id}: ${(100 * inside / solid).toFixed(2)}% of its solid pixels inside its box's projection (at least ${100 * CONTAIN}%, ruling C10-N13 A5)`);
-  // the floors
-  const HIT = { [boss]: vols }, m = await measure(cdp, boss, groups, HIT, deadline);
+  // the floors, after the floor top-up when a (group, part) is under the recall floor (measured again in full)
+  const HIT = { [boss]: vols };
+  let m = await measure(cdp, boss, groups, HIT, deadline);
+  if (await topUp(cdp, boss, groups, vols, fits, m, info, log, deadline)) m = await measure(cdp, boss, groups, HIT, deadline);
   info.measure = { maxPlaced: m.maxPlaced, meanPlaced: m.meanPlaced };
   info.floors = floors(boss, m);
   if (m.maxPlaced > MAX_PLACED) info.floors.fails.push(`${boss}: a placement gives ${m.maxPlaced} circles (at most ${MAX_PLACED})`);
@@ -971,6 +1194,15 @@ function reportBoss(boss, info, tm, bytes) {
   for (const u of info.unreached) L(`${boss} unreached: ${u}`);
   for (const b of info.bones) L(`${boss} ${b.form} ${b.id}: ${b.groups} voting groups; ${b.kept} cells kept, ${b.thick} thick; ${b.balls} of ${b.of} balls${b.recall === null ? '' : `, projected recall ${pct(b.recall)}% over ${b.frames} frames`}${b.cover3 === null ? '' : ` (all ${b.of} cover ${pct(b.cover3)}% of the thick cells)`}`);
   for (const t of info.thin) L('thin: ' + t);
+  const T = info.topup;
+  if (!T) L(`${boss}: no (group, part) under the recall floor after the fit: no floor top-up (ruling C10-N15)`);
+  else {
+    L(`${boss}: floor top-up (ruling C10-N15) for ${T.start.length} (group, part)s under the recall floor: ${T.start.join(', ')}`);
+    for (const r of T.tiers) L(`${boss} ${r.form} ${r.id}: denser tier, ${r.added} candidates added to its ${r.had}`);
+    for (const s of T.added) L(`${boss} ${s.form} ${s.id}: top-up step ${s.step} round ${s.round}${s.tier ? ' (denser tier)' : ''} sphere ${s.ball.join(', ')}, +${s.gain} thick px projected`);
+    for (const g of T.margins) L(`${boss} ${g.form} ${g.part}: margin ${g.margin} world units on ${g.bones.join(', ')}; cleared ${g.cells.join('; ')}; lowest precision in the form ${pct(g.prec)}%`);
+    for (const c of T.left) L(`${boss} still under the recall floor after the top-up: ${c}`);
+  }
   for (const [id, [solid, inside]] of Object.entries(info.contain)) L(`${boss} ${id}: ${pct(solid ? inside / solid : 1)}% of ${solid} solid px inside its box's projection`);
   L(`${boss}: ${info.zeroPx} bone-frames drew no solid pixel (allowed, ruling C10-N13 A5)`);
   for (const r of info.floors.rows) L(`${boss} ${r.gk} ${r.part}: ${r.frames} frames; ${pct(r.prec)}% on the boss, ${pct(r.rec)}% covered (thick ${r.T} px)`);

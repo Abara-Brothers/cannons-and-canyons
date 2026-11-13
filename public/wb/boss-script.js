@@ -133,7 +133,24 @@
 //                 module's p of that piece; the mega form's sleeve (PS, w its
 //                 p) and jaws (PS, w null); body_crown (the crown's seat with
 //                 its spin) and body_dish (the dish PD0 with its aim), w null.
-//   parts     one frame per part (PARTS), the C9/C10 contract C10's qaPart
+//               The Scorpion (cam: its world camera on the ground at the
+//                 frame's middle, D = 16 boss units, mn 0.6 / 16, kz = 1 / k,
+//                 k the world units a boss unit; every w null, m the rig
+//                 frame's unit axes to (X, -vy, vz) of the camera's proj and
+//                 its origin's scaled by k): body (B; plate 3, the head, the
+//                 core, the chelicerae, the crown and the flank shields ride
+//                 it), body_plate0 (on its hinge while the plate opens),
+//                 body_plate1 and body_plate2 (null where the base form's
+//                 damage takes them: plate 1 from stage 1, plate 2 from stage
+//                 2; the mega form's crest blades keep them at every stage),
+//                 body_plate2half (the torn half hanging on its hinge, the
+//                 base form's stage 2 only); tail_seg0-4 and tail_telson (the
+//                 first tail's frames; the spikes and the barb ride them) and
+//                 the mega form's tail_2seg0-4 and tail_2telson (the second
+//                 tail; the collar rides tail_2seg0); clawL / clawR (the rig's
+//                 claw sd 0 / 1) arm1, arm2, hand (the mega form's gauntlet
+//                 rides it), fingerF and fingerM. The legs are never hit.
+//   parts    one frame per part (PARTS), the C9/C10 contract C10's qaPart
 //             inverts: origin = the part's joint projected as drawn (x01,
 //             y01); rot = the canvas angle (y down, atan2(dy, dx)) of the
 //             part's bone projected as drawn; scale = the perspective factor
@@ -459,8 +476,15 @@ const armBones = (p) => ({
   [p + '_boom']: ALL, [p + '_boomram']: ALL, [p + '_stick']: ALL, [p + '_stickram']: ALL, [p + '_bucket']: ALL,
   [p + '_pinS']: ALL, [p + '_pinE']: ALL, [p + '_pinB']: BASE, [p + '_sleeve']: MEGA, [p + '_jaws']: MEGA,
 });
+const clawBones = (p) => ({ [p + '_arm1']: ALL, [p + '_arm2']: ALL, [p + '_hand']: ALL, [p + '_fingerF']: ALL, [p + '_fingerM']: ALL });
+const tailBones = (p, b) => ({ [p + 'seg0']: b, [p + 'seg1']: b, [p + 'seg2']: b, [p + 'seg3']: b, [p + 'seg4']: b, [p + 'telson']: b });
 export const BONES = deepFreeze({
   cratermaw: { body: { body: ALL, body_crown: MEGA, body_dish: MEGA }, armR: armBones('armR'), armL: armBones('armL') },
+  scorpion: {
+    body: { body: ALL, body_plate0: ALL, body_plate1: ALL, body_plate2: ALL, body_plate2half: BASE },
+    tail: { ...tailBones('tail_', ALL), ...tailBones('tail_2', MEGA) },
+    clawL: clawBones('clawL'), clawR: clawBones('clawR'),
+  },
 });
 
 // The damage stage of a health ratio, each boss module's own stageOf
@@ -1508,12 +1532,12 @@ IMPL.scorpion = (() => {
   }
 
   // ---- the rig: the pose's numbers and the anchors of its parts (:613-733, 741-918, 936-981) ----
-  // Only what places the body, the claws, the first tail and the core: the
-  // legs, the plates, the damage and the paint are the drawing's. Nothing
-  // here reads the damage stage (hp): the parts and the core stand where
-  // they stand at every stage.
+  // Only what places the body, the claws, the tails, the back plates and the
+  // core: the legs and the paint are the drawing's. Only the bones read the
+  // damage stage (which plates are there, bonesOf): the parts and the core
+  // stand where they stand at every stage.
   const TAILL = [0.4, 0.41, 0.42, 0.44, 0.46];
-  const BOSS = { bodyY: 0.6, tailN: 5, tailL: TAILL, tailBase: [-1.08, 0.08], coreP: [-0.92, 0.2], coreR: 0.17 };   // SPEC.boss (:672-678)
+  const BOSS = { bodyY: 0.6, tailN: 5, tailL: TAILL, tailBase: [-1.08, 0.08], coreP: [-0.92, 0.2], coreR: 0.17, plates: [-0.8, -0.42, -0.04, 0.33], plateY: 0.19 };   // SPEC.boss (:672-678)
   const TAIL = { rest: [120, 104, -26], cock: [126, 134, -34], whip: [104, 80, -20], high: [100, 32, -12], fall: [128, 120, -30] };
   const CLAW = {
     rest: { h: [1.44, -0.04, 0.62], d: [1, -0.06, -0.28], roll: 0 },
@@ -1587,6 +1611,7 @@ IMPL.scorpion = (() => {
       a0 = lerp(a0, aimT[0], P.aimK); C = lerp(C, aimT[1], P.aimK); d = lerp(d, aimT[2], P.aimK); lamA = lerp(lam, la, P.aimK);
     }
     let p = [BOSS.tailBase[0], BOSS.tailBase[1], zoff], root = null, tip = null;
+    const segs = [];
     for (let i = 0; i <= n; i++) {
       const th = (i < n ? a0 - (C * i) / (n - 1) : a0 - C + d) * DEG;
       // the module's sway factor (1 - 0.6 * (st === 0 ? 0 : 0)) is 1 at every damage stage
@@ -1594,6 +1619,7 @@ IMPL.scorpion = (() => {
       const ct = Math.cos(th), sn = Math.sin(th), cl = Math.cos(la), sl = Math.sin(la);
       const dirL = rx([ct * cl, sn, -ct * sl]), upL = rx([-sn * cl, ct, sn * sl]);
       const pw = fPt(B, p[0], p[1], p[2]), F = fAxis(pw, fVec(B, dirL[0], dirL[1], dirL[2]), fVec(B, upL[0], upL[1], upL[2]), m);
+      segs.push(F);
       if (i === 0) root = F.o;
       if (i < n) p = vadd(p, vmul(dirL, TL[i]));
       else {
@@ -1603,10 +1629,13 @@ IMPL.scorpion = (() => {
         tip = fPt(bF, 0.3, -0.05, 0);
       }
     }
-    return { root, tip };
+    return { root, tip, segs };
   }
   // buildRig (:741-918): the root frame, the body frame, each claw's shoulder
-  // and fixed finger tip, each tail's root and stinger, the core on screen.
+  // and fixed finger tip, each tail's root and stinger, the core on screen;
+  // and the frames the bones are queued in (bonesOf): each claw's arm1, arm2,
+  // hand and finger frames, each tail's segment and telson frames, the pose
+  // numbers P and its clock t.
   function rig(s, cam) {
     const t = isFinite(s.t) ? +s.t : 0;
     const m = sizeMul(s.size) * (s.megaScale > 0 ? +s.megaScale : 1);   // SPEC.boss.scale 1, no s.scale
@@ -1627,8 +1656,9 @@ IMPL.scorpion = (() => {
       const bu = vnorm(fVec(B, 0, 1, 0)), bc = vnorm(fVec(B, 0, 0, 1));
       const upH = vnorm(vadd(vmul(bu, Math.cos(C.roll)), vmul(bc, sg * Math.sin(C.roll))));
       const H = fAxis(K.end, dW, upH, m);
-      const fFx = fMul(H, fRZ(0.57, 0.09, 0, 0.05 - 0.08 * P.open[sd]));
-      claws.push({ sh, tip: fPt(fFx, 0.55, -0.1, 0) });
+      const fFx = fMul(H, fRZ(0.57, 0.09, 0, 0.05 - 0.08 * P.open[sd])), fMv = fMul(H, fRZ(0.54, -0.1, 0, -0.85 * P.open[sd]));
+      const arm1 = fAxis(sh, vsub(K.knee, sh), pole, m), arm2 = fAxis(K.knee, vsub(K.end, K.knee), pole, m);
+      claws.push({ sh, tip: fPt(fFx, 0.55, -0.1, 0), arm1, arm2, hand: H, fingerF: fFx, fingerM: fMv });
     }
     const tails = [];
     const nT = mega || P.split > 0 ? 2 : 1;
@@ -1638,7 +1668,7 @@ IMPL.scorpion = (() => {
       tails.push(tailOf(B, P, zoff, lamOff + lamK, m, k, t, roll));
     }
     const coreW = fMul(B, fT(BOSS.coreP[0], BOSS.coreP[1], 0)).o, cS = P2(cam, coreW);
-    return { root, B, claws, tails, core: { x: cS[0], y: cS[1], r: BOSS.coreR * m * cam.k * fOf(cam, coreW) * 1.15 } };
+    return { root, B, claws, tails, P, t, core: { x: cS[0], y: cS[1], r: BOSS.coreR * m * cam.k * fOf(cam, coreW) * 1.15 } };
   }
 
   // ---- the world frame: the views' camera and floor (makeW :2700-2708) at 12,000 x 5,520 ----
@@ -2105,8 +2135,45 @@ IMPL.scorpion = (() => {
     return out;
   }
   const rigOf = (a) => rig(a.mega ? Object.assign({}, a, { megaScale: 2, split: 1 }) : a, CAM);
-  // the pose at the world frame, its parts in the C9/C10 frames (the header)
-  function derive(a) {
+  // The bones (ruling C10-N13 6, C10b commit 2; BONES.scorpion), each the frame the module's buildRig queues the
+  // piece in: body B; body_plate0-2 the back plates' frames (plate 0 turned on its hinge while it opens),
+  // body_plate2half the torn outer half of plate 2 hanging on its hinge (the base form's stage 2; its swing a
+  // function of t); tail_seg0-4 and tail_telson the first tail's segment frames (addTail; each spike and the barb
+  // ride theirs), tail_2... the mega form's second tail's (its collar rides tail_2seg0); per claw (clawL the rig's
+  // sd 0) arm1 and arm2 (its IK), hand (H; the mega form's gauntlet rides it), fingerF (fFx) and fingerM (fMv).
+  // Plate 3, the head, the core, the crown and the flank shields ride the body; the legs are never hit. A bone
+  // is null exactly when the module queues nothing of it (buildRig's own conditions: its missing plates, the
+  // hanging one and the armour): the base form drops plate 1 from stage 1 and plate 2 from stage 2 (hanging at
+  // 2, gone at 3), while the mega form's crest blades ride plates 0-2 at every stage; the hanging half is the
+  // base form's at stage 2 only; the second tail is the mega form's. m is the module's qaM: the frame's unit
+  // axes to (X, -vy, vz) of the camera's proj, its origin's scaled by k (world units at w = 1); w null, the
+  // camera's f = D / max(0.6, D - vz) point by point (cam: D 16, mn 0.6 / 16, kz 1 / k).
+  const SC_CAM = Object.freeze({ ox: CAM.ox, oy: CAM.oy, D: CAM.D, mn: 0.6 / CAM.D, kz: 1 / CAM.k });
+  function boneM(F) {
+    const k = CAM.k, cw = CAM.cw, sw = CAM.sw, ce = CAM.ce, se = CAM.se, im = 1 / (F.m || 1), o = F.o;
+    const C = [[cw, 0, sw], [-sw * se, -ce, cw * se], [-sw * ce, se, cw * ce]];      // rows: X, -vy, vz
+    const ax = [vmul(F.a, im), vmul(F.b, im), vmul(F.c, im)], m = [];
+    for (const r of C) m.push(vdot(r, ax[0]), vdot(r, ax[1]), vdot(r, ax[2]), k * vdot(r, o));
+    return m;
+  }
+  function bonesOf(info, mega, stage) {
+    const B = info.B, P = info.P, px = BOSS.plates, py = BOSS.plateY, out = {};
+    const put = (id, F) => { out[id] = F ? { m: boneM(F), w: null } : null; };
+    put('body', B);
+    put('body_plate0', P.plateOpen > 0 ? fMul(fMul(fMul(B, fT(px[0] + 0.25, py, 0)), fRZ(0, 0, 0, -P.plateOpen * 1.05)), fT(-0.25, 0, 0)) : fMul(B, fRZ(px[0], py, 0, -0.06)));
+    put('body_plate1', mega || stage < 1 ? fMul(B, fRZ(px[1], py, 0, -0.06)) : null);
+    put('body_plate2', mega || stage < 2 ? fMul(B, fRZ(px[2], py, 0, -0.06)) : null);
+    const sw = 0.1 * Math.sin(info.t * 2.3) + 0.04 * Math.sin(info.t * 5.1);
+    put('body_plate2half', !mega && stage === 2 ? fMul(fMul(fMul(B, fT(px[2], py + 0.03, 0.66 * 0.92)), fRX(0, 0, 0, -1.95 + sw)), fT(0, 0, -0.33)) : null);
+    for (const [k, pre] of [[0, 'tail_'], [1, 'tail_2']]) {
+      const segs = k === 0 || mega ? info.tails[k].segs : null;
+      for (let i = 0; i <= BOSS.tailN; i++) put(pre + (i < BOSS.tailN ? 'seg' + i : 'telson'), segs && segs[i]);
+    }
+    for (const [sd, p] of [[0, 'clawL_'], [1, 'clawR_']]) for (const q of ['arm1', 'arm2', 'hand', 'fingerF', 'fingerM']) put(p + q, info.claws[sd][q]);
+    return out;
+  }
+  // the pose at the world frame, its parts in the C9/C10 frames (the header), its bones at the damage stage
+  function derive(a, stage) {
     const mega = !!a.mega, info = rigOf(a);
     const part = (j, b) => {
       const o = P2(CAM, j), e = P2(CAM, b);
@@ -2122,6 +2189,7 @@ IMPL.scorpion = (() => {
       plane: a.back ? 'behind' : 'play', hidden: false,
       parts: { body, tail: part(info.tails[0].root, info.tails[0].tip), clawL: claw(0), clawR: claw(1) },
       key: (mega ? 'mega-' : '') + surface + (a.act || 'idle') + (facing < 0 ? '-l' : '-r'),
+      bones: bonesOf(info, mega, stage), cam: SC_CAM, clip: null,
     };
   }
   // The weak spot: the module's own core (coreAt / coreAtMega). Exposure

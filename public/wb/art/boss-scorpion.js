@@ -457,7 +457,8 @@
     const gl = [];
     for (const it of R.items) {
       it.gl = null;
-      if (it.k || !it.mesh.gemF || it.opt.emit || it.opt.mat || (it.opt.alpha != null && it.opt.alpha <= 0.3)) continue;
+      // (Plan C task C10, edit e) R.qa (qaDraw): no glints, a part's solid pixels only
+      if (it.k || R.qa || !it.mesh.gemF || it.opt.emit || it.opt.mat || (it.opt.alpha != null && it.opt.alpha <= 0.3)) continue;
       const g = glintCalc(R, it);
       if (g) { it.gl = g; gl.push(it); }
     }
@@ -765,12 +766,18 @@
     const P = poseOf(s, t, red);
     const st = stageOf(s.hp), mega = !!s.mega, crit = st === 3;
     const op = Object.assign({ haze: s.haze || 0, alpha: s.alpha == null ? 1 : +s.alpha }, extraOpt || {});
-    const add = (mesh, F, o2) => (R ? rAdd(R, mesh, F, o2 ? Object.assign({}, op, o2) : op) : null);
-    const info = { m, root, P, st, fx: [], parts: {} };
+    // (Plan C task C10, edit e; ruling C10-N13 1.8) every item carries the bone it belongs to (qb, read by qaDraw
+    // and qaBones; public/wb/boss-script.js BONES.scorpion) and info.bones each bone's frame (bone(id, F)); the
+    // legs and their greaves carry none (drawn only, never a part or a bone)
+    let qb = 'body';
+    const add = (mesh, F, o2) => (R ? qbOf(rAdd(R, mesh, F, o2 ? Object.assign({}, op, o2) : op), qb) : null);
+    const info = { m, root, P, st, fx: [], parts: {}, bones: {} };
+    const bone = (id, F) => { qb = id; if (id) info.bones[id] = F; };
     // body frame: pitch about the rear hips, then roll
     let B = fMul(root, fT(-0.45, SP.bodyY + P.dy, 0));
     B = fMul(B, fRZ(0, 0, 0, P.pitch)); B = fMul(B, fT(0.45, 0, 0)); B = fMul(B, fRX(0, 0, 0, P.roll));
     info.B = B;
+    bone('body', B);
     const up = vnorm(root.b), side = vnorm(root.c), fwd = vnorm(root.a);
     // ---- body, head, plates, core
     add(S.meso, B);
@@ -793,6 +800,8 @@
         info.fx.push({ k: 'spark', p: fPt(B, px, SP.plateY + 0.08, hz), n: vnorm(fVec(B, 0, 1, 0.8)), seed: 17, s: m * 0.8 });
       } else F = fMul(B, fRZ(px, SP.plateY, 0, -0.06));
       info.parts['plate' + i] = F;
+      // plates 0-2 are bones of their own (the hinge, and the damage that takes 1 and 2); plate 3 is the body's
+      if (i < 3) info.bones[hang && i === 2 ? 'body_plate2half' : 'body_plate' + i] = F;
       if (missing.has(i)) {
         const Fi = fMul(B, fT(px, SP.plateY - 0.02, 0));
         info.parts['inner' + i] = Fi;
@@ -802,9 +811,11 @@
         if (st >= 2) info.fx.push({ k: 'fire', p: fPt(Fi, -0.08, 0.05, -0.18), n: fVec(Fi, 0, 1, 0), seed: i * 3 + 1, s: m });
         return;
       }
-      if (hang && i === 2) { add(S.plateHalf, F); return; }
+      if (hang && i === 2) { qb = 'body_plate2half'; add(S.plateHalf, F); qb = 'body'; return; }
       const dec = i === 2 ? (st >= 1 ? 'crack' : 'scuff') : i === 0 && st >= 2 ? 'crack' : i === 3 && st >= 2 ? 'scorch' : null;
+      qb = i < 3 ? 'body_plate' + i : 'body';
       add(S.plate[i] || S.plate[0], F, dec ? { after: (ctx, RR) => decalPlate(ctx, RR, F, dec, i, i ? 0.66 : 0.6) } : null);
+      qb = 'body';
     });
     add(S.headPlate, fMul(B, fT(0, 0.16, 0)), { after: st >= 0 ? (ctx, RR) => decalHead(ctx, RR, fMul(B, fT(0, 0.16, 0)), st) : null });
     const coreF = fMul(B, fT(SP.coreP[0], SP.coreP[1], 0));
@@ -814,6 +825,7 @@
     info.coreW = coreF.o; info.coreK = coreK;
     if (S.chel) for (const z of [0.09, -0.09]) add(S.chel, fMul(B, fT(1.16, -0.1, z)));
     // ---- legs (2-bone IK; feet planted in the world by the gait)
+    qb = null;
     const nL = SP.legs.length;
     info.feet = [];
     for (let sd = 0; sd < 2; sd++) {
@@ -840,37 +852,40 @@
     info.claws = [];
     for (let sd = 0; sd < 2; sd++) {
       const sg = sd ? -1 : 1;
+      const cp = sd ? 'clawR_' : 'clawL_';
       let C = CLAW.rest;
       C = mixClaw(C, 'guard', P.guard); C = mixClaw(C, 'thrust', P.thrust); C = mixClaw(C, 'spread', P.spread); C = mixClaw(C, 'present', P.present);
       if (s.claw && s.claw[sd]) C = { h: s.claw[sd].h || C.h, d: s.claw[sd].d || C.d, roll: s.claw[sd].roll == null ? C.roll : s.claw[sd].roll };
       const sh = fPt(B, 0.95, -0.03, sg * 0.3), hand = fPt(B, C.h[0], C.h[1], sg * C.h[2]);
       const pole = vnorm(fVec(B, -0.3, 0.75, sg * 0.75));
       const K = ik3(sh, hand, 0.55 * m, 0.5 * m, pole);
-      add(S.arm1, fAxis(sh, vsub(K.knee, sh), pole, m));
-      add(S.arm2, fAxis(K.knee, vsub(K.end, K.knee), pole, m));
+      const A1 = fAxis(sh, vsub(K.knee, sh), pole, m), A2 = fAxis(K.knee, vsub(K.end, K.knee), pole, m);
+      bone(cp + 'arm1', A1); add(S.arm1, A1);
+      bone(cp + 'arm2', A2); add(S.arm2, A2);
       const dW = vnorm(fVec(B, C.d[0], C.d[1], sg * C.d[2]));
       const bu = vnorm(fVec(B, 0, 1, 0)), bc = vnorm(fVec(B, 0, 0, 1));
       const upH = vnorm(vadd(vmul(bu, Math.cos(C.roll)), vmul(bc, sg * Math.sin(C.roll))));
       const H = fAxis(K.end, dW, upH, m);
       info.parts['hand' + sd] = H;
+      bone(cp + 'hand', H);
       const hidePalm = mega || (s.gaunt && s.gaunt[sd] >= 1);
       if (!hidePalm) add(S.palm, H, st >= 1 && sd === 0 ? { after: (ctx, RR) => decalDent(ctx, RR, H, st) } : null);
       const op1 = P.open[sd];
       const fFx = fMul(H, fRZ(0.57, 0.09, 0, 0.05 - 0.08 * op1)), fMv = fMul(H, fRZ(0.54, -0.1, 0, -0.85 * op1));
-      add(S.fingF, fFx);
+      bone(cp + 'fingerF', fFx); add(S.fingF, fFx);
       const brokenF = SP === SPEC.boss && st >= 2 && sd === 1;
-      add(brokenF ? S.fingMb : S.fingM, fMv);
+      bone(cp + 'fingerM', fMv); add(brokenF ? S.fingMb : S.fingM, fMv);
       if (brokenF) info.fx.push({ k: 'smoke', p: fPt(fMv, 0.23, 0.02, 0), n: vnorm(fVec(H, 0, 1, 0)), seed: 9, s: m * 0.7 });
       info.claws.push({ tip: fPt(fFx, 0.55, -0.1, 0), hand: H, dir: dW });
     }
-    // ---- tail(s)
+    // ---- tail(s): each segment (its spike) and the telson (its barb) a bone, the second tail's 'tail_2...'
     const tails = [];
     const nT = mega || P.split > 0 ? 2 : 1;
     for (let k = 0; k < nT; k++) {
       const addK = R && (k === 0 || mega || s.tail2) ? add : null;
       const spl = mega ? 1 : P.split, zoff = (k ? -0.2 : 0.2) * spl, lamOff = (k ? -0.22 : 0.22) * spl, roll = (k ? -0.42 : 0.42) * spl;
       const lamK = k ? -P.lam * 0.8 + 0.05 * Math.sin(t * 1.1) : P.lam;
-      tails.push(addTail(addK, S, SP, B, P, zoff, lamOff + lamK, m, st, info, k, t, roll));
+      tails.push(addTail(addK, S, SP, B, P, zoff, lamOff + lamK, m, st, info, k, t, roll, bone));
     }
     info.tails = tails;
     info.sting = tails[0].tip;
@@ -879,8 +894,14 @@
       for (const A of armourList(info).concat(flankList(info))) {
         const on = mega ? 1 : s.armour[A.id];
         if (!on) continue;
+        // the greaves ride the legs (none); the gauntlets the hands; the crest blades plates 0-2 (3: the body's); the
+        // crown and the flank shields the body
+        const ci = A.grp === 'crest' ? +A.id.slice(1) : -1;
+        qb = A.grp === 'greave' ? null : A.grp === 'gaunt' ? (A.id === 'G0' ? 'clawL_hand' : 'clawR_hand')
+          : ci >= 0 && ci < 3 ? (hang && ci === 2 ? 'body_plate2half' : 'body_plate' + ci) : 'body';
         for (const it of A.items) add(it[0], it[1] ? fMul(A.F, it[1]) : A.F, { bias: A.grp === 'gaunt' ? (it[0] === S.gaunt ? 0.05 : 0.07) : A.grp === 'greave' ? 0.03 : 0.003 });
       }
+      qb = 'tail_2seg0';
       if (tails[1] && (mega || s.armour.collar)) add(S.collar, tails[1].segs[0], { bias: 0.01 });
     }
     // ---- eyes (emissive), as custom depth-sorted items
@@ -942,7 +963,7 @@
   }
 
   // the tail chain in the body's sagittal plane, swung sideways by lam (a real 3D curve)
-  function addTail(add, S, SP, B, P, zoff, lam, m, st, info, which, t, roll) {
+  function addTail(add, S, SP, B, P, zoff, lam, m, st, info, which, t, roll, bone) {
     const n = SP.tailN, TL = SP.tailL;
     const cr = Math.cos(roll || 0), sr = Math.sin(roll || 0);
     const rx = (v) => [v[0], v[1] * cr - v[2] * sr, v[1] * sr + v[2] * cr];     // tilt the tail's plane outward (twin tails: a V)
@@ -968,6 +989,7 @@
       const dirL = rx([ct * cl, sn, -ct * sl]), upL = rx([-sn * cl, ct, sn * sl]);
       const pw = fPt(B, p[0], p[1], p[2]), F = fAxis(pw, fVec(B, dirL[0], dirL[1], dirL[2]), fVec(B, upL[0], upL[1], upL[2]), m);
       out.segs.push(F);
+      if (bone) bone((which ? 'tail_2' : 'tail_') + (i < n ? 'seg' + i : 'telson'), F);
       if (i < n) {
         if (add) add(S.tseg[Math.min(i, S.tseg.length - 1)], F);
         const snapped = st >= 2 && i === 2 && which === 0 && SP === SPEC.boss;
@@ -1145,6 +1167,10 @@
     const cam = camFor(s);
     const R = R3(cam, s.haze || 0);
     const info = buildRig(R, s, SP, cam);
+    // (Plan C task C10, edit e) s.qaPart: only that part's solid pixels, in its own frame (qaDraw); (ruling C10-N13
+    // 1.8) s.qaBone: each bone's own, in the world (qaBones)
+    if (s.qaPart) return qaDraw(ctx, s, R, info, cam);
+    if (s.qaBone) return qaBones(ctx, s, R, info, cam);
     const alpha = s.alpha == null ? 1 : c01(+s.alpha);
     ctx.save();
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
@@ -1167,9 +1193,6 @@
     return info;
   }
   function drawBoss(ctx, s) {
-    // QA pose probe (Plan P task P2): off unless a QA page sets WB_POSE_PROBE to an array; it records
-    // the pose of each call, which draw(ctx, s) replays exactly.
-    if (Array.isArray(globalThis.WB_POSE_PROBE)) globalThis.WB_POSE_PROBE.push({ id: 'scorpion', mega: false, s: Object.assign({}, s) });
     return drawRig(ctx, s, SPEC.boss);
   }
   function drawMinion(ctx, s) {
@@ -1181,9 +1204,6 @@
     return drawRig(ctx, s, SPEC.mini);
   }
   function drawMega(ctx, s) {
-    // QA pose probe (Plan P task P2): off unless a QA page sets WB_POSE_PROBE to an array; it records
-    // the pose of each call, which drawMega(ctx, s) replays exactly.
-    if (Array.isArray(globalThis.WB_POSE_PROBE)) globalThis.WB_POSE_PROBE.push({ id: 'scorpion', mega: true, s: Object.assign({}, s) });
     s = Object.assign({}, s || {});
     s.mega = true; s.megaScale = 2; s.split = 1;
     return drawRig(ctx, s, SPEC.boss);
@@ -1211,6 +1231,93 @@
   function heightPx(s) { return 2.6 * BK * (s && s.u > 0 ? +s.u : 30) * sizeMul(s && s.size) * (s && s.scale > 0 ? +s.scale : 1); }
   function coreAt(s) { const cam = camFor(s || {}); return buildRig(null, s || {}, SPEC.boss, cam).core; }
   function coreAtMega(s) { const q = Object.assign({}, s || {}, { mega: true, megaScale: 2, split: 1 }); return buildRig(null, q, SPEC.boss, camFor(q)).core; }
+  // (Plan C task C10, edit e; rulings C9-F4, C10-N4, C10-N13 1.8) s.qaPart 'body' | 'tail' | 'clawL' | 'clawR':
+  // draw and drawMega draw only that part's solid pixels (no contact shadow, eyes, glints, damage decals, smoke,
+  // sparks, fire or s.extra: a hit volume is what a shell can strike), so tools/worldboss/hitshapes.mjs can see
+  // each part on its own. buildRig tags every item with its bone (qb; public/wb/boss-script.js BONES.scorpion),
+  // and a bone belongs to the part its id starts with: the claws (sd 0 clawL, sd 1 clawR) with their arm, palm
+  // and fingers and the mega form's gauntlet, barrel and fin on that hand; the tail with every tail's segments,
+  // spikes, telson and barb (the mega form's second tail and its collar too); the legs and their greaves are
+  // drawn only, never a part or hit (the boss script's header); everything else (the body, head, plates, core,
+  // chelicerae, the crest blades, the crown and the flank shields) is the body. The part is drawn under the
+  // inverse of its frame, the boss script's C9-F4 frame (public/wb/boss-script.js derive): translate by -joint,
+  // rotate by -rot, scale by 1 / scale. With s.qaWorld the part is drawn where it stands instead (the c10
+  // coverage case). Answers { qa: the frame, near: the facing it drew (-1 left, 1 right) }. Inert unless
+  // s.qaPart is set.
+  function qbOf(it, id) { it.qb = id; return it; }
+  const partOfBone = (id) => id.split('_')[0];
+  const nearOf = (info, cam) => (vdot(vnorm(info.root.c), cam.V) >= 0 ? 1 : -1);
+  function qaFrame(info, cam, part) {
+    const B = info.B;
+    let j, e;
+    if (part === 'body') { j = B.o; e = fPt(B, 1, 0, 0); }
+    else if (part === 'tail') { j = info.tails[0].segs[0].o; e = info.tails[0].tip; }
+    else if (part === 'clawL' || part === 'clawR') { const sd = part === 'clawL' ? 0 : 1; j = fPt(B, 0.95, -0.03, (sd ? -1 : 1) * 0.3); e = info.claws[sd].tip; }
+    else throw new RangeError('scorpion qaPart: body, tail, clawL or clawR, not ' + String(part));
+    const o = P2(cam, j), b = P2(cam, e);
+    return { x: o[0], y: o[1], rot: Math.atan2(b[1] - o[1], b[0] - o[0]), scale: fOf(cam, j), near: nearOf(info, cam) };
+  }
+  // a qa pass's items: the rig's meshes of the bones wanted (keep(id)), without their decals; no custom item (the
+  // eyes) and nothing of the legs
+  const qaItems = (R, keep) => R.items.filter((it) => !it.k && it.qb && keep(it.qb)).map((it) => (it.opt.after ? Object.assign({}, it, { opt: Object.assign({}, it.opt, { after: null }) }) : it));
+  // paints items as rFlush does (depth-sorted, flat-shaded), with no glint (R.qa)
+  function qaFlush(ctx, R, items) {
+    ctx.save();
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    rFlush(ctx, { cam: R.cam, items, haze: R.haze, qa: true });
+    ctx.restore();
+  }
+  function qaDraw(ctx, s, R, info, cam) {
+    const fr = qaFrame(info, cam, s.qaPart);
+    const items = qaItems(R, (id) => partOfBone(id) === s.qaPart);
+    ctx.save();
+    if (!s.qaWorld) { ctx.scale(1 / fr.scale, 1 / fr.scale); ctx.rotate(-fr.rot); ctx.translate(-fr.x, -fr.y); }
+    qaFlush(ctx, R, items);
+    ctx.restore();
+    return { qa: { x: fr.x, y: fr.y, rot: fr.rot, scale: fr.scale }, near: fr.near };
+  }
+  // (ruling C10-N13 1.8, A4, A5, A10) s.qaBone: a bone pass. s.qaBone is a bone id (public/wb/boss-script.js
+  // BONES.scorpion), drawn alone on ctx; or {boneId: ctx2d}, every bone named drawn on its own context from ONE
+  // evaluation of the rig (the others drawn nowhere). It draws in the world, with the qaPart exclusions above,
+  // and answers each bone's frame from this module's own math: {m, w, box}. m is the row-major 3 x 4 matrix
+  // from the bone's local frame (world units at w = 1: its rig frame's unit axes, a boss unit being k world
+  // units) to the camera: X = k x, Y = -k vy and Z = k vz of the camera's proj (so a point lands at (ox + X f,
+  // oy + Y f), f = D / max(mn D, D - kz Z), D 16, mn 0.6 / 16, kz = 1 / k: proj's own f); w is null (every
+  // piece is drawn point by point); box [x0, y0, z0, x1, y1, z1] is the bone-local bounds of the mesh vertices
+  // projected for it, and of nothing else: no effect anchor (a spark's, a smoke's, a muzzle's) is ever a point of
+  // a box (ruling C10-N16 (3)). A bone none of whose meshes was queued is null (left out of the map). cam is
+  // {ox, oy, D, mn, kz}; near the facing drawn. Inert unless s.qaBone is set: the scene path draws as before.
+  function qaM(cam, F) {
+    const k = cam.k, cw = cam.cw, sw = cam.sw, ce = cam.ce, se = cam.se, im = 1 / (F.m || 1), o = F.o;
+    const C = [[cw, 0, sw], [-sw * se, -ce, cw * se], [-sw * ce, se, cw * ce]];      // rows: X, -vy, vz
+    const ax = [vmul(F.a, im), vmul(F.b, im), vmul(F.c, im)], m = [];
+    for (const r of C) m.push(vdot(r, ax[0]), vdot(r, ax[1]), vdot(r, ax[2]), k * vdot(r, o));
+    return m;
+  }
+  function qaBones(ctx, s, R, info, cam) {
+    const qb = s.qaBone, one = typeof qb === 'string', layers = one ? { [qb]: ctx } : qb;
+    if (!layers || typeof layers !== 'object') throw new TypeError('scorpion qaBone: a bone id, or {boneId: ctx2d}');
+    const items = qaItems(R, () => true), by = {};
+    for (const it of items) (by[it.qb] = by[it.qb] || []).push(it);
+    const k = cam.k, out = {};
+    for (const id of Object.keys(by)) {
+      const F = info.bones[id];
+      if (!F) throw new Error('scorpion qaBone: an item of bone ' + id + ' with no frame');
+      const im = 1 / (F.m || 1), box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (const it of by[id]) {
+        const G = it.F, v = it.mesh.vf;
+        for (let i = 0; i < v.length; i += 3) {
+          const x = v[i], y = v[i + 1], z = v[i + 2];
+          const d = [G.o[0] + G.a[0] * x + G.b[0] * y + G.c[0] * z - F.o[0], G.o[1] + G.a[1] * x + G.b[1] * y + G.c[1] * z - F.o[1], G.o[2] + G.a[2] * x + G.b[2] * y + G.c[2] * z - F.o[2]];
+          const l = [k * im * vdot(d, F.a), k * im * vdot(d, F.b), k * im * vdot(d, F.c)];
+          for (let q = 0; q < 3; q++) { if (l[q] < box[q]) box[q] = l[q]; if (l[q] > box[q + 3]) box[q + 3] = l[q]; }
+        }
+      }
+      out[id] = { m: qaM(cam, F), w: null, box };
+      if (layers[id]) qaFlush(layers[id], R, by[id]);
+    }
+    return { qa: one ? out[qb] || null : out, cam: { ox: cam.ox, oy: cam.oy, D: cam.D, mn: 0.6 / cam.D, kz: 1 / k }, near: nearOf(info, cam) };
+  }
 
   // ======================================================================================
   // SCENE KIT  (tanks, shells, markers, crystal shards, lasers, crates, paths, HUD)
@@ -1495,7 +1602,7 @@
       const Fl = frameFU(sd.tgt, [1, 0, 0], [0, 1, 0], 1);
       planeRing(ctx, W.cam, Fl, 0.2 + 1.1 * eOut(a / 0.5), [255, 190, 90], 0.7 * (1 - c01(a / 0.5)), Math.max(1.5, u * 0.06));
       ctx.save(); ctx.globalCompositeOperation = 'screen'; glow(ctx, q[0], q[1] - u * 0.1, u * 0.7, [255, 170, 60], 0.5 * (1 - c01(a / 0.4))); ctx.restore();
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0, ni = aq(W, 6); i < ni; i++) {
         const an = -Math.PI / 2 + (hash(sd.seed, i) - 0.5) * 2.6, sp = u * (1.2 + 1.6 * hash(sd.seed, i + 7));
         const x = q[0] + Math.cos(an) * sp * a, y = q[1] + Math.sin(an) * sp * a + 0.5 * u * 9 * a * a;
         if (y > q[1] + u * 0.2) continue;
@@ -1663,8 +1770,10 @@
       markStrip(W, 0.64 * w, 0.97 * w, (lt - 6.85) / 1.5, 0.2);
       drawBoss(ctx, V_P1.state(W, lt));
       drawTanks(W);
-      drawShards(W, C.vL.concat(C.vR));
-      drawShardImpacts(W, C.vL.concat(C.vR));
+      // (Plan C task C10, edit c) the Shard Volleys are drawn by def.attacks; a.art carries this view's own values.
+      // The two volleys' shards and impacts never show at once (2.72-4.94 s and 7.52-9.74 s), so drawing each
+      // volley's shards then its impacts is the frame that drew both volleys' shards then both's impacts.
+      for (const [list, t0] of [[C.vL, 1.6], [C.vR, 6.4]]) ATTACKS.shard_volley.draw(ctx, sceneAtk('shard_volley', t0, t0 + 1.95, { list }, W), 0, sceneP(W, 'front'));
       drawShells(W); drawHits(W);
       const S = slotsOf();
       popTxt(W, S[1] * w, W.G(S[1] * w) - W.u * 1.2, age(lt, 3.6, 12), '-9', '#ff8a6e');
@@ -1774,7 +1883,7 @@
     // the boss when it is back on the cave (drawn inside the arena, before the play terrain)
     behind(W) { const s = V_P2.state(W, W.lt); if (s.back) W.info = drawBoss(W.ctx, s); },
     draw(W) {
-      const C = W.C, ctx = W.ctx, lt = W.lt, w = W.w, u = W.u, ub = W.ub;
+      const C = W.C, ctx = W.ctx, lt = W.lt, w = W.w, u = W.u;
       W.tanks = C.tanks;
       bindShots(W, C.shots, (W2, l) => V_P2.state(W2, l));
       for (const L of C.las) markLine(W, L.x0 * w, L.x1 * w, (lt - L.m0) / 1.5, 0.34);
@@ -1785,13 +1894,8 @@
       drawTanks(W);
       C.drones.forEach((D, i) => drawDrone(W, D, i, info));
       for (const L of C.las) {
-        const a = lt - L.b0;
-        if (a >= 0 && a < 0.55 && info) {
-          const k = c01(a / 0.5), x = lerp(L.x0, L.x1, k) * w, to = [x, W.G(x) - ub * 0.04];
-          beam(W, [info.sting.x, info.sting.y], to, Math.min(1, a * 8, (0.55 - a) * 10), ub * 0.18);
-          if (!W.red) { ctx.save(); ctx.globalCompositeOperation = 'screen'; for (let j = 0; j < 4; j++) { const ph = frac(W.t * 6 + j / 4); glow(ctx, to[0] + (hash(j, Math.floor(W.t * 6)) - 0.5) * ub * 0.6, to[1] - ph * ub * 0.6, ub * 0.12, [255, 140, 220], 0.7 * (1 - ph)); } ctx.restore(); }
-        }
-        if (a >= 0 && a < 1.6) burnTrail(W, L.x0 * w, lerp(L.x0, L.x1, c01(a / 0.5)) * w, a < 0.5 ? 1 : 1 - (a - 0.5) / 1.1);
+        // (Plan C task C10, edit c) the Stinger Laser is drawn by def.attacks; a.art carries this view's own values
+        ATTACKS.stinger_laser.draw(ctx, sceneAtk('stinger_laser', L.m0 - 0.1, L.b0, { b0: L.b0, x0: L.x0, x1: L.x1, sting: info ? [info.sting.x, info.sting.y] : null }, W), 0, sceneP(W, 'front'));
         const S = slotsOf();
         for (let ti = 0; ti < 8; ti++) {
           const x01 = S[ti];
@@ -1915,29 +2019,21 @@
     shake: () => [[11.5, 7, 0.55]],
     behind(W) { const s = V_P3.state(W, W.lt); if (s.back) W.info = drawBoss(W.ctx, s); },
     draw(W) {
-      const C = W.C, ctx = W.ctx, lt = W.lt, w = W.w, u = W.u, ub = W.ub;
+      const C = W.C, ctx = W.ctx, lt = W.lt, w = W.w, u = W.u;
       W.tanks = C.tanks;
       bindShots(W, C.shots, (W2, l) => V_P3.state(W2, l));
       markStrip(W, 0.62 * w, 0.97 * w, (lt - 6.5) / 1.5, 0.2);
       const hx = P2(W.cam, C.home)[0];
       markCircle(W, hx, 3.0, (lt - 10.0) / 1.5);
       const s = V_P3.state(W, lt);
-      const la = age(lt, 11.5, 12);
-      const Fl = frameFU(C.home, [1, 0, 0], [0, 1, 0], 1);
-      if (la < 0.8) {
-        planeRing(ctx, W.cam, Fl, 0.8 + 4.2 * eOut(la / 0.7), [255, 200, 120], 0.8 * (1 - la / 0.8), Math.max(2, ub * 0.12));
-        planeRing(ctx, W.cam, Fl, 0.5 + 2.6 * eOut(la / 0.6), [255, 120, 200], 0.6 * (1 - la / 0.8), Math.max(1.5, ub * 0.07));
-      }
+      // (Plan C task C10, edit c) the Ceiling Drop's landing and the Shard Volley are drawn by def.attacks; a.art
+      // carries this view's own values
+      const dropA = sceneAtk('ceiling_drop', 10.0, 11.5, { home: C.home, land: 11.5 }, W);
+      ATTACKS.ceiling_drop.draw(ctx, dropA, 0, sceneP(W, 'back'));
       if (!s.back || !W.behindDone) drawBoss(ctx, s);
-      if (la < 1.4) {
-        for (let i = 0; i < 12; i++) {
-          const sd = i * 3.7, an = (i / 12) * TAU, d = (0.8 + 1.8 * hash(sd, 1)) * eOut(la / 1.0);
-          const p = P2(W.cam, [C.home[0] + Math.cos(an) * d * 2, C.home[1] + 0.2, C.home[2] + Math.sin(an) * d * 0.8]);
-          puff(ctx, p[0], p[1] - ub * 0.1, ub * (0.25 + 0.4 * la), sd, [140, 110, 170], 0.45 * (1 - la / 1.4));
-        }
-      }
+      ATTACKS.ceiling_drop.draw(ctx, dropA, 0, sceneP(W, 'front'));
       drawTanks(W);
-      drawShards(W, C.vR); drawShardImpacts(W, C.vR);
+      ATTACKS.shard_volley.draw(ctx, sceneAtk('shard_volley', 6.3, 8.0, { list: C.vR }, W), 0, sceneP(W, 'front'));
       drawShells(W); drawHits(W);
       const S = slotsOf();
       popTxt(W, S[3] * w, W.G(S[3] * w) - u * 1.3, age(lt, 11.55, 12), '-16', '#ff8a6e');
@@ -2003,14 +2099,10 @@
         if (i === 0 && lt > 3.0 && lt < 3.7) { s.act = 'attack'; s.atk = (lt - 3.0) / 0.7; }
         drawMinion(ctx, s);
       }
-      // the drone's bolt at the tank
-      const ba = lt - 3.4, S = slotsOf();
-      if (ba > 0 && ba < 0.35) {
-        const from = P2(W.cam, vadd(C.A.end, [0, 0.55, 0])), tx = S[3] * w, to = [tx, W.G(tx) - u * 0.5], k = ba / 0.35;
-        const x = lerp(from[0], to[0], k), y = lerp(from[1], to[1], k) - Math.sin(k * Math.PI) * u * 0.4;
-        ctx.save(); ctx.globalCompositeOperation = 'screen'; glow(ctx, x, y, u * 0.3, [255, 90, 210], 0.8); ctx.restore();
-        star4(ctx, x, y, u * 0.16, u * 0.05, '#ffc8f0');
-      }
+      // the drone's bolt at the tank: (Plan C task C10, edit c) drawn by def.attacks; a.art carries this view's
+      // own values (the drone attacks from 3.0 s, its bolt flies 3.4-3.75 s)
+      const S = slotsOf(), tx = S[3] * w;
+      ATTACKS.minion_scorpling.draw(ctx, sceneAtk('minion_scorpling', 3.0, 3.75, { b0: 3.4, from: P2(W.cam, vadd(C.A.end, [0, 0.55, 0])), to: [tx, W.G(tx) - u * 0.5] }, W), 0, sceneP(W, 'front'));
       popTxt(W, S[3] * w, W.G(S[3] * w) - u * 1.2, age(lt, 3.75, 8), '-4', '#ff8ad8');
       drawShards(W, C.burst, 0.8);
       drawShells(W); drawHits(W);
@@ -2061,7 +2153,7 @@
       return s;
     },
     draw(W) {
-      const C = W.C, ctx = W.ctx, lt = W.lt, w = W.w, u = W.u, ub = W.ub;
+      const C = W.C, ctx = W.ctx, lt = W.lt, w = W.w, u = W.u;
       W.tanks = C.tanks;
       bindShots(W, C.shots, (W2, l) => Object.assign(V_MEGA.state(W2, l), { mega: true, megaScale: 2, split: 1 }));
       for (const L of C.cross) markLine(W, L.x0 * w, L.x1 * w, (lt - 1.0) / 1.5, 0.55);
@@ -2069,17 +2161,9 @@
       const s = V_MEGA.state(W, lt);
       const info = drawMega(ctx, s);
       drawTanks(W);
-      // TWIN STINGER BEAMS: both stingers fire; the two beams sweep in opposite directions and cross
-      const ba = lt - 2.5;
-      if (ba >= 0 && ba < 0.85) {
-        const k = c01(ba / 0.8), al = Math.min(1, ba * 8, (0.85 - ba) * 10);
-        info.tails.forEach((T, i) => {
-          const L = C.cross[i], x = lerp(L.x0, L.x1, k) * w, from = P2(W.cam, T.tip);
-          beam(W, from, [x, W.G(x) - ub * 0.04], al, ub * 0.2);
-        });
-        burnTrail(W, 0.05 * w, lerp(0.05, 0.36, k) * w, 1); burnTrail(W, 0.36 * w, lerp(0.36, 0.05, k) * w, 1);
-      }
-      if (ba >= 0.85 && ba < 2) { burnTrail(W, 0.05 * w, 0.36 * w, 1 - (ba - 0.85) / 1.15); }
+      // TWIN STINGER BEAMS: both stingers fire; the two beams sweep in opposite directions and cross.
+      // (Plan C task C10, edit c) drawn by def.attacks; a.art carries this view's own values
+      ATTACKS.twin_stinger_beams.draw(ctx, sceneAtk('twin_stinger_beams', 0.9, 2.5, { b0: 2.5, lines: C.cross, tips: info.tails.map((T) => T.tip), fade: [0] }, W), 0, sceneP(W, 'front'));
       // CLAW MORTAR: the claw cannons lob big crystal shells. Each is a real 3D gem that
       // tumbles on a world ballistic arc from the muzzle (where the cannon really points at
       // that moment) to the floor, with a trail along its 3D path; over the red circle it
@@ -2096,29 +2180,14 @@
           }
         });
       }
+      // (Plan C task C10, edit c) drawn by def.attacks; a.art carries this view's own values (the muzzle flashes
+      // and air bursts, the shells, the rain, then each landing with its damage number after it)
+      const mortA = sceneAtk('claw_mortar', 5.4, 7.35, { mort: C.mort, shots: C.mortShots, rain: C.mortRain, hands: C.mort.map((M, i) => info.claws[i] && info.claws[i].hand) }, W);
+      ATTACKS.claw_mortar.draw(ctx, mortA, 0, sceneP(W, 'front', ['burst', 'shells', 'rain']));
       for (let i = 0; i < C.mort.length; i++) {
-        const M = C.mort[i], a = lt - M.c, hd = info.claws[i] && info.claws[i].hand;
-        if (hd && a >= 0 && a < 0.14) { const mzS = P2(W.cam, fPt(hd, 1.22, 0.24, 0)); ctx.save(); ctx.globalCompositeOperation = 'screen'; glow(ctx, mzS[0], mzS[1], ub * 0.9, [255, 190, 80], 0.8 * (1 - a / 0.14)); ctx.restore(); }
-        const bs = C.mortShots[i], ba2 = lt - M.c - M.T;
-        if (ba2 >= 0 && ba2 < 0.5) {
-          // the air burst: a warm bloom and a crown of sparks where the shell splits
-          const q = P2(W.cam, bs.tgt), k = ba2 / 0.5;
-          ctx.save(); ctx.globalCompositeOperation = 'screen'; glow(ctx, q[0], q[1], ub * (0.9 + 1.4 * k), [255, 180, 70], (W.red ? 0.45 : 0.75) * (1 - k)); ctx.restore();
-          if (!W.red) for (let j = 0; j < 10; j++) { const an = (j / 10) * TAU, d = ub * (0.3 + 1.4 * eOut(k)), z = Math.max(1.5, ub * 0.06); ctx.fillStyle = rgbS([255, 214, 120], 1 - k); ctx.fillRect(q[0] + Math.cos(an) * d - z / 2, q[1] + Math.sin(an) * d * 0.7 + k * k * ub * 0.6 - z / 2, z, z); }
-        }
-      }
-      drawShards(W, C.mortShots, 3.2);
-      drawShards(W, C.mortRain, 0.85);
-      drawShardImpacts(W, C.mortRain.filter((r, j) => j % 3 === 0));
-      for (let i = 0; i < C.mort.length; i++) {
+        ATTACKS.claw_mortar.draw(ctx, mortA, 0, sceneP(W, 'front', ['impact' + i]));
         const M = C.mort[i], ia = lt - M.c - M.T - 0.45;
-        if (ia >= 0 && ia < 1.0) {
-          const tx = M.x * w, ty = W.G(tx);
-          const Fl = frameFU(W.floor(M.x, 0), [1, 0, 0], [0, 1, 0], 1);
-          planeRing(ctx, W.cam, Fl, 0.3 + 1.4 * eOut(ia / 0.5), [255, 190, 90], 0.8 * (1 - c01(ia / 0.5)), Math.max(2, u * 0.08));
-          puff(ctx, tx, ty - u * 0.2, u * (0.3 + 0.5 * ia), i * 5, [140, 110, 170], 0.4 * (1 - ia));
-          popTxt(W, tx, ty - u * 1.4, ia, '-18', '#ff8a6e');
-        }
+        if (ia >= 0 && ia < 1.0) { const tx = M.x * w; popTxt(W, tx, W.G(tx) - u * 1.4, ia, '-18', '#ff8a6e'); }
       }
       drawShells(W); drawHits(W);
       callout(W, 'TWIN STINGER BEAMS', age(lt, 1.0, 12), 2.4);
@@ -2342,6 +2411,9 @@
   function drawFusion(W, tIn, exported) {
     // u here is the BOSS unit: every effect of the fusion rides on the boss
     const ctx = W.ctx, w = W.w, h = W.h, u = W.ub, red = W.red;
+    // (Plan C task C10, edit d) the fusion's growth dust and its lock-on sparks and puffs thin with o.cine
+    // (o.quality) as the finale's do: every count is nq(n, W.q), so at the default (cine 1) nothing changes
+    W.q = qOf(W.o || {});
     const t = clamp(tIn, 0, FUS.P);
     const S = flyerSet();
     // ---- camera: dolly + slight orbit around a pivot above the boss; background parallax
@@ -2438,8 +2510,8 @@
     if (ga > 0 && ga < 0.9) {
       const Fl = frameFU(W.home, [1, 0, 0], UP, 1);
       planeRing(ctx, W.camF, Fl, 1.5 + 6 * eOut(ga / 0.8), [255, 210, 120], 0.75 * (1 - ga / 0.9), Math.max(2, u * 0.12));
-      for (let i = 0; i < 14; i++) {
-        const an = (i / 14) * TAU, d = 2.5 + 3 * eOut(ga / 0.9);
+      for (let i = 0, nP = nq(14, W.q); i < nP; i++) {
+        const an = (i / nP) * TAU, d = 2.5 + 3 * eOut(ga / 0.9);
         const p = P2(W.camF, [W.home[0] + Math.cos(an) * d, W.home[1] + 0.2, W.home[2] + Math.sin(an) * d * 0.7]);
         puff(ctx, p[0], p[1], u * (0.3 + 0.5 * ga), i, [140, 110, 170], 0.4 * (1 - ga / 0.9));
       }
@@ -2617,7 +2689,7 @@
     glow(ctx, q[0], q[1], u * 0.55, [255, 150, 60], (red ? 0.3 : 0.6) * (1 - c01(a / 0.6)));
     ctx.globalCompositeOperation = 'source-over';
     if (!red && a < 0.45) {
-      for (let i = 0; i < 9; i++) {
+      for (let i = 0, nS = nq(9, W.q); i < nS; i++) {
         const an = -Math.PI / 2 + (hash(i, F0.o[0] * 3) - 0.5) * 3, sp = u * (1.2 + 1.8 * hash(i, 7, F0.o[1]));
         const x = q[0] + Math.cos(an) * sp * a, y = q[1] + Math.sin(an) * sp * a + 0.5 * u * 10 * a * a, z = Math.max(1, u * 0.035);
         ctx.fillStyle = rgbS(i % 3 ? [255, 214, 120] : [255, 160, 60], 1 - a / 0.45); ctx.fillRect(x - z / 2, y - z / 2, z, z);
@@ -2630,7 +2702,7 @@
         ctx.fillStyle = '#e0b04f'; ctx.fillRect(p[0] - z / 2, p[1] - z / 2, z, z);
       }
     }
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0, nP = nq(3, W.q); i < nP; i++) {
       const sa = a - i * 0.08; if (sa < 0 || sa > 0.9) continue;
       puff(ctx, q[0] + (i - 1) * u * 0.15 + sa * u * 0.2, q[1] - sa * u * 0.9, u * (0.1 + 0.18 * sa), i + F0.o[0], [210, 200, 225], 0.32 * (1 - sa / 0.9));
     }
@@ -2859,8 +2931,20 @@
   const fxRead = () => { const m = globalThis.WB_ANIM_FX; FXON = m !== false; FREEON = FXON && m !== 'nofree'; };
   const kOf = (k) => (k > 0 ? (k < 1 ? +k : 1) : 0);
   const QMUL = [0.35, 0.6, 1];
-  const qOf = (s) => (s.quality === 0 || s.quality === 1 ? s.quality : 2);
+  // (Plan C task C10, edit d; ruling C10-N5) s.cine, the Arena detail level's cinema scale (C7's LEVELS: 1,
+  // 0.6, 0.35), picks the thinning s.quality picks (2, 1, 0), never a second scaling on top of it
+  const qOf = (s) => (typeof s.cine === 'number' ? (s.cine <= 0.35 ? 0 : s.cine <= 0.6 ? 1 : 2) : s.quality === 0 || s.quality === 1 ? s.quality : 2);
   const nq = (n, q) => Math.floor(n * QMUL[q] + 1e-9);
+  // (ruling C10-N11) an attack's burst of n particles at its detail level W.q (atkX: P.quality 2, 1 or 0, default
+  // 2) keeps nq(n, q), the finale's rule (spec 6.10). QA tally, inert unless a QA page sets
+  // globalThis.WB_ATK_TALLY to an array: each burst's count is pushed. Changes no pixel.
+  const aq = (W, n) => { const r = W.q === 0 || W.q === 1 ? nq(n, W.q) : n; const T = globalThis.WB_ATK_TALLY; if (Array.isArray(T)) T.push(r); return r; };
+  // (Plan C task C10, ruling C10-N5) QA tally, inert unless a QA page sets globalThis.WB_ANIM_TALLY to an
+  // array: every live burst the finale counts is pushed as [its count, how many times it counts], and a burst
+  // drawn from what an earlier one left (the twinkles: the brightest of the shower's glinting shards, at most a
+  // cap) as [its count, 1, that basis], so a test rebuilds the returned particles from the bursts' own counts at
+  // each detail level. Changes no pixel.
+  const tal = (r, m = 1, basis) => { const T = globalThis.WB_ANIM_TALLY; if (Array.isArray(T)) T.push(basis === undefined ? [r, m] : [r, m, basis]); return r * m; };
   // the distance a speed of 1 covers while it falls linearly to 0 over d seconds
   const coast = (x, d) => { const a = clamp(x, 0, d); return a - a * a / (2 * d); };
   const tOf = (s) => (isFinite(s.t) ? +s.t : 0);
@@ -2968,14 +3052,14 @@
   // Twinkles: of the candidates (world point, strength 0..1, size in px per camera unit), the brightest
   // nq(min(cap, candidates), q) are painted, each at its depth, so the count scales with the quality at every frame.
   function twinkles(R, cand, cap, q) {
-    const K = nq(Math.min(cap, cand.length), q);
-    if (!K) return 0;
+    const basis = Math.min(cap, cand.length), K = nq(basis, q);
+    if (!K) return tal(0, 1, basis);
     cand.sort((x, y) => y.k - x.k);
     for (let i = 0; i < K; i++) {
       const c = cand[i];
       rCustom(R, vzOf(R.cam, c.p) + 0.02, (c2) => { const s2 = P2(R.cam, c.p); twinkleU(c2, s2[0], s2[1], Math.max(1.5, c.L * R.cam.k * fOf(R.cam, c.p)), c.k); });
     }
-    return K;
+    return tal(K, 1, basis);
   }
 
   // ---- free parts: rigid motion, flight, landing ---------------------------------------------------------------------
@@ -3318,6 +3402,7 @@
         // the crystal shower: shards thrown out of the blast, falling and settling, glinting
         if (FXON) {
           const N = nq(mega ? 56 : 40, q), SH = shardMesh();
+          let ns = 0;
           for (let j = 0; j < N; j++) {
             const th = hash(j, 3, 1) * TAU, ph = Math.acos(clamp(1 - 1.6 * hash(j, 3, 2), -1, 1));
             const d = [Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th) * 0.6];
@@ -3327,10 +3412,11 @@
             const ax = vnorm([hash(j, 4, 1) - 0.5, hash(j, 4, 2) - 0.5, hash(j, 4, 3) - 0.5]);
             const qq = qMul(qAxis(ax, (6 + 6 * hash(j, 4, 4)) * fl.t), qAxis([0, 0, 1], hash(j, 4, 5) * TAU));
             adds.push({ mesh: SH, F: fQ(fl.p, qq, (0.45 + 0.4 * hash(j, 4, 6)) * m * 0.55), opt: fa < 1 ? { mat: 'cit', alpha: fa } : { mat: 'cit' } });
-            n++;
+            ns++;
             const tw = frac(hash(j, 4, 7) + a * 1.1);
             if (tw < 0.08) cand.push({ p: fl.p, k: (1 - tw / 0.08) * fa, L: 0.1 * m });
           }
+          n += tal(ns);
         }
       } else if (red && tau >= BLAST_T) {
         // reduced: the tail fades last, where it is
@@ -3368,7 +3454,7 @@
           const al = 0.8 * (1 - sm((a - 0.08 - 0.1 * hash(j, 9, 4)) / 0.4));
           lumpU(ctx, cq[0] + Math.cos(an) * dd, cq[1] + Math.sin(an) * dd * 0.75 - a * Hp * 0.25, rr, j + 3, COLS.fire[j % 5], al);
         }
-        n += NF;
+        n += tal(NF);
         // a wider ring for the mega, out along the floor (or a level plane through the blast)
         if (ringF) {
           const rk = eOut(a / 0.5), sc = blastK / 2.6;
@@ -3378,10 +3464,12 @@
         // smoke rises and thins
         const NS = nq(8, q);
         const sa = a - 0.2, sal = 0.4 * sm(sa / 0.3) * (1 - sm((sa - 0.4) / 0.6));
-        if (sa > 0 && sal > 0.01) for (let j = 0; j < NS; j++) {
-          const lift = Hp * (0.3 + (0.35 + 0.3 * hash(j, 11, 2)) * sa), x = cq[0] + (hash(j, 11, 1) - 0.5) * Hp * 0.9 * kb;
-          lumpU(ctx, x, cq[1] - lift, Hp * (0.12 + 0.14 * sa), j + 20, COLS.smoke, sal);
-          n++;
+        if (sa > 0 && sal > 0.01) {
+          for (let j = 0; j < NS; j++) {
+            const lift = Hp * (0.3 + (0.35 + 0.3 * hash(j, 11, 2)) * sa), x = cq[0] + (hash(j, 11, 1) - 0.5) * Hp * 0.9 * kb;
+            lumpU(ctx, x, cq[1] - lift, Hp * (0.12 + 0.14 * sa), j + 20, COLS.smoke, sal);
+          }
+          n += tal(NS);
         }
       } else {
         // reduced: a soft bloom that never flashes, inside the body's own box
@@ -3664,6 +3752,281 @@
     return { l: up3(r.side * hu), r: up3(r.side * hu), top: up3(r.top * hu) };
   }
 
+  // ======================================================================================
+  // THE GAME'S POSE (Plan C task C10, edit a; ruling C10-N2). With s.game the boss is drawn from the boss
+  // script: s.pose is public/wb/boss-script.js artPoseAt's module-shaped pose (root, rootAt, t, gaitHz, act,
+  // haze, back, phase, size, mega and this module's other fields, in boss units of the world camera whose
+  // origin is the ground at the frame's middle) and s.P the projection the attacks get ({x(x01), y(y01), u,
+  // ground(x01) -> y01}). The drawing side adds what the script's header says it adds: cam, this module's
+  // camera on that point (makeCam(P.x(0.5), P.y(P.ground(0.5)), u x BK)), u (s.u, else P.u), hp (s.hp,
+  // default 1) and reduced; s.qaPart, s.qaWorld, s.qaBone, s.cine and s.quality pass through. Without s.game, s is drawn
+  // exactly as before.
+  // ======================================================================================
+  const camOfP = (P, u) => makeCam(P.x(0.5), P.y(P.ground(0.5)), u * BK);
+  function gameS(s) {
+    if (!s || !s.game) return s;
+    const a = s.pose, P = s.P;
+    if (!a || typeof a !== 'object' || !a.root) throw new TypeError('scorpion: s.game needs s.pose, the boss script\'s artPoseAt pose (with its root)');
+    if (!P || typeof P.x !== 'function' || typeof P.y !== 'function' || typeof P.ground !== 'function') throw new TypeError('scorpion: s.game needs s.P = {x(x01), y(y01), u, ground(x01)}');
+    const u = s.u > 0 ? s.u : P.u;
+    if (!(u > 0)) throw new TypeError('scorpion: s.game needs a tank height in px, s.u or s.P.u');
+    const o = {};
+    for (const k of Object.keys(a)) o[k] = a[k];
+    o.cam = camOfP(P, u); o.u = u;
+    o.hp = typeof s.hp === 'number' ? s.hp : 1;
+    o.reduced = !!s.reduced;
+    for (const k of ['qaPart', 'qaWorld', 'qaBone', 'cine', 'quality']) if (s[k] !== undefined) o[k] = s[k];
+    return o;
+  }
+
+  // ======================================================================================
+  // THE ATTACKS (Plan C task C10, edit c; ruling C10-N1): attacks[weaponId].draw(ctx, a, k, P) draws the
+  // AttackRecord a, k seconds after a.t0, through P = { x(x01), y(y01), u, ground(x01) -> y01, from,
+  // layer: 'back' | 'front', reduced, quality }: x01 / y01 are fractions of the fight's frame (WB_FX ..
+  // WB_FX + WB_FW by WB_H world units, public/wb/wb-const.js), u one tank height in px, from the boss's
+  // module-shaped pose (artPoseAt) at a.t0 + release x (impactAt - t0) (attacks[id].release), 'back' drawn
+  // before the boss and 'front' after it. Optional: P.t, the animation clock in s (sparkle phases; else the
+  // attack's own art clock), and P.at(kk), the boss's module-shaped pose kk s after t0, for what leaves the
+  // body as it moves (the volley's stinger, the beams' stingers, the mortar's claws; without P.at they leave
+  // from P.from). minion_scorpling's P.from is the scorpling's {x01, face}. What the attacks place in the
+  // world is placed through the camera gameS gives the body (on the ground at the frame's middle), so it lines
+  // up with the body drawn through the same P. Markers, damage numbers, callouts, shake and flash are not
+  // drawn here: C12 draws its own. P.quality 2 | 1 | 0 (default 2; ruling C10-N11) thins each burst of
+  // particles to nq(n, quality), the finale's rule (spec 6.10): the impacts' chips, the laser's sparkles, the
+  // drop's dust and the mortar's air-burst sparks (aq); the approved scene passes quality 2, so its frames do
+  // not change. The shards, shells, beams, burns and the bolt are the attacks themselves, never thinned.
+  // The approved scene() draws every weapon through these same functions: it passes a.art (its own
+  // placements and times, its clock T and loop length P) and a scene-only P (G: its ground in px; cam: its
+  // camera; pieces: the parts of a layer to draw at that point of its draw order), so its frames are the
+  // frames it drew before. Without a.art the placements are DERIVED from the record (each rule marked below)
+  // and the art's own times are scaled into [t0, impactAt] as the boss script scales the body's (ruling
+  // C9-F2): art time T = k off / Tk up to the impact (Tk = (impactAt - t0) / 1000, off the art's impact time
+  // from the beat's start), then at the art's own speed.
+  // ======================================================================================
+  const WFX = 18900, WFW = 12000;                      // public/wb/wb-const.js WB_FX, WB_FW
+  const mx01 = (wx) => (wx - WFX) / WFW;
+  function atkX(ctx, a, k, P, off) {
+    if (!a || typeof a !== 'object') throw new TypeError('scorpion attacks: a is an AttackRecord');
+    if (!P || typeof P.x !== 'function' || typeof P.y !== 'function' || !(P.u > 0)) throw new TypeError('scorpion attacks: P = {x(x01), y(y01), u, ground(x01), from, layer}');
+    if (P.layer !== 'back' && P.layer !== 'front') throw new TypeError('scorpion attacks: P.layer is \'back\' or \'front\', not ' + String(P.layer));
+    if (!(P.G && P.cam) && typeof P.ground !== 'function') throw new TypeError('scorpion attacks: P.ground(x01) -> y01');
+    const w = P.x(1) - P.x(0), h = P.y(1) - P.y(0);
+    const G = P.G || ((x) => P.y(P.ground((x - P.x(0)) / w)));
+    const X = { ctx, w, h, u: P.u, ub: P.u * BK, red: !!P.reduced, G, px: P.x, cam: P.cam || camOfP(P, P.u), q: P.quality === 0 || P.quality === 1 ? P.quality : 2 };
+    X.floor = (x01, z) => { const sx = P.x(clamp(x01, 0, 1)); const p = unproject(X.cam, sx, G(sx), 0); return [p[0], p[1], z || 0]; };
+    if (a.art) { X.lt = a.art.T; X.P = a.art.P; }
+    else {
+      const Tk = (a.impactAt - a.t0) / 1000;
+      X.lt = !(Tk > 0) ? k : k <= Tk ? k * off / Tk : off + (k - Tk);
+      // a record never loops: age() wraps by X.P, so a period no record reaches (Infinity would give NaN)
+      X.P = 1e6;
+      const kOf = (tt) => (!(Tk > 0) ? tt : tt <= off ? tt * Tk / off : Tk + (tt - off));
+      const at = typeof P.at === 'function' ? P.at : null;
+      X.at = (tt) => (at ? gameS({ game: true, pose: at(kOf(tt)), P }) : null);
+      X.cur = at ? gameS({ game: true, pose: at(k), P }) : null;
+      X.from = P.from && typeof P.from === 'object' && P.from.root ? gameS({ game: true, pose: P.from, P }) : null;
+    }
+    X.t = typeof P.t === 'number' ? P.t : X.lt;
+    X.want = (layer, name) => P.layer === layer && (!P.pieces || P.pieces.indexOf(name) >= 0);
+    return X;
+  }
+  const markerOf = (a, kind, id) => {
+    const m = (a.markers || []).find((q) => q && q.k === kind);
+    if (!m) throw new RangeError(`scorpion ${id}: record ${a.id} has no ${kind} marker`);
+    return m;
+  };
+  const needFrom = (X, id) => { if (!X.from) throw new TypeError(`scorpion ${id}: P.from, the boss's artPoseAt pose at release`); return X.from; };
+  const seedOf = (a) => (Math.abs(Math.round(a.seed || 0)) % 97) + 1;
+  // the posed rig, not drawn (the stinger, the tails' tips, the claws' hands), as draw / drawMega pose it
+  const rigAt = (s) => buildRig(null, s.mega ? Object.assign({}, s, { mega: true, megaScale: 2, split: 1 }) : s, SPEC.boss, camFor(s));
+
+  // ---- shard_volley (viewP1, viewP3): the volley leaves the stinger 1.12 s into phase 1's beat (0.88 s into
+  // phase 3's), and its last shards land by 1.95 s (1.7 s) ----
+  const VOL = { 1: { rel: 1.12, off: 1.95 }, 3: { rel: 0.88, off: 1.7 } };
+  const volOf = (P) => VOL[P && P.from && P.from.phase === 3 ? 3 : 1];
+  function volleyPlan(a, X, P) {
+    const st = markerOf(a, 'strip', 'shard_volley'), b = volOf(P);
+    const tip = rigAt(X.at(b.rel) || needFrom(X, 'shard_volley')).sting.w;
+    // DERIVED: six shards from the stinger's tip as it releases, spread along the red strip (the approved
+    // volleys' count and spacing), seeded by the record
+    return { list: volley(X, tip, mx01(Math.min(st.x0, st.x1)), mx01(Math.max(st.x0, st.x1)), b.rel, 6, seedOf(a)) };
+  }
+  function drawVolley(ctx, a, k, P) {
+    const X = atkX(ctx, a, k, P, volOf(P).off);
+    if (!X.want('front', 'shards')) return;
+    const d = a.art || volleyPlan(a, X, P);
+    drawShards(X, d.list);
+    drawShardImpacts(X, d.list);
+  }
+
+  // ---- stinger_laser (viewP2): the beam fires 1.6 s after the line shows (its impact), sweeps the line in
+  // 0.5 s, and its burn fades by 1.6 s after it fired ----
+  const LAS_OFF = 1.6;
+  function laserPlan(a, X) {
+    const L = markerOf(a, 'line', 'stinger_laser'), st = rigAt(X.cur || needFrom(X, 'stinger_laser')).sting;
+    // DERIVED: from the stinger where it is now, along the line from its first end to its last (the server
+    // lays the sweep's direction as x0 -> x1)
+    return { b0: LAS_OFF, x0: mx01(L.x0), x1: mx01(L.x1), sting: [st.x, st.y] };
+  }
+  function drawLaser(ctx, a, k, P) {
+    const X = atkX(ctx, a, k, P, LAS_OFF);
+    if (!X.want('front', 'beam')) return;
+    const a2 = X.lt - (a.art ? a.art.b0 : LAS_OFF), ub = X.ub;
+    if (!(a2 >= 0 && a2 < 1.6)) return;
+    const d = a.art || laserPlan(a, X);
+    if (a2 < 0.55 && d.sting) {
+      const kk = c01(a2 / 0.5), x = X.px(lerp(d.x0, d.x1, kk)), to = [x, X.G(x) - ub * 0.04];
+      beam(X, d.sting, to, Math.min(1, a2 * 8, (0.55 - a2) * 10), ub * 0.18);
+      if (!X.red) { ctx.save(); ctx.globalCompositeOperation = 'screen'; for (let j = 0, nj = aq(X, 4); j < nj; j++) { const ph = frac(X.t * 6 + j / 4); glow(ctx, to[0] + (hash(j, Math.floor(X.t * 6)) - 0.5) * ub * 0.6, to[1] - ph * ub * 0.6, ub * 0.12, [255, 140, 220], 0.7 * (1 - ph)); } ctx.restore(); }
+    }
+    burnTrail(X, X.px(d.x0), X.px(lerp(d.x0, d.x1, c01(a2 / 0.5))), a2 < 0.5 ? 1 : 1 - (a2 - 0.5) / 1.1);
+  }
+
+  // ---- ceiling_drop (viewP3): it lands 1.5 s after the circle shows (its impact); two rings spread on the
+  // floor under it for 0.8 s ('back', under the body) and twelve puffs of dust for 1.4 s ('front') ----
+  const DROP_OFF = 1.5;
+  function drawDrop(ctx, a, k, P) {
+    const X = atkX(ctx, a, k, P, DROP_OFF), ub = X.ub;
+    const rings = X.want('back', 'rings'), dust = X.want('front', 'dust');
+    if (!rings && !dust) return;
+    // DERIVED: on the floor at the circle's centre
+    const d = a.art || { home: X.floor(mx01(markerOf(a, 'circle', 'ceiling_drop').x), 0), land: DROP_OFF };
+    const la = age(X.lt, d.land, X.P);
+    if (rings && la < 0.8) {
+      const Fl = frameFU(d.home, [1, 0, 0], [0, 1, 0], 1);
+      planeRing(ctx, X.cam, Fl, 0.8 + 4.2 * eOut(la / 0.7), [255, 200, 120], 0.8 * (1 - la / 0.8), Math.max(2, ub * 0.12));
+      planeRing(ctx, X.cam, Fl, 0.5 + 2.6 * eOut(la / 0.6), [255, 120, 200], 0.6 * (1 - la / 0.8), Math.max(1.5, ub * 0.07));
+    }
+    if (dust && la < 1.4) {
+      for (let i = 0, ni = aq(X, 12); i < ni; i++) {
+        const sd = i * 3.7, an = (i / ni) * TAU, dd = (0.8 + 1.8 * hash(sd, 1)) * eOut(la / 1.0);
+        const p = P2(X.cam, [d.home[0] + Math.cos(an) * dd * 2, d.home[1] + 0.2, d.home[2] + Math.sin(an) * dd * 0.8]);
+        puff(ctx, p[0], p[1] - ub * 0.1, ub * (0.25 + 0.4 * la), sd, [140, 110, 170], 0.45 * (1 - la / 1.4));
+      }
+    }
+  }
+
+  // ---- twin_stinger_beams (viewMega): both stingers fire 1.6 s after the lines show (its impact); the beams
+  // sweep their lines in 0.8 s and cross, and the burn fades by 2 s after they fired ----
+  const TWIN_OFF = 1.6;
+  function twinPlan(a, X) {
+    const ls = (a.markers || []).filter((m) => m && m.k === 'line').map((m) => ({ x0: mx01(m.x0), x1: mx01(m.x1) }));
+    if (!ls.length) throw new RangeError(`scorpion twin_stinger_beams: record ${a.id} has no line marker`);
+    const tips = rigAt(X.cur || needFrom(X, 'twin_stinger_beams')).tails.map((T) => T.tip);
+    // DERIVED: each tail's stinger where it is now, along its own line (the second tail takes the last line
+    // when the record lays one), every burn fading after the sweep
+    const lines = tips.map((tp, i) => ls[Math.min(i, ls.length - 1)]);
+    return { b0: TWIN_OFF, lines, tips, fade: lines.map((L, i) => i) };
+  }
+  function drawTwin(ctx, a, k, P) {
+    const X = atkX(ctx, a, k, P, TWIN_OFF);
+    if (!X.want('front', 'beams')) return;
+    const ba = X.lt - (a.art ? a.art.b0 : TWIN_OFF), ub = X.ub;
+    if (!(ba >= 0 && ba < 2)) return;
+    const d = a.art || twinPlan(a, X);
+    if (ba < 0.85) {
+      const kk = c01(ba / 0.8), al = Math.min(1, ba * 8, (0.85 - ba) * 10);
+      d.tips.forEach((tp, i) => {
+        const L = d.lines[i], x = X.px(lerp(L.x0, L.x1, kk)), from = P2(X.cam, tp);
+        beam(X, from, [x, X.G(x) - ub * 0.04], al, ub * 0.2);
+      });
+      for (const L of d.lines) burnTrail(X, X.px(L.x0), X.px(lerp(L.x0, L.x1, kk)), 1);
+    } else for (const i of d.fade) { const L = d.lines[i]; burnTrail(X, X.px(L.x0), X.px(L.x1), 1 - (ba - 0.85) / 1.15); }
+  }
+
+  // ---- claw_mortar (viewMega): the claw cannons fire 0.5 s and 0.75 s into the 1.95 s beat; each shell flies
+  // 1.0 s and bursts over its circle, its rain falls, and the circle's ring and dust come 0.45 s after the
+  // burst (the impact). Pieces, in the approved draw order: 'burst' (every muzzle flash and air burst),
+  // 'shells', 'rain' (with its impacts), then 'impact' + i for each circle ----
+  const MORT_REL = 0.5, MORT_OFF = 1.95;
+  function mortPlan(a, X) {
+    const cs = (a.markers || []).filter((m) => m && m.k === 'circle');
+    if (!cs.length) throw new RangeError(`scorpion claw_mortar: record ${a.id} has no circle marker`);
+    // DERIVED: one shell per circle, the claws taking turns (left, right, left) 0.25 s apart, each from its
+    // claw's muzzle as it fires, bursting 1.6 above the circle's centre (the approved shells' arc and rain)
+    const mort = cs.map((m, i) => ({ x: mx01(m.x), c: MORT_REL + 0.25 * i, T: 1.0 }));
+    const shots = [], rain = [];
+    mort.forEach((M, i) => {
+      const sd = i % 2, inf = rigAt(X.at(M.c) || needFrom(X, 'claw_mortar'));
+      const hd = inf.claws[sd] && inf.claws[sd].hand, tg = X.floor(M.x, sd ? -0.4 : 0.4);
+      shots.push({ p0: hd ? fPt(hd, 1.22, 0.24, 0) : vadd(tg, [0, 3, 0]), tgt: vadd(tg, [0, 1.6, 0]), T: M.T, t0: M.c, seed: 90 + i, g: 22 });
+      for (let j = 0; j < 9; j++) {
+        const an = hash(i, j, 3) * TAU, dd = 0.25 + 0.95 * hash(j, i, 5), top = vadd(tg, [Math.cos(an) * dd * 0.4, 1.6, Math.sin(an) * dd * 0.3]);
+        rain.push({ p0: top, tgt: vadd(tg, [Math.cos(an) * dd, 0, Math.sin(an) * dd * 0.6]), T: 0.42 + 0.2 * hash(j, i, 9), t0: M.c + M.T + 0.03 * j, seed: 200 + i * 20 + j });
+      }
+    });
+    const cur = X.cur || X.from, ci = cur ? rigAt(cur) : null;
+    return { mort, shots, rain, hands: mort.map((M, i) => (ci && ci.claws[i % 2] ? ci.claws[i % 2].hand : null)) };
+  }
+  function drawMortar(ctx, a, k, P) {
+    const X = atkX(ctx, a, k, P, MORT_OFF), ub = X.ub, u = X.u;
+    if (P.layer !== 'front') return;
+    const d = a.art || mortPlan(a, X);
+    if (X.want('front', 'burst')) {
+      for (let i = 0; i < d.mort.length; i++) {
+        const M = d.mort[i], am = X.lt - M.c, hd = d.hands[i];
+        if (hd && am >= 0 && am < 0.14) { const mzS = P2(X.cam, fPt(hd, 1.22, 0.24, 0)); ctx.save(); ctx.globalCompositeOperation = 'screen'; glow(ctx, mzS[0], mzS[1], ub * 0.9, [255, 190, 80], 0.8 * (1 - am / 0.14)); ctx.restore(); }
+        const bs = d.shots[i], ba2 = X.lt - M.c - M.T;
+        if (ba2 >= 0 && ba2 < 0.5) {
+          // the air burst: a warm bloom and a crown of sparks where the shell splits
+          const q = P2(X.cam, bs.tgt), kk = ba2 / 0.5;
+          ctx.save(); ctx.globalCompositeOperation = 'screen'; glow(ctx, q[0], q[1], ub * (0.9 + 1.4 * kk), [255, 180, 70], (X.red ? 0.45 : 0.75) * (1 - kk)); ctx.restore();
+          if (!X.red) for (let j = 0, nj = aq(X, 10); j < nj; j++) { const an = (j / nj) * TAU, dd = ub * (0.3 + 1.4 * eOut(kk)), z = Math.max(1.5, ub * 0.06); ctx.fillStyle = rgbS([255, 214, 120], 1 - kk); ctx.fillRect(q[0] + Math.cos(an) * dd - z / 2, q[1] + Math.sin(an) * dd * 0.7 + kk * kk * ub * 0.6 - z / 2, z, z); }
+        }
+      }
+    }
+    if (X.want('front', 'shells')) drawShards(X, d.shots, 3.2);
+    if (X.want('front', 'rain')) { drawShards(X, d.rain, 0.85); drawShardImpacts(X, d.rain.filter((r, j) => j % 3 === 0)); }
+    for (let i = 0; i < d.mort.length; i++) {
+      if (!X.want('front', 'impact' + i)) continue;
+      const M = d.mort[i], ia = X.lt - M.c - M.T - 0.45;
+      if (ia >= 0 && ia < 1.0) {
+        const tx = X.px(M.x), ty = X.G(tx);
+        const Fl = frameFU(X.floor(M.x, 0), [1, 0, 0], [0, 1, 0], 1);
+        planeRing(ctx, X.cam, Fl, 0.3 + 1.4 * eOut(ia / 0.5), [255, 190, 90], 0.8 * (1 - c01(ia / 0.5)), Math.max(2, u * 0.08));
+        puff(ctx, tx, ty - u * 0.2, u * (0.3 + 0.5 * ia), i * 5, [140, 110, 170], 0.4 * (1 - ia));
+      }
+    }
+  }
+
+  // ---- minion_scorpling (viewMinion): the scorpling's bolt flies 0.4-0.75 s into its attack ----
+  const BOLT_B0 = 0.4, BOLT_OFF = 0.75;
+  function boltPlan(a, X, P) {
+    const f = P.from;
+    if (!f || typeof f.x01 !== 'number') throw new TypeError('scorpion minion_scorpling: P.from = {x01, face}, the scorpling');
+    const st = (a.markers || []).find((m) => m && m.k === 'strip');
+    // DERIVED (viewMinion's drone): from just over the scorpling's back to half a tank height over the strip's
+    // middle, else three tank heights ahead of it
+    const x = st ? X.px(mx01((st.x0 + st.x1) / 2)) : X.px(f.x01) + ((f.face || 0) >= 0 ? 1 : -1) * 3 * X.u;
+    return { b0: BOLT_B0, from: P2(X.cam, vadd(X.floor(f.x01, 0), [0, 0.55, 0])), to: [x, X.G(x) - X.u * 0.5] };
+  }
+  function drawBolt(ctx, a, k, P) {
+    const X = atkX(ctx, a, k, P, BOLT_OFF), u = X.u;
+    if (!X.want('front', 'bolt')) return;
+    const ba = X.lt - (a.art ? a.art.b0 : BOLT_B0);
+    if (!(ba > 0 && ba < 0.35)) return;
+    const d = a.art || boltPlan(a, X, P), kk = ba / 0.35;
+    const x = lerp(d.from[0], d.to[0], kk), y = lerp(d.from[1], d.to[1], kk) - Math.sin(kk * Math.PI) * u * 0.4;
+    ctx.save(); ctx.globalCompositeOperation = 'screen'; glow(ctx, x, y, u * 0.3, [255, 90, 210], 0.8); ctx.restore();
+    star4(ctx, x, y, u * 0.16, u * 0.05, '#ffc8f0');
+  }
+
+  const ATTACKS = {
+    shard_volley: { release: VOL[1].rel / VOL[1].off, draw: drawVolley },
+    stinger_laser: { release: 1, draw: drawLaser },
+    ceiling_drop: { release: 0, draw: drawDrop },
+    twin_stinger_beams: { release: 1, draw: drawTwin },
+    claw_mortar: { release: MORT_REL / MORT_OFF, draw: drawMortar },
+    minion_scorpling: { release: 0, draw: drawBolt },
+  };
+  // the scene's record-shaped a (its own values in a.art) and its P
+  function sceneAtk(weapon, start, impact, art, W) {
+    return { id: 0, weapon, t0: Math.round(start * 1000), markerAt: Math.round(start * 1000), impactAt: Math.round(impact * 1000), markers: [], seed: 0, targets: [], art: Object.assign({ T: W.lt, P: W.P }, art) };
+  }
+  function sceneP(W, layer, pieces) {
+    return { x: (x01) => x01 * W.w, y: (y01) => y01 * W.h, u: W.u, ground: (x01) => W.G(x01 * W.w) / W.h, from: null, layer, reduced: W.red, quality: 2, t: W.t, G: W.G, cam: W.cam, pieces: pieces || null };
+  }
+
   const def = {
     id: 'scorpion',
     name: 'CRYSTAL SCORPION',
@@ -3709,13 +4072,14 @@
       { t: 4.4, label: 'Power surge', line: 'Light runs from the core through every locked part and it grows to twice its size.' },
       { t: 5.4, label: 'Reveal', line: 'TWINSTING rises and presents its claw cannons as the name card comes up.' },
     ],
-    draw: drawBoss,
+    // (Plan C task C10, edit a) with s.game, s.pose and s.P: the boss script's pose, converted by gameS
+    draw: (ctx, s) => drawBoss(ctx, gameS(s)),
     drawMinion,
-    drawMega,
+    drawMega: (ctx, s) => drawMega(ctx, gameS(s)),
     scene,
     fusion,
-    coreAt, coreAtMega, heightPx,
-    megaHeightPx: (s) => 2 * heightPx(s),
+    coreAt: (s) => coreAt(gameS(s)), coreAtMega: (s) => coreAtMega(gameS(s)), heightPx: (s) => heightPx(gameS(s)),
+    megaHeightPx: (s) => 2 * heightPx(gameS(s)),
     minionHeightPx: (s) => MINI_SCALE * heightPx(s),
     views: ['p1', 'p2', 'p3', 'minion', 'mega', 'sizes', 'turn', 'damage', 'fusion'],
     loops: { p1: 12, p2: 18, p3: 12, minion: 8, mega: 12, sizes: 6, turn: 10, damage: 8, fusion: 8 },
@@ -3725,7 +4089,10 @@
     heights: { S: 4.0, M: 4.6, L: 5.2, mega: 8.0 },
     // (Plan P task P13) the entrance, the Victory finale and the escape: renderers, lengths, beats, reach, and the
     // ground point the reach is measured from (a pose in the scenes' own camera has no s.x / s.groundY)
-    entrance, finale, escape, animBounds, groundPoint,
+    entrance: (ctx, s, k) => entrance(ctx, gameS(s), k), finale: (ctx, s, k) => finale(ctx, gameS(s), k), escape: (ctx, s, k) => escape(ctx, gameS(s), k),
+    animBounds, groundPoint: (s) => groundPoint(gameS(s)),
+    // (Plan C task C10, edit c) attacks[weaponId] = { release, draw(ctx, a, k, P) }, the server's weapon ids
+    attacks: ATTACKS,
     entranceLength: 3, finaleLength: 4, escapeLength: 3,
     entranceBeats, finaleBeats, finaleBeatsMega, escapeBeats, escapeBeatsMega,
   };

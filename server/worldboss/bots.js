@@ -129,23 +129,24 @@ function profileOf(profile) {
 
 // ---- The boss as the bots see it ----------------------------------------------------
 // One copy of the boss script for each fight's records, made again when they
-// change. What can change them: a record appended to phases, size or attacks
-// (a tracking marker's lock and a cancel are new records, never an edit), the
-// merge's and the end's moments set once, and the pose generation. A minion's
-// records come and go, but they are never in the copy. Keyed on the records
-// object, so a fight that is let go takes its copy with it.
+// change. What can change them: a record appended to phases, size, attacks or
+// stages (a tracking marker's lock and a cancel are new records, never an
+// edit; the damage stage, ruling C10-N13 A1, moves the boss's hit volumes),
+// the merge's and the end's moments set once, and the pose generation. A
+// minion's records come and go, but they are never in the copy. Keyed on the
+// records object, so a fight that is let go takes its copy with it.
 const COPIES = new WeakMap();
 function bossCopy(fight, script, boss, minionWeapon) {
   const r = fight.rec;
   let n = 0;
   for (const a of r.attacks) if (a.weapon !== minionWeapon) n++;
-  const key = `${r.gen}|${n}|${r.phases.length}|${r.size.length}|${r.megaAt}|${r.end ? r.end.at : ''}`;
+  const key = `${r.gen}|${n}|${r.phases.length}|${r.size.length}|${r.stages.length}|${r.megaAt}|${r.end ? r.end.at : ''}`;
   const had = COPIES.get(r);
   if (had && had.key === key && had.script === script) return had.s;
   // Its own copy of the records: the script may keep what it is given, and
   // the fight goes on appending to its own.
   const records = structuredClone({
-    seed: r.seed, openAt: r.openAt, startAt: r.startAt, size: r.size, phases: r.phases,
+    seed: r.seed, openAt: r.openAt, startAt: r.startAt, size: r.size, phases: r.phases, stages: r.stages,
     attacks: r.attacks.filter((a) => a.weapon !== minionWeapon), megaAt: r.megaAt, end: r.end, gen: r.gen,
   });
   const s = script.createScript({ bossId: boss, seed: r.seed, openAt: r.openAt }, records);

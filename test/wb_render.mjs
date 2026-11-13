@@ -221,7 +221,9 @@ if (want('c8')) {
 // Bosses join C10_PORTED as their port lands (C10a Cratermaw; C10b-e the other four); until
 // then their game copy must be the hand-off's bytes.
 const C10_ALL = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
-const C10_PORTED = ['cratermaw'];
+const C10_PORTED = ['cratermaw', 'scorpion'];
+// the bosses the art clips at a ground line while they sink (ruling C10-N13 1.2: Cratermaw's burrow alone)
+const SINKS = ['cratermaw'];
 // The cinema's bottom (C10a review finding, open for the controller's ruling): bossFraming keeps the
 // ground at 0.80 of the view and animBounds has no reach below it, so in the finale and the escape the
 // near-side arm's bucket passes the view's bottom. Until C12/C15 pass a bottom reach (or the overflow is
@@ -235,6 +237,18 @@ const C10_BOTTOM = {
     'finale mega 750x238': 16, 'finale mega 874x402': 13,
     'escape mega 750x238': 16, 'escape mega 874x402': 26, 'escape mega 667x375': 24,
   },
+  // measured over ruling C10-N10's full sweep (C10b2: the finale and the escape from each of the 4,536 fight
+  // samples' poses, and the entrances; at all three views): every cell from one start, C10_BOTTOM_AT's. Each
+  // pin is removed by C15 (its bottom reach)
+  scorpion: {
+    'finale L 750x238': 2, 'finale L 874x402': 4,
+    'escape L 750x238': 27, 'escape L 874x402': 45, 'escape L 667x375': 42,
+  },
+};
+// the full sweep's start poses that reach a pinned cell, which the c10 cinema case measures too (so no pin is
+// stale for want of its pose): [the sample's src, its clock in ms, the size drawn, the kinds]
+const C10_BOTTOM_AT = {
+  scorpion: [['fuzz 23', 1055601, 'L', ['finale', 'escape']]],
 };
 // the hand-off record's sha1s (.superpowers/sdd3/wb-preview/shared/handoff.json, approved
 // 2026-11-12): the frozen copies must be exactly these bytes
@@ -259,10 +273,14 @@ function c10Fight(boss, weapon) {
   const W = WEAPONS[weapon], x = WB_FX + 0.3 * WB_FW, phase = [1, 2, 3].find((p) => SB[boss].phases[p].some((w) => w.w === weapon));
   if (phase > 1) { recs.push({ kind: 'phase', phase, at: t }); t += TRANSITION_MS + 1000; }
   if (!phase) { recs.push({ kind: 'mega', at: t }); t += MERGE_MS + 1500; }
+  // a line as markersFor lays it: on the ground at both ends, w 0, the directions alternating (two lines
+  // apart by 0.24 of the length, inside its jitter of +-0.25)
+  const line = (c, dir) => { const x0 = c - (dir * W.len) / 2, x1 = c + (dir * W.len) / 2; return { k: 'line', x0, y0: groundY01(BOSSES[boss].arena, x01Of(x0)) * WB_H, x1, y1: groundY01(BOSSES[boss].arena, x01Of(x1)) * WB_H, w: 0 }; };
   const markers = W.marker === 'strip' ? [{ k: 'strip', x0: x - W.len / 2, x1: x + W.len / 2 }]
     : W.marker === 'beam' ? [{ k: 'beam', x, w: W.w }]
-      : W.landX ? [{ k: 'circle', x: W.landX.reduce((p, q) => (Math.abs(q - x) < Math.abs(p - x) ? q : p)), r: W.r }]
-        : Array.from({ length: W.count ? W.count[0] : 1 }, (_, i) => ({ k: 'circle', x: x + [0, -1.2, 1.2][i % 3] * W.r, r: W.r }));
+      : W.marker === 'line' ? Array.from({ length: W.count ? W.count[0] : 1 }, (_, i) => line(!W.count || W.count[0] === 1 ? x : x + (i % 2 ? -0.12 : 0.12) * W.len, i % 2 ? -1 : 1))
+        : W.landX ? [{ k: 'circle', x: W.landX.reduce((p, q) => (Math.abs(q - x) < Math.abs(p - x) ? q : p)), r: W.r }]
+          : Array.from({ length: W.count ? W.count[0] : 1 }, (_, i) => ({ k: 'circle', x: x + [0, -1.2, 1.2][i % 3] * W.r, r: W.r }));
   const a = { id: 1, weapon, t0: t, markerAt: t, impactAt: t + W.leadMs, markers, seed: 5, targets: ['aa'] };
   recs.push({ kind: 'atk', a });
   if (!W.track) return { recs, a };
@@ -878,18 +896,31 @@ function pageLib10(cfg) {
     L.CAM = await import('/wb/wb-camera.js');
     return true;
   };
-  // the approved frame's projection (874 x 402, U), the script's frame fractions onto it
-  const PF = (w, h) => ({ x: (x01) => x01 * w, y: (y01) => y01 * h, u: Math.min(0.08 * h, 0.0368 * w) });
-  // the script header's drawing-side rule for a Cratermaw-shaped pose (boss-script.js, ruling C10-N2), read
-  // here on its own: x = x01 w, groundY = groundY01 h, u, alt x u, hp 1, reduced
-  const conv = (a, P, red) => {
+  // the approved frame's projection (874 x 402, U), the script's frame fractions onto it, and the boss's
+  // arena's ground (P.ground, the attacks' and the Scorpion's camera's)
+  const groundOf = (id) => (x01) => L.GROUND.groundY01(Bof('game', id).arena, x01);
+  const PF = (w, h, id) => ({ x: (x01) => x01 * w, y: (y01) => y01 * h, u: Math.min(0.08 * h, 0.0368 * w), ground: groundOf(id) });
+  // the script header's drawing-side rule (boss-script.js, ruling C10-N2), read here on its own. A
+  // Cratermaw-shaped pose: x = x01 w, groundY = groundY01 h, u, alt x u, hp 1, reduced. The Scorpion's: its
+  // root in boss units of the world camera, on the ground at the frame's middle; the camera is the module's
+  // own camFor of x = that point's x, groundY = its y, u (the header's cam), hp 1, reduced
+  const conv = (id, a, P, red) => {
     const s = {};
+    if (id === 'scorpion') {
+      Object.assign(s, a);
+      s.x = P.x(0.5); s.groundY = P.y(P.ground(0.5)); s.u = P.u;
+      s.hp = 1; s.reduced = !!red;
+      return s;
+    }
     for (const k of Object.keys(a)) if (k !== 'x01' && k !== 'groundY01') s[k] = a[k];
     s.x = P.x(a.x01); s.groundY = P.y(a.groundY01); s.u = P.u;
     if (a.alt !== undefined) s.alt = a.alt * P.u;
     s.hp = 1; s.reduced = !!red;
     return s;
   };
+  // the pose's ground point in P's px: a Cratermaw-shaped pose's x01 / groundY01, else the module's own
+  // groundPoint (the Scorpion's poses have none: ledger note on P17/C10/C15)
+  const gpOf = (id, a, P) => (a.x01 !== undefined ? { x: P.x(a.x01), y: P.y(a.groundY01) } : Bof('game', id).groundPoint({ game: true, pose: a, P }));
 
   // ---- the hand-off's paths, unchanged ----
   L.scenes = (id, view, ts, red, ground) => {
@@ -951,12 +982,12 @@ function pageLib10(cfg) {
 
   // ---- the boss script's pose draws the approved body ----
   L.fromScript = (id, list) => {
-    const P = PF(874, 402), bad = [];
+    const P = PF(874, 402, id), bad = [];
     for (const a of list) {
       const ok = same((side) => {
         const g = ctxOf(side, 874, 402), B = Bof(side, id);
         if (side === 'game') (a.mega ? B.drawMega : B.draw)(g, { game: true, pose: a, P });
-        else (a.mega ? B.drawMega : B.draw)(g, conv(a, P, false));
+        else (a.mega ? B.drawMega : B.draw)(g, conv(id, a, P, false));
       });
       if (!ok) bad.push({ t: a.t, size: a.size, mega: !!a.mega });
     }
@@ -964,13 +995,13 @@ function pageLib10(cfg) {
   };
   // the renderers through s.game: the same pixels as the approved renderer given the converted pose
   L.cinesFromScript = (id, list, step) => {
-    const P = PF(874, 402), bad = [];
+    const P = PF(874, 402, id), bad = [];
     let n = 0;
     for (const a of list) for (const kind of ['entrance', 'finale', 'escape']) for (let k = 0; k <= 1 + 1e-9; k += step) {
       n++;
       const ok = same((side) => {
         const g = ctxOf(side, 874, 402), B = Bof(side, id);
-        if (side === 'game') B[kind](g, { game: true, pose: a, P }, k); else B[kind](g, conv(a, P, false), k);
+        if (side === 'game') B[kind](g, { game: true, pose: a, P }, k); else B[kind](g, conv(id, a, P, false), k);
       });
       if (!ok) bad.push({ kind, k, mega: !!a.mega });
     }
@@ -982,7 +1013,7 @@ function pageLib10(cfg) {
     const w = 874, h = 402, B = Bof('game', id), A = B.attacks[a.weapon];
     const s = L.SCRIPT.createScript({ bossId: id, seed: 7, openAt: OPEN });
     for (const r of recs) L.SCRIPT.applyRecord(s, r);
-    const Tk = (a.impactAt - a.t0) / 1000, F = PF(w, h);
+    const Tk = (a.impactAt - a.t0) / 1000, F = PF(w, h, id);
     const fr = from || L.SCRIPT.artPoseAt(s, a.t0 + A.release * (a.impactAt - a.t0));
     const P = (layer) => ({ x: F.x, y: F.y, u: F.u, ground: (x01) => L.GROUND.groundY01(arena, x01), from: fr, layer, reduced: false, quality: 2, at: (kk) => L.SCRIPT.artPoseAt(s, a.t0 + kk * 1000) });
     const cols = new Uint8Array(w);
@@ -1012,7 +1043,7 @@ function pageLib10(cfg) {
   };
   L.spyOff = () => { const r = SPY.n; SPY.off(); SPY = null; return r; };
   L.gamePaths = (id, list, step) => {
-    const P = PF(874, 402), B = Bof('game', id);
+    const P = PF(874, 402, id), B = Bof('game', id);
     for (const a of list) {
       (a.mega ? B.drawMega : B.draw)(ctxOf('game', 874, 402), { game: true, pose: a, P });
       for (const kind of ['entrance', 'finale', 'escape']) for (let k = 0; k <= 1 + 1e-9; k += step) B[kind](ctxOf('game', 874, 402), { game: true, pose: a, P }, k);
@@ -1042,11 +1073,15 @@ function pageLib10(cfg) {
   L.cinema = (id, a, vw, vh, size, kinds) => {
     const B = Bof('game', id), F = window.WB_GEOM.fitFrame(vw, vh), mx = Math.round(vw * 0.25), my = Math.round(vh * 0.5), cw = vw + 2 * mx, ch = vh + 2 * my;
     const out = { kinds: {} };
+    // the framing's anchor: the pose's ground point in the fitted frame's fractions (the frame's own
+    // projection: x01 fw, y01 fh, U)
+    const g0 = a.x01 !== undefined ? null : gpOf(id, a, { x: (x01) => x01 * F.fw, y: (y01) => y01 * F.fh, u: F.U, ground: groundOf(id) });
+    const anchor = g0 ? { x01: g0.x / F.fw, y01: g0.y / F.fh } : { x01: a.x01, y01: a.groundY01 };
     for (const kind of kinds) {
       const b = B.animBounds(kind, size, !!a.mega);
-      const c = L.CAM.bossFraming({ anchor: { x01: a.x01, y01: a.groundY01 }, bounds: b, fw: F.fw, fh: F.fh, U: F.U, vw, vh, zBase: 1 });
-      const P = { x: (x01) => F.ox + F.fw / 2 + (x01 - c.x) * F.fw * c.z, y: (y01) => F.oy + F.fh / 2 + (y01 - c.y) * F.fh * c.z, u: F.U * c.z };
-      const ax = P.x(a.x01), ay = P.y(a.groundY01), box = [ax - b.l * P.u, ax + b.r * P.u, ay - b.top * P.u];
+      const c = L.CAM.bossFraming({ anchor, bounds: b, fw: F.fw, fh: F.fh, U: F.U, vw, vh, zBase: 1 });
+      const P = { x: (x01) => F.ox + F.fw / 2 + (x01 - c.x) * F.fw * c.z, y: (y01) => F.oy + F.fh / 2 + (y01 - c.y) * F.fh * c.z, u: F.U * c.z, ground: groundOf(id) };
+      const ga = gpOf(id, a, P), ax = ga.x, ay = ga.y, box = [ax - b.l * P.u, ax + b.r * P.u, ay - b.top * P.u];
       const r = { c, F: { fw: F.fw, fh: F.fh, ox: F.ox, oy: F.oy, U: F.U }, body: [], full: [], frames: 0 };
       const [k0, k1] = WIN[kind];
       for (let i = 0, k = k0; k <= k1 + 1e-9; i++, k = k0 + i * 0.1 / B[kind + 'Length']) {
@@ -1073,7 +1108,7 @@ function pageLib10(cfg) {
   const LUT = new Float32Array(256);
   for (let i = 0; i < 256; i++) { const v = i / 255; LUT[i] = v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
   L.sequence = (id, a, kind, red, fps) => {
-    const B = Bof('game', id), w = 874, h = 402, P = PF(w, h), len = B[kind + 'Length'], n = Math.round(len * fps);
+    const B = Bof('game', id), w = 874, h = 402, P = PF(w, h, id), len = B[kind + 'Length'], n = Math.round(len * fps);
     const frames = [];
     for (let f = 0; f <= n; f++) {
       const k = f / n, g = ctxOf('game', w, h);
@@ -1092,7 +1127,7 @@ function pageLib10(cfg) {
   // Plan P's approved reduced-motion rule (P12 'reduced'): under s.reduced the union box of everything drawn
   // over the animation stays inside the start pose's box (the landing pose's, for an entrance) grown by 0.5 u
   L.reducedBox = (id, a, kind, fps) => {
-    const B = Bof('game', id), w = 874, h = 402, P = PF(w, h), mx = 437, my = 402, cw = w + 2 * mx, ch = h + 2 * my, n = Math.round(B[kind + 'Length'] * fps);
+    const B = Bof('game', id), w = 874, h = 402, P = PF(w, h, id), mx = 437, my = 402, cw = w + 2 * mx, ch = h + 2 * my, n = Math.round(B[kind + 'Length'] * fps);
     const frame = (k) => { const g = ctxOf('game', cw, ch); g.setTransform(1, 0, 0, 1, mx, my); B[kind](g, { game: true, pose: a, P, reduced: true }, k); return bbox(cw, ch); };
     const b0 = frame(kind === 'entrance' ? 1 : 0);
     let U = null;
@@ -1102,7 +1137,7 @@ function pageLib10(cfg) {
 
   // ---- the finale's particles at each detail level (ruling C10-N5) ----
   L.tally = (id, a, ks, cines) => {
-    const B = Bof('game', id), P = PF(874, 402), out = [];
+    const B = Bof('game', id), P = PF(874, 402, id), out = [];
     for (const k of ks) {
       const row = { k, by: {} };
       for (const cine of cines) {
@@ -1116,7 +1151,7 @@ function pageLib10(cfg) {
   };
   // s.cine 0.35 / 0.6 draw exactly what s.quality 0 / 1 draw
   L.cineIsQuality = (id, a, ks) => {
-    const B = Bof('game', id), P = PF(874, 402), bad = [];
+    const B = Bof('game', id), P = PF(874, 402, id), bad = [];
     for (const k of ks) for (const [cine, q] of [[0.35, 0], [0.6, 1], [1, 2]]) {
       B.finale(ctxOf('game', 874, 402), { game: true, pose: a, P, cine }, k); const h1 = hash('game');
       B.finale(ctxOf('game', 874, 402), { game: true, pose: a, P, quality: q }, k); const h2 = hash('game');
@@ -1133,7 +1168,7 @@ function pageLib10(cfg) {
     const w = 874, h = 402, B = Bof('game', id), A = B.attacks[a.weapon];
     const s = L.SCRIPT.createScript({ bossId: id, seed: 7, openAt: OPEN });
     for (const r of recs) L.SCRIPT.applyRecord(s, r);
-    const Tk = (a.impactAt - a.t0) / 1000, F = PF(w, h);
+    const Tk = (a.impactAt - a.t0) / 1000, F = PF(w, h, id);
     const fr = from || L.SCRIPT.artPoseAt(s, a.t0 + A.release * (a.impactAt - a.t0));
     const by = { 2: [], 1: [], 0: [], none: [] }, bad = [];
     for (let i = 0, k = 0; k <= Tk + 2.5; i++, k = i * 0.05) {
@@ -1176,18 +1211,32 @@ function pageLib10(cfg) {
   // The game's draw of pose a in world units (x01 x WB_FW, y01 x WB_H, the frame poseAt's clip is in): the y
   // of every point on the module's clipAboveGround line (the clip path that starts with two points at
   // y -1e5), or null when the draw clips no such path
-  L.clipLine = (id, a) => {
+  const lineOf = (draw) => {
     const C2 = CanvasRenderingContext2D.prototype, keep = { beginPath: C2.beginPath, moveTo: C2.moveTo, lineTo: C2.lineTo, clip: C2.clip };
     let path = [], line = null;
     C2.beginPath = function () { path = []; return keep.beginPath.apply(this, arguments); };
     C2.moveTo = function (x, y) { path.push(y); return keep.moveTo.apply(this, arguments); };
     C2.lineTo = function (x, y) { path.push(y); return keep.lineTo.apply(this, arguments); };
     C2.clip = function () { if (line === null && path.length > 2 && path[0] === -1e5 && path[1] === -1e5) line = path.slice(2); return keep.clip.apply(this, arguments); };
-    try {
-      const B = Bof('game', id), s = { game: true, pose: a, P: { x: (x01) => x01 * WFW, y: (y01) => y01 * WH, u: cfg.U } };
-      (a.mega ? B.drawMega : B.draw)(ctxOf('game', 874, 402), s);
-    } finally { Object.assign(C2, keep); }
+    try { draw(); } finally { Object.assign(C2, keep); }
     return line;
+  };
+  const worldP = (id) => ({ x: (x01) => x01 * WFW, y: (y01) => y01 * WH, u: cfg.U, ground: groundOf(id) });
+  L.clipLine = (id, a) => lineOf(() => {
+    const B = Bof('game', id), s = { game: true, pose: a, P: worldP(id) };
+    (a.mega ? B.drawMega : B.draw)(ctxOf('game', 874, 402), s);
+  });
+  // ruling C10-N16 (1): the single-bone pass (s.qaBone a bone id, drawn alone on the canvas it is given) of a
+  // Cratermaw-shaped pose in the world, at 16 world units a pixel with its ground point at (400, 700): the
+  // module's clip line as clipLine finds it, its solid px, and those of them below world y clipY
+  L.boneSink = (id, a, bone, clipY) => {
+    const B = Bof('game', id), W = 800, H = 1000, tx = 400 - a.x01 * WFW / 16, ty = 700 - a.groundY01 * WH / 16;
+    const g = ctxOf('game', W, H);
+    const line = lineOf(() => { g.setTransform(1 / 16, 0, 0, 1 / 16, tx, ty); (a.mega ? B.drawMega : B.draw)(g, { game: true, pose: a, P: worldP(id), qaBone: bone }); });
+    const d = data('game'), cut = ty + clipY / 16;
+    let solid = 0, below = 0;
+    for (let i = 0, j = 3; i < W * H; i++, j += 4) if (d[j] >= 128) { solid++; if (Math.floor(i / W) + 0.5 > cut) below++; }
+    return { line, solid, below };
   };
   window.C10 = L;
   return true;
@@ -1257,7 +1306,7 @@ if (want('c10')) {
             const f = c10Fight(id, w), r = await ev(`C10.attack(${J(id)}, ${J(f.recs)}, ${J(f.a)}, ${J(f.from || null)}, ${J(BOSSES[id].arena)})`);
             assert.ok(r.frames > 0, `${id} ${w}: drew nothing`);
             const px = (wx) => x01Of(wx) * 874;
-            const want = f.a.markers.length ? f.a.markers.map((m) => (m.k === 'strip' ? [px(Math.min(m.x0, m.x1)), px(Math.max(m.x0, m.x1))] : m.k === 'beam' ? [px(m.x - m.w / 2), px(m.x + m.w / 2)] : [px(m.x - m.r), px(m.x + m.r)]))
+            const want = f.a.markers.length ? f.a.markers.map((m) => (m.k === 'strip' || m.k === 'line' ? [px(Math.min(m.x0, m.x1)), px(Math.max(m.x0, m.x1))] : m.k === 'beam' ? [px(m.x - m.w / 2), px(m.x + m.w / 2)] : [px(m.x - m.r), px(m.x + m.r)]))
               : [[f.from.x01 * 874 - 3 * r.u, f.from.x01 * 874 + 3 * r.u]];
             for (const [lo, hi] of want) assert.ok(r.runs.some(([a, b]) => b >= lo - r.u && a <= hi + r.u), `${id} ${w}: nothing drawn near its marker (${lo.toFixed(0)}-${hi.toFixed(0)} px; drawn ${J(r.runs)})`);
           }
@@ -1270,6 +1319,8 @@ if (want('c10')) {
 
     await t('c10 the cinema keeps the boss whole', async () => {
       await fresh();
+      // a sample's facing: a Cratermaw-shaped pose's face, else its key's side (the Scorpion's poses have none)
+      const faceOf = (s) => (s.a.face !== undefined ? s.a.face : s.key.endsWith('-l') ? -1 : 1);
       for (const id of C10_PORTED) {
         const arena = BOSSES[id].arena, lanes = [-1, 1].flatMap((sd) => Array.from({ length: 25 }, (_, i) => x01Of(laneX(arena, sd, i + 1))));
         // the entrance lands on the fight's opening pose (the script's at the clock's start, each size); the
@@ -1278,17 +1329,24 @@ if (want('c10')) {
         for (const z of HS.SIZES) {
           const sc = createScript({ bossId: id, seed: 7, openAt: C10_OPEN });
           applyRecord(sc, { kind: 'size', size: z, at: C10_OPEN });
-          starts.push([artPoseAt(sc, C10_START + 1), z, ['entrance']]);
-          for (const face of [-1, 1]) { const l = SAMPLES[id].out.filter((s) => s.src === 'probe p1' && s.size === z && s.a.face === face && !s.key.startsWith('burrow')); starts.push([l[Math.floor(l.length / 2)].a, z, ['finale', 'escape']]); }
+          const a0 = artPoseAt(sc, C10_START + 1);
+          starts.push([a0, z, ['entrance'], a0.face !== undefined ? a0.face : 'as it opens']);
+          for (const face of [-1, 1]) { const l = SAMPLES[id].out.filter((s) => s.src === 'probe p1' && s.size === z && faceOf(s) === face && !s.key.startsWith('burrow')); starts.push([l[Math.floor(l.length / 2)].a, z, ['finale', 'escape'], face]); }
         }
-        for (const face of [-1, 1]) { const l = SAMPLES[id].out.filter((s) => s.src === 'probe mega' && s.a.face === face); if (l.length) starts.push([l[Math.floor(l.length / 2)].a, 'L', ['finale', 'escape']]); }
+        for (const face of [-1, 1]) { const l = SAMPLES[id].out.filter((s) => s.src === 'probe mega' && faceOf(s) === face); if (l.length) starts.push([l[Math.floor(l.length / 2)].a, 'L', ['finale', 'escape'], face]); }
         assert.ok(starts.length >= 10, `${id}: ${starts.length} start poses`);
+        // and the full sweep's starts that reach a pinned cell (ruling C10-N10)
+        for (const [src, at, z, kinds] of C10_BOTTOM_AT[id] || []) {
+          const sm = SAMPLES[id].out.find((s) => s.src === src && s.t === at);
+          assert.ok(sm && !sm.hidden, `${id}: no sample ${src} at ${at} (C10_BOTTOM_AT)`);
+          starts.push([sm.a, z, kinds, faceOf(sm)]);
+        }
         let frames = 0;
         const over = {}, below = {}, bottom = {};
-        for (const [vw, vh] of [[750, 238], [874, 402], [667, 375]]) for (const [a, z, kinds] of starts) {
+        for (const [vw, vh] of [[750, 238], [874, 402], [667, 375]]) for (const [a, z, kinds, face] of starts) {
           const r = await ev(`C10.cinema(${J(id)}, ${J(a)}, ${vw}, ${vh}, ${J(z)}, ${J(kinds)})`);
           for (const [kind, q] of Object.entries(r.kinds)) {
-            const at = `${id} ${kind} ${a.mega ? 'mega' : z} facing ${a.face} at ${vw}x${vh}`;
+            const at = `${id} ${kind} ${a.mega ? 'mega' : z} facing ${face} at ${vw}x${vh}`;
             frames += q.frames;
             assert.ok(q.frames > 0, `${at}: the body drew nothing`);
             // the boss's sides and top inside the view, as bossFraming frames them from animBounds; its lowest
@@ -1368,8 +1426,12 @@ if (want('c10')) {
 
     await t('c10 detail scales the particles', async () => {
       await fresh();
-      // the module's own per-burst rule (ruling C10-N5): QMUL [0.35, 0.6, 1], floor(n x m + 1e-9), no minimum
-      const RULE = { cratermaw: (n, cine) => Math.floor(n * (cine <= 0.35 ? 0.35 : cine <= 0.6 ? 0.6 : 1) + 1e-9) };
+      // the module's own per-burst rule (ruling C10-N5): QMUL [0.35, 0.6, 1], floor(n x m + 1e-9), no minimum. A
+      // burst drawn from what an earlier burst left (the Scorpion's twinkles: the brightest of the shower's
+      // glinting shards, at most a cap) is tallied with its basis, [count, times, basis], and its count is the
+      // rule on that basis at its own detail level (ruling C10-N8: the basis no more than at detail 1)
+      const QRULE = (n, cine) => Math.floor(n * (cine <= 0.35 ? 0.35 : cine <= 0.6 ? 0.6 : 1) + 1e-9);
+      const RULE = { cratermaw: QRULE, scorpion: QRULE };
       for (const id of C10_PORTED) {
         let checked = 0;
         for (const a of [probeList(id, 'probe p1', 'M', 1)[0], probeList(id, 'probe mega', null, 1)[0]]) {
@@ -1378,15 +1440,24 @@ if (want('c10')) {
           for (const row of rows) {
             const full = row.by[1], at = `${id} ${a.mega ? 'mega' : 'M'} finale k ${row.k}`;
             assert.equal(full.bursts.reduce((s, [n, m]) => s + n * m, 0), full.particles, `${at}: the bursts at detail 1 do not sum to the particles returned`);
+            full.bursts.forEach(([n, , b], i) => { if (b !== undefined) assert.equal(n, RULE[id](b, 1), `${at}: burst ${i} at detail 1 is not its basis`); });
             for (const cine of [0.6, 0.35]) {
               const q = row.by[cine];
               assert.equal(q.bursts.length, full.bursts.length, `${at} cine ${cine}: ${q.bursts.length} bursts, ${full.bursts.length} at detail 1`);
-              const want = full.bursts.reduce((s, [n, m]) => s + RULE[id](n, cine) * m, 0);
+              const base = (i) => (full.bursts[i].length > 2 ? q.bursts[i][2] : full.bursts[i][0]);
+              const want = full.bursts.reduce((s, [, m], i) => s + RULE[id](base(i), cine) * m, 0);
               assert.equal(q.particles, want, `${at} cine ${cine}: ${q.particles} particles, the per-burst rule gives ${want}`);
-              q.bursts.forEach(([n, m], i) => assert.deepEqual([n, m], [RULE[id](full.bursts[i][0], cine), full.bursts[i][1]], `${at} cine ${cine}: burst ${i}`));
-              if (cine === 0.35 && full.particles > 0) {
-                const slack = full.bursts.reduce((s, [, m]) => s + m, 0) / full.particles;
-                assert.ok(Math.abs(q.particles / full.particles - 0.35) <= slack, `${at}: ${q.particles} of ${full.particles} particles at cine 0.35 (0.35 within ${slack.toFixed(3)})`);
+              q.bursts.forEach(([n, m, b], i) => {
+                assert.deepEqual([n, m], [RULE[id](base(i), cine), full.bursts[i][1]], `${at} cine ${cine}: burst ${i}`);
+                assert.equal(b === undefined, full.bursts[i].length < 3, `${at} cine ${cine}: burst ${i} has a basis at one detail level only`);
+                if (b !== undefined) assert.ok(b <= full.bursts[i][2], `${at} cine ${cine}: burst ${i}'s basis ${b} is over its ${full.bursts[i][2]} at detail 1`);
+              });
+              // the share at cine 0.35, each derived burst against its own basis at that level (ruling C10-N8: what
+              // the burst is at detail 1 from that basis), every other against its count at detail 1
+              const ref = full.bursts.reduce((s, [n, m], i) => s + (full.bursts[i].length > 2 ? RULE[id](base(i), 1) : n) * m, 0);
+              if (cine === 0.35 && ref > 0) {
+                const slack = full.bursts.reduce((s, [, m]) => s + m, 0) / ref;
+                assert.ok(Math.abs(q.particles / ref - 0.35) <= slack, `${at}: ${q.particles} of ${ref} particles at cine 0.35 (${full.particles} at detail 1, a derived burst from its basis at cine 0.35; 0.35 within ${slack.toFixed(3)})`);
                 checked++;
               }
             }
@@ -1400,8 +1471,9 @@ if (want('c10')) {
     await t('c10 detail thins the attacks\' particles, weapon by weapon', async () => {
       await fresh();
       // ruling C10-N11: at P.quality 1 / 0 each burst is floor(n x 0.6 / 0.35 + 1e-9) of its count at 2 (the
-      // module's nq, spec 6.10's caps), the same bursts at every level; no P.quality draws P.quality 2
-      const MUL = { 1: 0.6, 0: 0.35 };
+      // module's nq, spec 6.10's caps), the same bursts at every level; no P.quality draws P.quality 2. A weapon
+      // with no particle at all draws no burst (the Scorpion's twin beams and burns, its scorpling's bolt)
+      const MUL = { 1: 0.6, 0: 0.35 }, NONE = { scorpion: ['twin_stinger_beams', 'minion_scorpling'] };
       for (const id of C10_PORTED) {
         for (const w of weaponIds(id)) {
           const f = c10Fight(id, w), r = await ev(`C10.atkTally(${J(id)}, ${J(f.recs)}, ${J(f.a)}, ${J(f.from || null)}, ${J(BOSSES[id].arena)})`);
@@ -1414,7 +1486,8 @@ if (want('c10')) {
             bursts += b2.length;
             if (b2.some((n) => Math.floor(n * MUL[0] + 1e-9) < n)) thin++;
           });
-          assert.ok(bursts > 0 && thin > 0, `${id} ${w}: ${bursts} particle bursts, ${thin} frames thinned at quality 0`);
+          if ((NONE[id] || []).includes(w)) assert.equal(bursts, 0, `${id} ${w}: ${bursts} particle bursts (it has none)`);
+          else assert.ok(bursts > 0 && thin > 0, `${id} ${w}: ${bursts} particle bursts, ${thin} frames thinned at quality 0`);
         }
       }
       assert.deepEqual(cdp.errors, [], 'page errors');
@@ -1432,8 +1505,15 @@ if (want('c10')) {
     await t('c10 the sinking boss is clipped at the script\'s line', async () => {
       await fresh();
       // ruling C10-N13 A12: at burrow 0.25, 0.5 and 0.75 every point of the module's clipAboveGround line is
-      // poseAt's clip (y01) within 1e-9; at burrow 0 the module clips nothing and the clip is null
+      // poseAt's clip (y01) within 1e-9; at burrow 0 the module clips nothing and the clip is null. A boss that
+      // never sinks (1.2: every boss but Cratermaw) clips nothing and its clip is null on every sample
       for (const id of C10_PORTED) {
+        if (!SINKS.includes(id)) {
+          const { out } = SAMPLES[id], pick = out.filter((_, i) => i % Math.max(1, Math.floor(out.length / 12)) === 0);
+          for (const sm of out) { const [[stage]] = HS.stagesOf(id, sm.mega, sm.phase); assert.equal(poseOfArt(id, sm.a, sm.size, stage).clip, null, `${id} ${sm.src} t ${sm.t}: poseAt's clip`); }
+          for (const sm of pick) assert.equal(await ev(`C10.clipLine(${J(id)}, ${J(sm.a)})`), null, `${id} ${sm.src} t ${sm.t}: the module clips`);
+          continue;
+        }
         const l = SAMPLES[id].out.filter((s) => s.key.startsWith('burrow') || s.key.startsWith('mega-burrow')), pick = l.filter((_, i) => i % Math.max(1, Math.floor(l.length / 6)) === 0);
         assert.ok(pick.length >= 4, `${id}: ${pick.length} sinking samples`);
         let n = 0;
@@ -1447,6 +1527,14 @@ if (want('c10')) {
           n++;
         }
         assert.ok(n >= 12, `${id}: only ${n} clipped draws compared`);
+        // ruling C10-N16 (1): the single-bone pass (s.qaBone a bone id) is not clipped either: the body drawn
+        // alone at burrow 0.5 clips nothing and has solid pixels below poseAt's line
+        for (const sm of pick) {
+          const a = { ...sm.a, burrow: 0.5 }, [[stage]] = HS.stagesOf(id, sm.mega, sm.phase), pose = poseOfArt(id, a, sm.size, stage);
+          const r = await ev(`C10.boneSink(${J(id)}, ${J(a)}, 'body', ${J(pose.clip * WB_H)})`), at = `${id} ${sm.src} t ${sm.t} at burrow 0.5, the body alone`;
+          assert.equal(r.line, null, `${at}: the module clips at y ${J(r.line && r.line.slice(0, 3))}`);
+          assert.ok(r.below > 0, `${at}: ${r.below} of its ${r.solid} solid px below poseAt's line (y01 ${pose.clip})`);
+        }
       }
     });
 
@@ -1467,9 +1555,10 @@ if (want('c10')) {
         assert.ok(fc.err <= HS.FRAME_TOL, `${id}: frames within ${fc.err}`);
         console.log(`    c10 ${id}: ${fc.n} sample stages, bone frames within ${fc.err.toExponential(2)} of poseAt's; reduced-motion gap ${fc.gap.toFixed(1)} world units (report only); unreached ${unreached.join(', ') || 'none'}`);
         const evs = (gk) => HS.evalFrames(groups.get(gk)).map((f) => { const p = HS.poseOf(id, f); return { a: f.sm.a, hp: f.hp, bones: p.bones, cam: p.cam, key: p.key, clipY: p.clip === null ? null : p.clip * WB_H }; });
-        // 2.5: the sinking groups are measured at their clip (each measuring frame has one)
+        // 2.5: the sinking groups are measured at their clip (each measuring frame has one); a boss that never
+        // sinks has none
         const sink = [...groups.keys()].filter((gk) => gk.split('|')[1].includes('burrow'));
-        assert.ok(sink.length > 0, `${id}: no sinking group`);
+        assert.ok(SINKS.includes(id) ? sink.length > 0 : sink.length === 0, `${id}: ${sink.length} sinking groups`);
         for (const gk of sink) assert.deepEqual(evs(gk).filter((f) => f.clipY === null).length, 0, `${id} ${gk}: a measuring frame without its clip`);
         // A5: at least 99.5% of each bone's solid pixels inside its box's projection, on the measuring frames
         const ct = {};

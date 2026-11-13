@@ -631,6 +631,27 @@ t.case('typical bot fires on reload, keeps its lane, takes a crate within 2,000'
   ok(Math.abs(restX - home) <= 5 * DRIVE_STEP && K.xs.slice(-50).every(([, x, , d]) => x === restX && d === 0), `at rest ${restX - home} from its lane, within what it drives between two looks`);
 });
 
+// ---- The boss the bots see keeps its damage stage --------------------------------------------
+// The damage stage is a record (ruling C10-N13 A1) and the Scorpion is the first boss whose hit
+// volumes change with it (ruling C10-N16 (2)): the bot's own copy of the boss script must carry the
+// fight's stage records, so the pose it aims at is the one the fight tests its shells against. The
+// script is the stub, watched: every copy the bot makes is kept with the records it was given.
+t.case('the bot\'s copy of the boss carries the damage stages', () => {
+  const made = [];
+  const watched = { ...STUB, createScript: (info, records) => { const s = STUB.createScript(info, records); made.push({ records: structuredClone(records), s }); return s; } };
+  const A = botArena({ script: watched });
+  // a hit that takes the bar under 66%: the fight writes the stage as it does (fight.js checkStage), a
+  // record and a new pose generation
+  const at = A.now();
+  A.fight.rec.stages.push({ stage: 1, at });
+  A.fight.rec.gen++;
+  A.run(at + 12000);
+  ok(A.fires.length > 0 && made.length > 0, `the bot fired ${A.fires.length} times from ${made.length} copies of the boss`);
+  const last = made[made.length - 1];
+  eq(last.records.stages, [{ stage: 1, at }], 'its copy has the fight\'s stage records');
+  eq(STUB.poseAt(last.s, A.now()).stage, 1, 'and its pose is at the fight\'s stage');
+});
+
 // ---- 6. Bots are pure ------------------------------------------------------------------------
 t.case('bots are pure', () => {
   // The whole text is read, comments included, as wb_fight's purity case
