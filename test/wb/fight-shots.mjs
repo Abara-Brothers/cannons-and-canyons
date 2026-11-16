@@ -1026,6 +1026,60 @@ export async function run(t) {
     SS.placeSpheres(fuzz, fuzzPose, 'test', () => { asked++; return false; }, { x: x1 + 5000, y: y1 + 5000 });
     eq(asked, 0, 'a point far off the boss asks about no circle');
 
+    // The reach bounds (ruling C10-N19 (2)): a point outside the whole bound
+    // asks for no frame, a part whose bound the point is outside is passed
+    // over before its frames are asked for, the answers do not change, and a
+    // missing bound, joint or body point throws. The poses build their frames
+    // part by part (pose.boneFrames), here logging each part asked for.
+    const lazy = (pose, table, log) => ({ ...pose, boneFrames: (part) => { log.push(part); return Object.fromEntries(Object.keys(table[part]).map((b) => [b, pose.bones[b]])); } });
+    const reachTo = (cs, x, y) => Math.ceil(Math.max(...cs.map((c) => Math.sqrt((c.x - x) * (c.x - x) + (c.y - y) * (c.y - y)) + c.r))) + 1;
+    const mid = (p) => { const cs = all.filter((c) => c.part === p); return { x: cs.reduce((s, c) => s + c.x, 0) / cs.length, y: cs.reduce((s, c) => s + c.y, 0) / cs.length }; };
+    const jB = mid('body'), jA = mid('arm');
+    const at01 = (j) => ({ x01: (j.x - WB_FX) / WB_FW, y01: j.y / WB_H });
+    const fuzzReach = { S: { all: reachTo(all, jB.x, jB.y), body: reachTo(all.filter((c) => c.part === 'body'), jB.x, jB.y), arm: reachTo(all.filter((c) => c.part === 'arm'), jA.x, jA.y) } };
+    let built = [];
+    const fuzzR = { ...fuzz, HIT: { cratermaw: { ...fuzzHIT.cratermaw, reach: fuzzReach } }, poseAt: () => lazy({ ...fuzzPose, ...at01(jB), parts: { body: at01(jB), arm: at01(jA) } }, fuzzHIT.cratermaw.S, built) };
+    let rWrong = 0, rNone = 0, rOne = 0;
+    for (let k = 0; k < 100000; k++) {
+      const x = x0 - 300 + rnd() * (x1 - x0 + 600), y = y0 - 300 + rnd() * (y1 - y0 + 600);
+      const inside = all.find((c) => (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y) <= c.r * c.r);
+      built = [];
+      const hb = SS.hitBoss(fuzzR, x, y, 0);
+      if ((inside ? inside.part : null) !== (hb ? hb.part : null)) rWrong++;
+      if (built.length === 0) rNone++;
+      else if (!hb && built.length === 1) rOne++;
+    }
+    ok(rNone > 1000 && rOne > 1000, `the reach bounds pass over the whole boss (${rNone} points) and over a part (${rOne} missing points built one part)`);
+    eq(rWrong, 0, 'with the reach bounds, the answers of the full placement over 100,000 points');
+    const two = { S: { body: { body_a: [0, 0, 0, 100] }, arm: { arm_a: [5000, 0, 0, 100] } } };
+    const twoAt = { x01: 0, y01: 3000 / WB_H }, twoJ = { body: twoAt, arm: { x01: 5000 / WB_FW, y01: 3000 / WB_H } };
+    const twoReach = { S: { all: 5101, body: 101, arm: 101 } };
+    const twoOf = (reach, extra, log) => ({
+      bossId: 'cratermaw', s: {}, weakSpotAt: () => ({ x01: -9, y01: -9, r01: 0.0001 }),
+      HIT: { cratermaw: reach ? { ...two, reach } : two },
+      poseAt: () => lazy({ ...poseOf({ body_a: { m: id, w: 1 }, arm_a: { m: id, w: 1 } }), ...twoAt, parts: twoJ, ...extra }, two.S, log),
+    });
+    let log = [];
+    eq(SS.hitBoss(twoOf(twoReach, {}, log), WB_FX + 5000, 3000, 0), { part: 'arm', weak: false }, 'a point on the arm alone: the arm');
+    eq(log, ['arm'], 'a point outside the body\'s bound builds the arm\'s frames alone');
+    log = [];
+    eq(SS.hitBoss(twoOf(twoReach, {}, log), WB_FX + 20000, 3000, 0), null, 'a point outside the whole bound: nothing');
+    eq(log, [], 'a point outside the whole bound builds no frame');
+    log = [];
+    eq(SS.hitBoss(twoOf(null, {}, log), WB_FX + 5000, 3000, 0), { part: 'arm', weak: false }, 'volumes with no reach: the same answer');
+    eq(log, ['body', 'arm'], 'volumes with no reach build every part they reach the point through');
+    log = [];
+    eq(SS.bossCirclesAt(twoOf(twoReach, {}, log), 0).map((c) => c.part), ['body', 'arm'], 'the full placement takes every part, the bounds unused');
+    const throwsR = (script, re, what) => {
+      let e = null;
+      try { SS.hitBoss(script, WB_FX + 5000, 3000, 0); } catch (x) { e = x; }
+      ok(e instanceof RangeError && re.test(e.message) && /cratermaw/.test(e.message), `${what} throws a RangeError naming it (${e && e.message})`);
+    };
+    throwsR(twoOf({ mega: twoReach.S }, {}, []), /no reach bound for form S/, 'a reach with no bound for the form');
+    throwsR(twoOf({ S: { all: 5101, body: 101 } }, {}, []), /part arm has no joint or no reach bound/, 'a part with no reach bound');
+    throwsR(twoOf(twoReach, { parts: { body: twoAt } }, []), /part arm has no joint or no reach bound/, 'a part with no joint');
+    throwsR(twoOf(twoReach, { x01: NaN }, []), /no body point/, 'a pose with no body point');
+
     // The clip (1.6): a sinking boss is hit only above its line, the weak
     // spot included, and its circles wholly under the line are left out, the
     // rest carrying the line.

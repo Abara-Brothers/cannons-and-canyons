@@ -923,6 +923,33 @@ t('the server\'s stub has the same shape', () => {
   assert.throws(() => createScript({ bossId: 'nobody', seed: 1, openAt: OPEN }), RangeError);
 });
 
+// The bone frames are built part by part, when they are first asked for
+// (ruling C10-N19 (2)), so a shot far from a part builds none of its frames:
+// pose.boneFrames(part) is that part's frames in BONES order, built once, the
+// same frames pose.bones answers for the whole boss; a pose's bones set by
+// hand win over the frames it would build.
+t('the bone frames are built part by part, as they are asked for', () => {
+  for (const boss of Object.keys(SCRIPT.BONES)) {
+    const real = scriptOf(boss, FIGHT[boss]().map((x) => x.rec));
+    for (const tm of [OPEN, START + 5000, START + 26000, START + 45500, START + 90000]) {
+      const p = poseAt(real, tm), whole = poseAt(real, tm).bones;
+      const d = Object.getOwnPropertyDescriptor(p, 'bones');
+      assert.ok(d && d.enumerable && typeof d.get === 'function' && typeof p.boneFrames === 'function' && !Object.keys(p).includes('boneFrames'),
+        `${boss}: pose.bones an own accessor, pose.boneFrames a hidden function`);
+      for (const part of Object.keys(SCRIPT.BONES[boss])) {
+        const f = p.boneFrames(part);
+        assert.deepEqual(Object.keys(f), Object.keys(SCRIPT.BONES[boss][part]), `${boss} ${part}: its own bones, in BONES order`);
+        assert.equal(p.boneFrames(part), f, `${boss} ${part}: built once`);
+        for (const b of Object.keys(f)) assert.deepEqual(f[b], whole[b], `${boss} ${b}: the frame built alone is the one built with the rest`);
+      }
+      assert.throws(() => p.boneFrames('nobody'), RangeError, `${boss}: an unknown part`);
+      const q = poseAt(real, tm), mine = { body: null };
+      q.bones = mine;
+      assert.ok(q.bones === mine && q.boneFrames('body') === mine, `${boss}: bones set by hand win`);
+    }
+  }
+});
+
 // ---- 8b. the damage stage record (ruling C10-N13 A1) -------------------------------------------
 t('a stage record sets the damage stage from its moment, for every boss', () => {
   for (const boss of Object.keys(BOSSES)) {

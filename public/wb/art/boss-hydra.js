@@ -186,6 +186,13 @@
     g.addColorStop(1, 'rgba(' + c1 + ',0)');
     ctx.fillStyle = g; ctx.fill();
   }
+  // (Plan C task C10, ruling C10-N11) an attack's burst of n particles at the detail level W.q (2 | 1 | 0, the
+  // attacks' P.quality; the approved scene's sc has none: n) is floor(n x 1 | 0.6 | 0.35 + 1e-9), the finale's
+  // rule (spec 6.10; nq). QA tally, inert unless a QA page sets globalThis.WB_ATK_TALLY to an array: each
+  // burst's count is pushed. Changes no pixel.
+  const QMUL = [0.35, 0.6, 1];
+  const nq = (n, q) => Math.floor(n * QMUL[q] + 1e-9);
+  const aq = (W, n) => { const r = W && (W.q === 0 || W.q === 1) ? nq(n, W.q) : n; const T = globalThis.WB_ATK_TALLY; if (Array.isArray(T)) T.push(r); return r; };
   // Deterministic particle burst at age (s). shape 'rect' | 'spark' | 'disc'.
   function burst(ctx, x, y, age, seed, n, o) {
     for (let i = 0; i < n; i++) {
@@ -1600,10 +1607,6 @@
   // and shadow go first, then far to near: coil pieces behind the spire, the spire, the coil
   // in front, the collar, necks and heads, damage smoke at its own depth.
   function drawSerpent(ctx, P, CF, R, o) {
-    // QA pose probe (Plan P task P2): off unless a QA page sets WB_POSE_PROBE to an array; it records each
-    // hydra body pose drawn without o (the Overlord's and the fusion's calls pass o) as the draw-shaped s
-    // that draw(ctx, s) replays exactly (see poseS).
-    if (!o && CF === HYDRA && Array.isArray(globalThis.WB_POSE_PROBE)) globalThis.WB_POSE_PROBE.push({ id: 'hydra', mega: false, s: poseS(P, false) });
     o = o || {};
     R = R || rigOf(P, CF);
     const C = R.C3, k = P.k, t = P.t, S = R.samples;
@@ -1946,9 +1949,6 @@
     for (const s of out) { if (s.z < R.C.zk - 2) continue; poly(ctx, HY.rim, s.pts.map((v, i) => v + (i % 2 ? 0 : 0))); poly(ctx, s.lit ? '#ffd86a' : '#c9962a', s.pts); }
   }
   function drawOverlord(ctx, P, o) {
-    // QA pose probe (Plan P task P2): off unless a QA page sets WB_POSE_PROBE to an array; it records each
-    // Overlord pose drawn without o as the draw-shaped s that drawMega(ctx, s) replays exactly (see poseS).
-    if (!o && Array.isArray(globalThis.WB_POSE_PROBE)) globalThis.WB_POSE_PROBE.push({ id: 'hydra', mega: true, s: poseS(P, true) });
     o = o || {};
     P.spire = P.spire || OVER_SPIRE;
     const R = rigOf(P, OVER);
@@ -2133,7 +2133,7 @@
   }
   // lead = the first dart of a triple: only it gets the bright burst, so a
   // salvo reads as ONE flash with a stitch of sparks after it.
-  function dartHit(ctx, x, y, age, seed, r, lead) {
+  function dartHit(ctx, x, y, age, seed, r, lead, W) {
     if (age < 0 || age > 0.9) return;
     if (CALM || !lead) glow(ctx, x, y, r * 1.6, PINK, 0.2 * env(age, 0, 0.8, 0.2, 0.5));
     else if (age < 0.22) {
@@ -2145,17 +2145,17 @@
       glow(ctx, x, y, r * 2.2, PINK, 0.55 * g);
     }
     diamond(ctx, x, y - r * 0.2, age, 0.42, r * 1.9, HY.pink, 2.2);
-    burst(ctx, x, y, age, seed, 9, { a0: -2.9, a1: -0.25, sp: r * 7, life: 0.55, g: r * 22, cols: [HY.pinkHot, HY.cyanHot, HY.pink], shape: 'spark', size: 2 });
-    burst(ctx, x, y, age, seed + 30, 4, { a0: -2.4, a1: -0.7, sp: r * 4, life: 0.6, g: r * 18, cols: ['#2a2f3f', '#454c60'], shape: 'rect', size: r * 0.35 });
+    burst(ctx, x, y, age, seed, aq(W, 9), { a0: -2.9, a1: -0.25, sp: r * 7, life: 0.55, g: r * 22, cols: [HY.pinkHot, HY.cyanHot, HY.pink], shape: 'spark', size: 2 });
+    burst(ctx, x, y, age, seed + 30, aq(W, 4), { a0: -2.4, a1: -0.7, sp: r * 4, life: 0.6, g: r * 18, cols: ['#2a2f3f', '#454c60'], shape: 'rect', size: r * 0.35 });
     const sc = clamp01(age / 0.9);
     ctx.fillStyle = 'rgba(255,62,200,' + (0.35 * (1 - sc)).toFixed(3) + ')'; ctx.fillRect(x - r * 0.9, y - 1.5, r * 1.8, 3);
   }
   // ---- Glitch Missile: chunky slow missile, RGB split + glitch slices, blocky exhaust
-  function missileHit(ctx, x, y, age, seed, r) {
+  function missileHit(ctx, x, y, age, seed, r, W) {
     if (age < 0 || age > 1.8) return;
     // datamosh: quantized pixel blocks bursting out
     const q = Math.max(3, r * 0.42);
-    for (let i = 0; i < 26; i++) {
+    for (let i = 0, nB = aq(W, 26); i < nB; i++) {
       const h1 = hash(seed + i * 1.37), h2 = hash(seed + i * 2.91), life = 0.35 + 0.55 * hash(seed + i * 4.1);
       if (age > life) continue;
       const a = -Math.PI * (0.08 + 0.84 * h1), sp = r * (2.5 + 5 * h2), f = age / life;
@@ -2174,8 +2174,8 @@
     }
     ring(ctx, x, y, age, 0.55, r * 0.4, r * 3, HY.pink, 2.6, 0.32);
     ring(ctx, x, y, age - 0.06, 0.45, r * 0.3, r * 2.2, HY.cyan, 2, 0.32);
-    burst(ctx, x, y, age, seed + 7, 14, { a0: -2.9, a1: -0.25, sp: r * 8, life: 0.7, g: r * 20, cols: ['#2a2f3f', '#454c60', '#1c2130'], shape: 'rect', size: r * 0.45 });
-    for (let i = 0; i < 4; i++) { const ph = clamp01((age - 0.1) / 1.6); if (ph > 0 && ph < 1) puff(ctx, x + (i - 1.5) * r * 0.6, y - ph * r * 3.4, r * (0.6 + ph * 1.2), seed + i, (1 - ph) * 0.75, true); }
+    burst(ctx, x, y, age, seed + 7, aq(W, 14), { a0: -2.9, a1: -0.25, sp: r * 8, life: 0.7, g: r * 20, cols: ['#2a2f3f', '#454c60', '#1c2130'], shape: 'rect', size: r * 0.45 });
+    for (let i = 0, nP = aq(W, 4); i < nP; i++) { const ph = clamp01((age - 0.1) / 1.6); if (ph > 0 && ph < 1) puff(ctx, x + (i - 1.5) * r * 0.6, y - ph * r * 3.4, r * (0.6 + ph * 1.2), seed + i, (1 - ph) * 0.75, true); }
   }
   // ---- EMP lock on a tank: crackle + a drawn padlock + a draining bar
   function empLock(ctx, x, gy, r, rem, t, red) {
@@ -2588,7 +2588,7 @@
           const p = pjw(C, pt(f)), p2 = pjw(C, pt(f2));
           dartSprite(ctx, p.x, p.y, Math.atan2(p2.y - p.y, p2.x - p.x), Math.max(3, sc.r * 0.34 * p.s), tl);
         }
-        if (layer === 'front' && a > sv.flight && a < sv.flight + 0.9) dartHit(ctx, tx, ty, a - sv.flight, q * 3 + sv.tImpact, sc.r * 0.62, q === 0);
+        if (layer === 'front' && a > sv.flight && a < sv.flight + 0.9) dartHit(ctx, tx, ty, a - sv.flight, q * 3 + sv.tImpact, sc.r * 0.62, q === 0, sc);
       }
     }
   }
@@ -2687,10 +2687,73 @@
       for (const sd of [-1, 1]) {
         const gx = cx + sd * rx;
         bolt(ctx, gx, st.gy(gx) - 2, gx - sd * u * 0.9, st.gy(gx) - u * 0.5, jt * 3 + sd, 5, u * 0.15, 1.6, 0.9 * al, 'rgba(62,240,255,1)', HY.cyanHot);
-        burst(ctx, gx, st.gy(gx), (ea * 10) % 0.4, Math.floor(ea * 10) + sd * 3, 6, { a0: -2.7, a1: -0.4, sp: 110 * k, life: 0.35, g: 420 * k, cols: [HY.cyanHot, HY.cyan], shape: 'spark', size: 2 });
+        burst(ctx, gx, st.gy(gx), (ea * 10) % 0.4, Math.floor(ea * 10) + sd * 3, aq(sc, 6), { a0: -2.7, a1: -0.4, sp: 110 * k, life: 0.35, g: 420 * k, cols: [HY.cyanHot, HY.cyan], shape: 'spark', size: 2 });
         glow(ctx, gx, st.gy(gx) - 4, u * 0.9, CYAN, 0.55 * al);
       }
     }
+  }
+  // (Plan C task C10, edit c) the attacks' pieces, drawn by the approved views and by attacks[] alike: sc is the
+  // view's (st.gy, u, r, k, cam, L, bossAt(tl) -> the rig in px; kOv for the grid) or attacks[]'s W of the same shape.
+  // A Glitch Missile m = [head, launch, landing] (art s) to the roof at screen x: its 3D path (buildP3's misPath),
+  // its shadow, and its trail, body and impact
+  function misPath3(sc, m, x, f) {
+    const R = sc.bossAt(m[1]), H = R.heads[m[0]], p0 = H.mouth.w, tg = groundW(sc, x);
+    const p1 = add3(p0, [H.xf.a[0] * 26, 34, 40]), p2 = add3(tg, [0, 64, 26]);
+    const b = bez3(p0, p1, p2, tg, f), wob = Math.sin(f * 17 + m[1]) * 2.4 * (1 - f);
+    return [b[0] + wob, b[1], b[2]];
+  }
+  function misShadow(ctx, sc, m, x, tl) { const a = ageOf(tl, m[1], sc.L), T = m[2] - m[1]; if (a < T) shadowOnRoof(ctx, sc, misPath3(sc, m, x, a / T), 3, 0.35); }
+  function misFly(ctx, sc, m, x, tl, red2) {
+    const a = ageOf(tl, m[1], sc.L), T = m[2] - m[1], r = sc.r;
+    if (a < T) {
+      const f = a / T, pw = misPath3(sc, m, x, f), qw = misPath3(sc, m, x, Math.min(1, f + 0.015));
+      for (let j = 1; j <= 8; j++) {
+        const pj2 = pjw(sc.cam, misPath3(sc, m, x, Math.max(0, f - j * 0.022))), s = Math.max(2, (9 - j) * r * 0.06 * pj2.s);
+        ctx.globalAlpha = (1 - j / 9) * 0.8; ctx.fillStyle = j % 2 ? HY.pink : HY.cyan;
+        ctx.fillRect(Math.round(pj2.x / 3) * 3 - s / 2, Math.round(pj2.y / 3) * 3 - s / 2, s, s);
+      }
+      ctx.globalAlpha = 1;
+      drawMissile3(ctx, sc.cam, pw, norm3(sub3(qw, pw)), (r * 0.27) / sc.k, tl, m[1], red2);
+    }
+    const ia = ageOf(tl, m[2], sc.L);
+    if (ia < 1.8) missileHit(ctx, x, sc.st.gy(x), ia, m[2] * 13, r * 0.95, sc);
+  }
+  // the EMP Pulse's charge round the head H1 (buildP3): five bolts closing in and its glow, at charge c
+  function empCharge(ctx, H1, c, tl, red2) {
+    for (let q = 0; q < 5; q++) {
+      const bt = red2 ? q : tl * 7 + q * 9, a0 = (q * TAU) / 5 + tl * (red2 ? 0.4 : 2);
+      const rr = H1.hs * (30 - 14 * c);
+      bolt(ctx, H1.x + Math.cos(a0) * rr, H1.y + Math.sin(a0) * rr * 0.8, H1.x + Math.cos(a0) * H1.hs * 6, H1.y + Math.sin(a0) * H1.hs * 5, bt, 5, H1.hs * 2.5, 1.6, 0.4 + 0.6 * c, 'rgba(62,240,255,1)', HY.cyanHot);
+    }
+    glow(ctx, H1.x, H1.y, H1.hs * (14 + 18 * c), CYAN, 0.25 + 0.3 * c);
+  }
+  // the Laser Grid's beams (buildMega) from the Overlord's eight side heads (rig R) to the roof at bx(j, tl), for a
+  // grid gd = [lines shown, fire, sweep end, sweep direction] (art s); 0.25 s of fade after the sweep
+  const GRID_SIDE = [0, 1, 2, 3, 5, 6, 7, 8];
+  function gridBeams(ctx, sc, R, gd, bx, tl, red2) {
+    if (tl < gd[1] || tl > gd[2] + 0.25) return;
+    const st = sc.st, u = sc.u, kOv = sc.kOv;
+    const fa = (tl > gd[2] ? 1 - (tl - gd[2]) / 0.25 : clamp01((tl - gd[1]) / (red2 ? 0.45 : 0.08))) * (red2 ? 0.75 : 1);
+    GRID_SIDE.forEach((hi, j) => {
+      const m = R.heads[hi].mouth, x = bx(j, Math.min(tl, gd[2])), y = st.gy(x);
+      ctx.save(); ctx.lineCap = 'round'; ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = 0.35 * fa; ctx.strokeStyle = HY.pink; ctx.lineWidth = Math.max(5, kOv * 6);
+      ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(x, y); ctx.stroke();
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 0.95 * fa; ctx.strokeStyle = '#ffa8ea'; ctx.lineWidth = Math.max(1.6, kOv * 1.6);
+      ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(x, y); ctx.stroke();
+      ctx.restore();
+      glow(ctx, x, y - 2, u * 0.7, PINK, 0.55 * fa);
+      glow(ctx, m.x, m.y, u * 0.45, PINK, 0.6 * fa);
+      const n = Math.floor(tl * 10), a = tl * 10 - n;
+      burst(ctx, x, y, a / 10, n * 3 + j, aq(sc, 3), { a0: -2.7, a1: -0.4, sp: 90 * kOv, life: 0.12, g: 300 * kOv, cols: [HY.pinkHot, HY.cyanHot], shape: 'spark', size: 2 });
+      ctx.fillStyle = 'rgba(255,62,200,' + (0.5 * fa).toFixed(3) + ')'; ctx.fillRect(x - u * 0.35, y - 1.5, u * 0.7, 3);
+    });
+  }
+  // a spark snake's zap: its bolt from the mouth to the target and the glow where it lands
+  function zapBolt(ctx, x0, y0, x1, y1, seed, segs, jag, lw, gr, ga) {
+    bolt(ctx, x0, y0, x1, y1, seed, segs, jag, lw, 1, 'rgba(62,240,255,1)', HY.cyanHot);
+    glow(ctx, x1, y1, gr, CYAN, ga);
   }
   // a soft shadow on whichever roof is under a thing in the air (none over a gap)
   function shadowOnRoof(ctx, sc, w, rad, a0) {
@@ -2854,8 +2917,7 @@
           const mout = drawSnakeAt(ctx, x, gy, u, sn.f, tl, { rear: moving ? 0.35 : ease((tl - sn.tArrive) / 0.4), slither: moving, lunge: zap, jaw: zap, charge: zap, travel: Math.abs(x - sn.xLand) / ms, reduced: red2 });
           if (sn.tZap > 0 && tl > sn.tZap && tl < sn.tZap + 0.35) {
             const tg = tankGeom(sc, R1, tl);
-            bolt(ctx, mout.mouth.x, mout.mouth.y, tg.x, tg.gy - r * 0.9, tl * 9, 7, u * 0.18, 2, 1, 'rgba(62,240,255,1)', HY.cyanHot);
-            glow(ctx, tg.x, tg.gy - r * 0.9, r * 1.6, CYAN, 0.5);
+            zapBolt(ctx, mout.mouth.x, mout.mouth.y, tg.x, tg.gy - r * 0.9, tl * 9, 7, u * 0.18, 2, r * 1.6, 0.5);
           }
         } else snakePop(ctx, x + sn.f * ms * 6, gy - ms * 14, tl - sn.tDie, sn.tDie * 7, ms, u);
       }
@@ -2927,13 +2989,7 @@
       });
       return rigOf(P, HYDRA);
     };
-    // missile path: launch -> loft toward the camera -> dive, a 3D cubic with a glitch wobble
-    const misPath = (m, f) => {
-      const R = sc.bossAt(m[1]), H = R.heads[m[0]], p0 = H.mouth.w, tg = groundW(sc, misX(m));
-      const p1 = add3(p0, [H.xf.a[0] * 26, 34, 40]), p2 = add3(tg, [0, 64, 26]);
-      const b = bez3(p0, p1, p2, tg, f), wob = Math.sin(f * 17 + m[1]) * 2.4 * (1 - f);
-      return [b[0] + wob, b[1], b[2]];
-    };
+    // missile path: launch -> loft toward the camera -> dive, a 3D cubic with a glitch wobble (misPath3)
     const weak = (tI) => sc.bossAt(tI).heads[1].core;
     const headT = (i) => (tI) => { const H = sc.bossAt(tI).heads[i]; const p = pjw(sc.cam, xfP(H.xf, [9, 5, 0])); return { x: p.x, y: p.y }; };
     addShot(sc, L1, 0.3, 1.1, headT(0), 'body', 14); addShot(sc, L1, 5.3, 1.25, bodyT(sc, 0.5), 'body', 12);
@@ -2948,17 +3004,12 @@
       markerStrip(ctx, emp.x0, emp.x1, st.gy, ageOf(tl, emp.t0, L) / 1.5, tl, red2, Math.max(5, r * 0.42));
       const R = sc.bossAt(tl), P = R.P;
       for (const H of R.heads) shadowOnRoof(ctx, sc, H.xf.o, 12 * H.xf.sc, 0.5);
-      for (const m of mis) { const a = ageOf(tl, m[1], L), T = m[2] - m[1]; if (a < T) shadowOnRoof(ctx, sc, misPath(m, a / T), 3, 0.35); }
+      for (const m of mis) misShadow(ctx, sc, m, misX(m), tl);
       drawSerpent(ctx, P, HYDRA, R);
       for (const tk of sc.tanks) drawTankAt(ctx, sc, tk, tl);
       const H1 = R.heads[1], c = chargeAt(tl);
       if (c > 0.02) {
-        for (let q = 0; q < 5; q++) {
-          const bt = red2 ? q : tl * 7 + q * 9, a0 = (q * TAU) / 5 + tl * (red2 ? 0.4 : 2);
-          const rr = H1.hs * (30 - 14 * c);
-          bolt(ctx, H1.x + Math.cos(a0) * rr, H1.y + Math.sin(a0) * rr * 0.8, H1.x + Math.cos(a0) * H1.hs * 6, H1.y + Math.sin(a0) * H1.hs * 5, bt, 5, H1.hs * 2.5, 1.6, 0.4 + 0.6 * c, 'rgba(62,240,255,1)', HY.cyanHot);
-        }
-        glow(ctx, H1.x, H1.y, H1.hs * (14 + 18 * c), CYAN, 0.25 + 0.3 * c);
+        empCharge(ctx, H1, c, tl, red2);
         if (tl > emp.t0 + 0.2 && tl < emp.t1) label(ctx, 'EMP', H1.x, H1.y - H1.hs * 30, Math.max(12, sc.px * 0.9), HY.cyanHot, 'center', 700);
       }
       const ea = ageOf(tl, emp.t1, L);
@@ -2968,19 +3019,8 @@
         if (a < dur) { const g = tankGeom(sc, tk, tl); empLock(ctx, g.x, g.gy, r, 1 - a / dur, tl, red2); }
       }
       for (const m of mis) {
-        const a = ageOf(tl, m[1], L), T = m[2] - m[1];
-        if (a < T) {
-          const f = a / T, pw = misPath(m, f), qw = misPath(m, Math.min(1, f + 0.015));
-          for (let j = 1; j <= 8; j++) {
-            const pj2 = pjw(sc.cam, misPath(m, Math.max(0, f - j * 0.022))), s = Math.max(2, (9 - j) * r * 0.06 * pj2.s);
-            ctx.globalAlpha = (1 - j / 9) * 0.8; ctx.fillStyle = j % 2 ? HY.pink : HY.cyan;
-            ctx.fillRect(Math.round(pj2.x / 3) * 3 - s / 2, Math.round(pj2.y / 3) * 3 - s / 2, s, s);
-          }
-          ctx.globalAlpha = 1;
-          drawMissile3(ctx, sc.cam, pw, norm3(sub3(qw, pw)), (r * 0.27) / k, tl, m[1], red2);
-        }
+        misFly(ctx, sc, m, misX(m), tl, red2);
         const ia = ageOf(tl, m[2], L);
-        if (ia < 1.8) missileHit(ctx, misX(m), st.gy(misX(m)), ia, m[2] * 13, r * 0.95);
         if (m[4] && ia < 1.1) popNum(ctx, '-30', tankX(m[4], tl), st.gy(tankX(m[4], tl)) - r * 2.6, ia, sc.px * 0.9, '#ff8a8a');
       }
       drawShots(ctx, sc, tl);
@@ -3012,8 +3052,7 @@
         const out = drawSnakeAt(ctx, x, gy, u, 1, tl, { rear: Math.max(0.3, rear), slither: tl < 1.7, lunge: zap, look, jaw: Math.max(zap, env(tl, 2.0, 2.6, 0.15, 0.2) * 0.6), charge: Math.max(zap, env(tl, 2.0, 2.6, 0.15, 0.2) * 0.5), travel: (x - w * 0.06) / ms, reduced: red });
         if (tl > 3.15 && tl < 3.5) {
           const tg = tankGeom(sc, T, tl);
-          bolt(ctx, out.mouth.x, out.mouth.y, tg.x - r * 0.4, tg.gy - r * 0.9, tl * 9, 9, u * 0.12, 2.4, 1, 'rgba(62,240,255,1)', HY.cyanHot);
-          glow(ctx, tg.x - r * 0.4, tg.gy - r * 0.9, r * 1.5, CYAN, 0.55);
+          zapBolt(ctx, out.mouth.x, out.mouth.y, tg.x - r * 0.4, tg.gy - r * 0.9, tl * 9, 9, u * 0.12, 2.4, r * 1.5, 0.55);
         }
       }
       let words = null;
@@ -3108,25 +3147,7 @@
       });
       drawOverlord(ctx, P);
       for (const tk of T) drawTankAt(ctx, sc, tk, tl);
-      grids.forEach((gd, gi) => {
-        if (tl < gd[1] || tl > gd[2] + 0.25) return;
-        const fa = (tl > gd[2] ? 1 - (tl - gd[2]) / 0.25 : clamp01((tl - gd[1]) / (red2 ? 0.45 : 0.08))) * (red2 ? 0.75 : 1);
-        sideIdx.forEach((hi, j) => {
-          const m = R.heads[hi].mouth, x = beamX(gi, j, Math.min(tl, gd[2])), y = st.gy(x);
-          ctx.save(); ctx.lineCap = 'round'; ctx.globalCompositeOperation = 'screen';
-          ctx.globalAlpha = 0.35 * fa; ctx.strokeStyle = HY.pink; ctx.lineWidth = Math.max(5, kOv * 6);
-          ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(x, y); ctx.stroke();
-          ctx.globalCompositeOperation = 'source-over';
-          ctx.globalAlpha = 0.95 * fa; ctx.strokeStyle = '#ffa8ea'; ctx.lineWidth = Math.max(1.6, kOv * 1.6);
-          ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(x, y); ctx.stroke();
-          ctx.restore();
-          glow(ctx, x, y - 2, u * 0.7, PINK, 0.55 * fa);
-          glow(ctx, m.x, m.y, u * 0.45, PINK, 0.6 * fa);
-          const n = Math.floor(tl * 10), a = tl * 10 - n;
-          burst(ctx, x, y, a / 10, n * 3 + j, 3, { a0: -2.7, a1: -0.4, sp: 90 * kOv, life: 0.12, g: 300 * kOv, cols: [HY.pinkHot, HY.cyanHot], shape: 'spark', size: 2 });
-          ctx.fillStyle = 'rgba(255,62,200,' + (0.5 * fa).toFixed(3) + ')'; ctx.fillRect(x - u * 0.35, y - 1.5, u * 0.7, 3);
-        });
-      });
+      grids.forEach((gd, gi) => gridBeams(ctx, sc, R, gd, (j, tt) => beamX(gi, j, tt), tl, red2));
       for (const [ht, tk] of hitsOf) { const a = ageOf(tl, ht, L); if (a < 1.1) popNum(ctx, '-22', tankX(tk, tl), st.gy(tankX(tk, tl)) - r * 2.4, a, sc.px * 0.9, '#ff8a8a'); }
       drawShots(ctx, sc, tl);
       drawShotImpacts(ctx, sc, tl, sc.px);
@@ -3441,8 +3462,8 @@
             ctx.restore();
             const pc = pjw(C2, c0);
             glow(ctx, pc.x, pc.y, rr * C2.k * 2.2, CYAN, (red ? 0.2 : 0.32) * env(la, 0, 0.7, 0.25, 0.4));
-            if (!red && la > 0) burst(ctx, pc.x, pc.y, la, pr.head * 13, 10, { a0: -2.9, a1: -0.25, sp: 80 * C2.k, life: 0.5, g: 260 * C2.k, cols: [HY.cyanHot, '#ffd86a', HY.pinkHot], shape: 'spark', size: 2 });
-            for (let k2 = 0; k2 < 2; k2++) { const ph = clamp01((la - 0.05 * k2) / 0.65); if (ph > 0 && ph < 1) puff(ctx, pc.x + (k2 - 0.5) * rr * C2.k, pc.y - ph * 18 * C2.k, (2 + ph * 7) * C2.k, pr.head + k2, (1 - ph) * 0.5, false); }
+            if (!red && la > 0) burst(ctx, pc.x, pc.y, la, pr.head * 13, nq(10, FQ), { a0: -2.9, a1: -0.25, sp: 80 * C2.k, life: 0.5, g: 260 * C2.k, cols: [HY.cyanHot, '#ffd86a', HY.pinkHot], shape: 'spark', size: 2 });
+            for (let k2 = 0, nP = nq(2, FQ); k2 < nP; k2++) { const ph = clamp01((la - 0.05 * k2) / 0.65); if (ph > 0 && ph < 1) puff(ctx, pc.x + (k2 - 0.5) * rr * C2.k, pc.y - ph * 18 * C2.k, (2 + ph * 7) * C2.k, pr.head + k2, (1 - ph) * 0.5, false); }
           } });
         }
         // the merge: a soft glow where two snake heads become one (slow, never a flash)
@@ -3532,11 +3553,13 @@
   }
   // fusion(ctx, w, h, t, o): one frame of the 6 s fusion (t clamped to 0..6), a full cinematic frame
   // including the arena (o.backdrop), the tanks, letterbox, captions and name card.
+  // (Plan C task C10, ruling C10-N12) the fusion's detail level while it draws: qOf(o) (o.cine, else o.quality)
+  let FQ = 2;
   function fusion(ctx, w, h, t, o) {
     o = o || {};
     const red = !!(o.reduced || o.reducedMotion);
     w = Math.max(40, w || 0); h = Math.max(20, h || 0); t = clamp(+t || 0, 0, FU_T);
-    const was = CALM; CALM = red;
+    const was = CALM, fq0 = FQ; CALM = red; FQ = qOf(o);
     const F = fuStage(w, h, Object.assign({}, o, { reduced: red }));
     F.hold = Math.max(0, +o.hold || 0);
     STG = F.st;
@@ -3586,7 +3609,7 @@
       ctx.restore();
       if (!game) fuOverlay(ctx, w, h, t, red);            // (P9) game mode: the game draws its own bars (fusionLetterbox)
       ctx.restore();
-    } finally { CALM = was; STG = null; }
+    } finally { CALM = was; FQ = fq0; STG = null; }
     if (playErr) throw playErr;
   }
 
@@ -3605,10 +3628,224 @@
     if (!mega) s.size = 'M';
     return s;
   }
+  // ======================================================================================
+  // THE BONE PASS (Plan C task C10, edit e; rulings C9-F4, C10-N4, C10-N13 1.8, A4, A5, A10, C10-N16). With s.pose
+  // (the QA pass-through above; the game's s.game pose, gameS) draw and drawMega answer a bone pass instead of
+  // drawing the body when s.qaPart or s.qaBone is set; the scene path draws as before.
+  //   s.qaPart 'body' | 'headL' | 'headM' | 'headR': only that part's bones (the part a bone id starts with:
+  //     public/wb/boss-script.js BONES.hydra) under the inverse of the part's C9-F4 frame (boss-script.js derive:
+  //     translate by -joint, rotate by -rot, scale by 1 / scale), or where it stands with s.qaWorld (the c10
+  //     coverage case); answers { qa: the frame {x, y, rot, scale}, near }.
+  //   s.qaBone: a bone id, drawn alone on ctx, or {boneId: ctx2d}, each bone named drawn on its own context from
+  //     one evaluation of the rig (the others drawn nowhere), in the world; answers { qa: {boneId: {m, w: null,
+  //     box}} (one id: its frame, or null when nothing of it is drawn), cam: {ox, oy, D, mn: 0.2, kz: 1}, near }.
+  // A bone's pixels are its pieces' silhouettes, flat and opaque (a hit volume is what a shell can strike): the
+  // coil's 42 tube pieces (body_tube00 at the tail tip: samples 2j to 2j + 2 of the 85, the outline strip
+  // tubePiece fills and the cross-section discs at its ends, qaDisc's), the collar ring (body_collar), each
+  // head's skull (its fangs, and its crest fins or its hood and horns ride it), its jaw (the upper fangs and the
+  // open throat ride it) and its neck's four pieces n0-n3
+  // (the neck's samples in quarters, both strands of a braided one; a flying head's stump), the right head's
+  // snapped fin (headR_finBroken: the base form from stage 2; the Overlord's head 2's rides its skull) and the
+  // halo's twelve segments (body_halo). Never a bone's: the glows, the thrusters, the weak spot's glint and
+  // brackets, the visor light, tethers, damage smoke, fires and sparks, the spire, its pad, the cables, the crown's
+  // trim, the halo's inner ring and gems, the neck fins and the stump's cap. Every head is drawn whole at every
+  // size (the far-head detail cut, H.hs < 1.05, never applies at the world's scale). m is the row-major 3 x 4
+  // matrix from the bone's local frame (world units at w = 1) to the camera's (X, Y, Z): X and Y the drawn offset
+  // from (ox, oy) in world units at w = 1, Z the depth (the camera's cz) in world units, the perspective
+  // w = D / max(0.2 D, D - Z) (pj's s); a rigid bone's local axes are its frame's unit axes, a stretched one's (a
+  // tube or neck piece: x along it from its first sample, z level across it, y = z x x) are scaled by its length
+  // and width over the rest pose's (qaRest). box [x0, y0, z0, x1, y1, z1] is the bone-local bounds of its mesh
+  // vertices and its tube samples' centres +- their drawn radius, with 2 world units of slack, and of nothing
+  // else (ruling C10-N16 (3)).
+  // ======================================================================================
+  const QA_U = [0, 0.25, 0.5, 0.75, 1], QA_NECK = { 16: [0, 4, 8, 12, 16], 18: [0, 5, 9, 14, 18] };
+  const QA_PARTS = ['body', 'headL', 'headM', 'headR'];
+  const qaNeckW = (CF, H, u) => { const m = H.braid && !H.off ? 1.05 : 1; return lerp(CF.neckW[0] * m, CF.neckW[1] * m, u); };
+  // the rest pose the stretched pieces are measured from: the body at its world origin, at t 0, unturned, every
+  // head home (boss-script.js restOf, the same pose)
+  const QA_REST = new Map();
+  function qaRest(CF) {
+    if (QA_REST.has(CF)) return QA_REST.get(CF);
+    const P = { x: 0, G: 0, k: 1, t: 0, yaw: 0, reduced: false, blend: 0, cab: null, heads: [] }, R = rigOf(P, CF), S = R.samples;
+    const tube = [];
+    for (let j = 0; j < 42; j++) { const a = S[2 * j], b = S[2 * j + 2]; tube.push({ L: Math.hypot(b.X - a.X, b.Y - a.Y, b.Z - a.Z), w: S[2 * j + 1].w }); }
+    const necks = R.heads.map((H) => {
+      const c = neckCtl(R, H);
+      return [0, 1, 2, 3].map((j) => { const a = bez3(c[0], c[1], c[2], c[3], QA_U[j]), b = bez3(c[0], c[1], c[2], c[3], QA_U[j + 1]); return { L: Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), w: qaNeckW(CF, H, (QA_U[j] + QA_U[j + 1]) / 2) }; });
+    });
+    const out = { tube, necks };
+    QA_REST.set(CF, out);
+    return out;
+  }
+  // a stretched piece's frame from design point a to b (rest length Lr, width ratio sw): {O, A, B, N}, design
+  // units a local unit times K
+  function qaStretch(a, b, Lr, sw) {
+    const d = sub3(b, a), L = Math.hypot(d[0], d[1], d[2]), X = norm3(d);
+    let Z = cross3(X, [0, 1, 0]);
+    if (Math.hypot(Z[0], Z[1], Z[2]) < 0.1) Z = cross3(X, [1, 0, 0]);
+    Z = norm3(Z);
+    return { O: a, A: mul3(X, L / Lr), B: mul3(cross3(Z, X), sw), N: mul3(Z, sw) };
+  }
+  const qaRigid = (xf) => ({ O: xf.o, A: xf.a, B: xf.b, N: xf.c });
+  // a tube's silhouette per sample, as tubePrep has it (its edge direction e, its radius r in px), its light left out;
+  // and, for a piece's ends, its 3D tangent t (design units, from the same neighbours) and its px a design unit
+  function qaPrep(pts, k) {
+    const n = pts.length;
+    let pex = 1, pey = 0;
+    for (let i = 0; i < n; i++) {
+      const p = pts[i], a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+      let tx = b.cx - a.cx, ty = b.cy - a.cy; const tz = b.cz - a.cz, tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl;
+      let ex = ty, ey = -tx; const el = Math.hypot(ex, ey);
+      if (el < 1e-3) { ex = pex; ey = pey; } else { ex /= el; ey /= el; }
+      pex = ex; pey = ey;
+      p.qex = ex; p.qey = ey; p.qr = Math.max(0.6, p.w * 0.5 * k * p.s);
+      p.qt = norm3([b.X - a.X, b.Y - a.Y, b.Z - a.Z]); p.qk = k * p.s;
+    }
+    return pts;
+  }
+  // A tube piece's end: its cross-section, the disc square to its 3D tangent at the strip's drawn radius,
+  // projected point by point. The art's strips end square to the screen, so a piece that turns into the depth
+  // would show the shell a shorter piece than its own 3D length (what the strip leaves out at one end its
+  // neighbour draws); with its two end discs the piece's pixels are the silhouette of its own 3D length, the
+  // same piece in its frame whichever way it turns (ruling C10-N17 (2)). The discs fall inside the tube the art
+  // draws, but at the free ends (the tail tip's 0.3 width, the rise's end inside the collar).
+  function qaDisc(g, C, p, rim, X, Y) {
+    const t = p.qt, e1 = norm3(cross3(t, Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), e2 = cross3(t, e1), rho = (p.qr + rim) / p.qk;
+    g.beginPath();
+    for (let q = 0; q < 24; q++) {
+      const an = (q / 24) * TAU, ca = Math.cos(an) * rho, sa = Math.sin(an) * rho;
+      const w = pjw(C, [p.X + e1[0] * ca + e2[0] * sa, p.Y + e1[1] * ca + e2[1] * sa, p.Z + e1[2] * ca + e2[2] * sa]);
+      q ? g.lineTo(X(w.x), Y(w.y)) : g.moveTo(X(w.x), Y(w.y));
+    }
+    g.closePath(); g.fill();
+  }
+  function qaPose(ctx, s, Q, mega, x, G, fe) {
+    const CF = mega ? OVER : HYDRA, P = copyPose(Q), R = rigOf(P, CF), C = R.C3, k = P.k, rest = qaRest(CF);
+    const stage = stageOf(P.hp == null ? 1 : P.hp), red = !!P.reduced, t = P.t, yaw = P.yaw || 0, K = fe * C.k;
+    // P's px to the drawn px: drawPose's transform about the ground point
+    const X = (v) => x + fe * (v - Q.x), Y = (v) => G + fe * (v - Q.G);
+    const tubeRim = Math.max(1, C.k * 0.9), B = {};
+    const bone = (id, fr) => (B[id] = { fr, items: [] });
+    const mesh = (b, part, xf, rimPx) => b.items.push({ mesh: part, xf, rim: rimPx == null ? Math.max(0.8, xf.sc * C.k * 0.55) : rimPx });
+    // the coil (bodySamples' 85 samples) and the collar ring
+    const S = qaPrep(R.samples, k);
+    for (let j = 0; j < 42; j++) {
+      const a = S[2 * j], b = S[2 * j + 2];
+      bone('body_tube' + String(j).padStart(2, '0'), qaStretch([a.X, a.Y, a.Z], [b.X, b.Y, b.Z], rest.tube[j].L, S[2 * j + 1].w / rest.tube[j].w)).items.push({ tube: S, i0: 2 * j, i1: 2 * j + 2 });
+    }
+    const colFr = { F: [Math.cos(-yaw), 0, Math.sin(-yaw)], U: [0, 1, 0], L: [0, 0, 0] }; colFr.L = cross3(colFr.F, colFr.U);
+    const colXF = XF(add3(R.C.w, [0, 0.6, 0]), colFr, CF.collarR);
+    mesh(bone('body_collar', qaRigid(colXF)), PART.collar, colXF, Math.max(1, k * 0.8));
+    // the heads, their jaws and necks (drawHead, drawSerpent's necks)
+    const names = mega ? ['body_h0', 'body_h1', 'body_h2', 'headL_', 'headM_', 'headR_', 'body_h6', 'body_h7', 'body_h8'] : ['headL_', 'headM_', 'headR_'];
+    for (const H of R.heads) {
+      const p = names[H.i], xf = H.xf, kind = H.hd.kind, jaw = clamp01(H.jaw), fang = Math.max(0.5, xf.sc * C.k * 0.25);
+      const sk = bone(p + 'skull', qaRigid(xf));
+      mesh(sk, PART.skull, xf); mesh(sk, PART.fangs, xf, fang);
+      if (kind === 'front') { mesh(sk, PART.hood, xf); for (const h of PART.horns) mesh(sk, h, xf); }
+      else for (let i = 0; i < 3; i++) {
+        if (i === 1 && stage >= 2 && H.i === 2) mesh(mega ? sk : bone('headR_finBroken', qaRigid(xf)), PART.finBroken, xf);
+        else mesh(sk, PART.fins[i], xf);
+      }
+      const hang = stage >= 3 && H.i === 0 ? 0.3 + (red ? 0 : 0.07 * Math.sin(t * 1.9)) : 0;
+      const jx = jawXF(xf, Math.max(jaw * 0.5, hang)), jb = bone(p + 'jaw', qaRigid(jx));
+      if (jaw > 0.02 || hang > 0) jb.items.push({ poly: [[-1, -1.2, 0], [12, -1.4, 0], [24, -0.6, 0]].map((q) => xfP(xf, q)).concat([[24, -1.2, 0], [12, -1.6, 0], [-1, -1.8, 0]].map((q) => xfP(jx, q))) });
+      mesh(jb, PART.jaw, jx); mesh(jb, PART.fangsUp, jx, fang);
+      const frac = H.off ? 0.42 : 1, nw = CF.neckW, braid = H.braid && !H.off;
+      const strands = braid ? braidSamples(C, R, H, frac, 18, nw[0] * 1.05, nw[1] * 1.05, 2.4, H.i * 0.9) : [neckSamples(C, R, H, frac, 16, nw[0], nw[1])];
+      for (const sd of strands) qaPrep(sd, k);
+      const c = neckCtl(R, H), cut = QA_NECK[braid ? 18 : 16];
+      for (let j = 0; j < 4; j++) {
+        const u0 = QA_U[j] * frac, u1 = QA_U[j + 1] * frac, r = rest.necks[H.i][j];
+        const nb = bone(p + 'n' + j, qaStretch(bez3(c[0], c[1], c[2], c[3], u0), bez3(c[0], c[1], c[2], c[3], u1), r.L, qaNeckW(CF, H, (u0 + u1) / 2) / r.w));
+        for (const sd of strands) nb.items.push({ tube: sd, i0: cut[j], i1: cut[j + 1] });
+      }
+    }
+    // the Overlord's halo: its twelve segments (drawHalo)
+    if (mega) {
+      const Hf = haloFrame(R), rot = (red ? 0.04 : 0.16) * t, hb = bone('body_halo', qaRigid(haloSegXF(Hf, 0, rot)));
+      for (let q = 0; q < 12; q++) mesh(hb, PART.haloSeg, haloSegXF(Hf, q, rot), Math.max(0.8, C.k * 0.7));
+    }
+    const near = yaw < 0 ? -1 : 1;
+    if (s.qaPart !== undefined) {
+      if (QA_PARTS.indexOf(s.qaPart) < 0) throw new RangeError('hydra qaPart: body, headL, headM or headR, not ' + String(s.qaPart));
+      const fr = qaFrame(R, mega, s.qaPart, X, Y);
+      ctx.save();
+      if (!s.qaWorld) { ctx.scale(1 / fr.scale, 1 / fr.scale); ctx.rotate(-fr.rot); ctx.translate(-fr.x, -fr.y); }
+      for (const id of Object.keys(B)) if (id.split('_')[0] === s.qaPart) qaPaint(ctx, C, B[id].items, X, Y, fe);
+      ctx.restore();
+      return { qa: fr, near };
+    }
+    const qb = s.qaBone, one = typeof qb === 'string', layers = one ? { [qb]: ctx } : qb;
+    if (!layers || typeof layers !== 'object') throw new TypeError('hydra qaBone: a bone id, or {boneId: ctx2d}');
+    const out = {};
+    for (const id of Object.keys(B)) {
+      const { fr, items } = B[id], cols = [fr.A, fr.B, fr.N], box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      // a point, padded by pad world units; or (t, a unit vector) the disc of radius pad square to t round it
+      const add = (w, pad, t) => {
+        const d = sub3(w, fr.O);
+        for (let i = 0; i < 3; i++) {
+          const cv = cols[i], l2 = dot3(cv, cv), l = (K * dot3(cv, d)) / l2, ct = t ? dot3(cv, t) / Math.sqrt(l2) : 0, e = (pad * Math.sqrt(Math.max(0, 1 - ct * ct))) / Math.sqrt(l2) + 2;
+          if (l - e < box[i]) box[i] = l - e; if (l + e > box[i + 3]) box[i + 3] = l + e;
+        }
+      };
+      for (const it of items) {
+        // a tube piece: its samples' cross-sections (the end discs qaDisc draws, and those between them)
+        if (it.tube) for (let i = it.i0; i <= it.i1; i++) { const q = it.tube[i]; add([q.X, q.Y, q.Z], (fe * (q.qr + tubeRim)) / q.s, q.qt); }
+        else if (it.poly) for (const w of it.poly) add(w, 0);
+        else { const V = it.mesh.V, a = it.xf.a, b = it.xf.b, cc = it.xf.c, o = it.xf.o, sc = it.xf.sc; for (let i = 0; i < V.length; i += 3) { const vx = V[i] * sc, vy = V[i + 1] * sc, vz = V[i + 2] * sc; add([o[0] + a[0] * vx + b[0] * vy + cc[0] * vz, o[1] + a[1] * vx + b[1] * vy + cc[1] * vz, o[2] + a[2] * vx + b[2] * vy + cc[2] * vz], 0); } }
+      }
+      out[id] = { m: qaM(C, K, fr), w: null, box };
+      if (layers[id]) qaPaint(layers[id], C, items, X, Y, fe);
+    }
+    return { qa: one ? out[qb] || null : out, cam: { ox: X(C.x), oy: G + fe * (C.G - Q.G) - C.yh * K, D: fe * C.D, mn: 0.2, kz: 1 }, near };
+  }
+  // the bone's matrix: the camera's rows (pj) on its axes, its origin's at K world units a design unit
+  function qaM(C, K, fr) {
+    const R1 = [C.oc, 0, C.os], R2 = [C.os * C.sp, C.cp, -C.oc * C.sp], R3 = [-C.os * C.cp, C.sp, C.oc * C.cp], O = fr.O, A = fr.A, Bv = fr.B, N = fr.N;
+    return [dot3(R1, A), dot3(R1, Bv), dot3(R1, N), K * dot3(R1, O), -dot3(R2, A), -dot3(R2, Bv), -dot3(R2, N), K * C.yh - K * dot3(R2, O), dot3(R3, A), dot3(R3, Bv), dot3(R3, N), K * dot3(R3, O)];
+  }
+  // a part's C9-F4 frame as drawn (boss-script.js derive): the body at the collar, turned to its up axis; a head at
+  // its origin, turned to its forward axis
+  function qaFrame(R, mega, part, X, Y) {
+    const C = R.C3;
+    let o, e, sc;
+    if (part === 'body') { const w = R.C.w; o = pj(C, w[0], w[1], w[2], {}); e = pj(C, w[0], w[1] + 1, w[2], {}); sc = o.s; }
+    else { const H = R.heads[(mega ? 3 : 0) + QA_PARTS.indexOf(part) - 1], f = xfP(H.xf, [1, 0, 0]); o = { x: H.x, y: H.y }; e = pjw(C, f); sc = H.s; }
+    return { x: X(o.x), y: Y(o.y), rot: Math.atan2(e.y - o.y, e.x - o.x), scale: sc };
+  }
+  // a bone's items, flat and opaque, at the drawn place (X, Y; widths x fe): a mesh's hull filled and stroked with
+  // its rim (drawPart's outline), a tube piece's outline strip (tubePiece's) and its end discs (qaDisc's), a polygon
+  function qaPaint(g, C, items, X, Y, fe) {
+    g.save();
+    g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.lineJoin = 'round'; g.fillStyle = HY.rim; g.strokeStyle = HY.rim;
+    const rim = Math.max(1, C.k * 0.9);
+    for (const it of items) {
+      g.beginPath();
+      if (it.tube) {
+        const pts = it.tube;
+        for (let i = it.i0; i <= it.i1; i++) { const p = pts[i], Rr = p.qr + rim; i === it.i0 ? g.moveTo(X(p.x - Rr * p.qex), Y(p.y + Rr * p.qey)) : g.lineTo(X(p.x - Rr * p.qex), Y(p.y + Rr * p.qey)); }
+        for (let i = it.i1; i >= it.i0; i--) { const p = pts[i], Rr = p.qr + rim; g.lineTo(X(p.x + Rr * p.qex), Y(p.y - Rr * p.qey)); }
+        g.closePath(); g.fill();
+        qaDisc(g, C, pts[it.i0], rim, X, Y); qaDisc(g, C, pts[it.i1], rim, X, Y);
+      } else if (it.poly) {
+        it.poly.forEach((w, i) => { const q = pjw(C, w); i ? g.lineTo(X(q.x), Y(q.y)) : g.moveTo(X(q.x), Y(q.y)); });
+        g.closePath(); g.fill();
+      } else {
+        hull(projPart(C, it.mesh, it.xf), HULL);
+        g.moveTo(X(HULL[0]), Y(HULL[1])); for (let i = 2; i < HULL.length; i += 2) g.lineTo(X(HULL[i]), Y(HULL[i + 1]));
+        g.closePath(); g.lineWidth = it.rim * 2 * fe; g.fill(); g.stroke();
+      }
+    }
+    g.restore();
+  }
+
   function drawPose(ctx, s, mega) {
     const P = s.pose, u = s.u || 40;
     const f = (mega ? (MEGA_TANKS * u) / OVER.top : (S_TANKS * u * (SIZE_MUL[s.size] || 1)) / HYDRA.top) / P.k;
     const x = s.x == null ? P.x : s.x, G = s.groundY == null ? P.G : s.groundY;
+    // (Plan C task C10, edit e) the bone pass (qaPose): the same placement, drawn point by point
+    if (s.qaPart !== undefined || s.qaBone !== undefined) return qaPose(ctx, s, P, mega, x, G, x !== P.x || G !== P.G || Math.abs(f - 1) > 1e-9 ? f : 1);
     ctx.save();
     try {
       // the probe's own values give f = 1 to within rounding: then nothing is transformed
@@ -3618,7 +3855,7 @@
   }
   function draw(ctx, s) {
     const was = CALM; CALM = !!(s && s.reduced);
-    try { drawBoss(ctx, s || {}); } finally { CALM = was; }
+    try { return drawBoss(ctx, s || {}); } finally { CALM = was; }
   }
   function drawBoss(ctx, s) {
     if (s.pose) return drawPose(ctx, s, false);           // QA pass-through (task P2): a scene's pose, see poseS
@@ -3796,7 +4033,12 @@
   const afxRead = () => { const m = globalThis.WB_ANIM_FX; AFX = m !== false; AFREE = AFX && m !== 'nofree'; AUB = m !== 'nounbraid'; };
   const kOf = (k) => (k > 0 ? (k < 1 ? +k : 1) : 0);
   const AQ = [0.35, 0.6, 1];
-  const qOf = (s) => (s.quality === 0 || s.quality === 1 ? s.quality : 2);
+  // (Plan C task C10, edit d; ruling C10-N5) s.cine, the cinema's detail level, wins over s.quality: 0.35 or less draws
+  // quality 0, 0.6 or less quality 1, more quality 2
+  const qOf = (s) => (typeof s.cine === 'number' ? (s.cine <= 0.35 ? 0 : s.cine <= 0.6 ? 1 : 2) : s.quality === 0 || s.quality === 1 ? s.quality : 2);
+  // (ruling C10-N5) QA tally, inert unless a QA page sets globalThis.WB_ANIM_TALLY to an array: each burst's drawn
+  // count is pushed as [count, 1]. Changes no pixel.
+  const tal = (r) => { const T = globalThis.WB_ANIM_TALLY; if (Array.isArray(T)) T.push([r, 1]); return r; };
   // the distance a speed of 1 covers while it falls linearly to 0 over d seconds
   const coast = (x, d) => { const a = clamp(x, 0, d); return a - (a * a) / (2 * d); };
   const A_G = 300;                                   // the parts' gravity, body units / s^2 (they land inside the 4 s)
@@ -3987,7 +4229,7 @@
     const m = Math.floor(live * AQ[q] + 1e-9);
     let d = 0;
     for (let i = 0; i < n && d < m; i++) { const a = age(i); if (a >= 0) { fn(i, a); d++; } }
-    return d;
+    return tal(d);
   }
 
   // ---- parts in flight ---------------------------------------------------------------------------------------------
@@ -4682,6 +4924,170 @@
     };
   }
 
+  // ======================================================================================
+  // THE GAME'S POSE (Plan C task C10, edit a; ruling C10-N2). With s.game the boss is drawn from the boss script:
+  // s.pose is public/wb/boss-script.js artPoseAt's module-shaped pose (t, x01, groundY01, face, yaw, act, phase,
+  // size (none in the mega form), mega, and pose: the scene's body pose at the world frame, size M's scale; the
+  // Overlord's own) and s.P the projection ({x(x01), y(y01), u}). The drawing side adds what the script's header
+  // says it adds: x = P.x(x01), groundY = P.y(groundY01), u (s.u, else P.u), and on a copy of the body pose hp
+  // (s.hp, default 1; the damage stage follows from it) and reduced (s.reduced); s.qaPart, s.qaWorld, s.qaBone,
+  // s.cine and s.quality pass through. The pose is then drawn as the QA pass-through draws a scene's (drawPose),
+  // placed and scaled about its ground point. Without s.game, s is drawn exactly as before.
+  // ======================================================================================
+  function gameS(s) {
+    if (!s || !s.game) return s;
+    const a = s.pose, P = s.P;
+    if (!a || typeof a !== 'object' || !a.pose || typeof a.x01 !== 'number') throw new TypeError('hydra: s.game needs s.pose, the boss script\'s artPoseAt pose (with its x01 and pose)');
+    if (!P || typeof P.x !== 'function' || typeof P.y !== 'function') throw new TypeError('hydra: s.game needs s.P = {x(x01), y(y01), u}');
+    const u = s.u > 0 ? s.u : P.u;
+    if (!(u > 0)) throw new TypeError('hydra: s.game needs a tank height in px, s.u or s.P.u');
+    const o = {};
+    for (const k of Object.keys(a)) if (k !== 'x01' && k !== 'groundY01' && k !== 'pose') o[k] = a[k];
+    o.x = P.x(a.x01); o.groundY = P.y(a.groundY01); o.u = u;
+    o.hp = typeof s.hp === 'number' ? s.hp : 1;
+    o.reduced = !!s.reduced;
+    o.pose = Object.assign({}, a.pose, { hp: o.hp, reduced: o.reduced });
+    for (const k of ['qaPart', 'qaWorld', 'qaBone', 'cine', 'quality']) if (s[k] !== undefined) o[k] = s[k];
+    return o;
+  }
+  // the weak spot's core (rigOf's H.core) where draw / drawMega draw it: {x, y, r} in px, r the circle round the
+  // gold diamond (CORE_PTS: 5.4 to 13.8 along the head, half its length) at the head's own scale
+  const CORE_R = (13.8 - 5.4) / 2;
+  function coreAt(s, mega) {
+    const A = startOf(s || {}, mega), R = rigOf(A.P, A.CF), H = R.heads[mega ? 4 : 1], tr = A.tr, fe = tr ? tr.f : 1;
+    return tr ? { x: tr.x + (H.core.x - tr.x0) * fe, y: tr.G + (H.core.y - tr.G0) * fe, r: CORE_R * H.hs * fe } : { x: H.core.x, y: H.core.y, r: CORE_R * H.hs };
+  }
+
+  // ======================================================================================
+  // THE ATTACKS (Plan C task C10, edit c; ruling C10-N1): attacks[weaponId].draw(ctx, a, k, P) draws the AttackRecord
+  // a, k seconds after a.t0, through P = { x(x01), y(y01), u, ground(x01) -> y01, from, layer: 'back' | 'front',
+  // reduced, quality }: x01 / y01 fractions of the fight's frame (WB_FX .. WB_FX + WB_FW by WB_H world units,
+  // public/wb/wb-const.js), u one tank height in px, from the boss's module-shaped pose (artPoseAt) at a.t0 + release
+  // x (impactAt - t0) (attacks[id].release), 'back' drawn before the boss and 'front' after it. Optional: P.at(kk),
+  // the boss's module-shaped pose kk s after t0, for what leaves the heads as they move (without it, from P.from).
+  // minion_spark_snake's P.from is the spark snake's {x01, face}. The heads are placed as draw / drawMega place the
+  // body through the same P (placeP), so what leaves a mouth lines up with the body drawn. Markers, damage numbers,
+  // the EMP label and lock, callouts, shake and flash are not drawn here: C12 draws its own. P.quality 2 | 1 | 0
+  // (default 2; ruling C10-N11) thins each burst of particles to nq(n, quality) (aq): the darts' and the missiles'
+  // impact sparks, chips, blocks and puffs, the pulse's ground sparks, the beams' sparks. The darts, missiles,
+  // trails, rings, beams and bolts are the attacks themselves, never thinned. The approved scene() draws every
+  // weapon through these same pieces (drawSalvos, misShadow / misFly, empCharge / empBlast, gridBeams, zapBolt)
+  // with its own placements and times, so its frames are the frames it drew before. Here the placements are
+  // DERIVED from the record (each rule marked below) and the art's own times are scaled into [t0, impactAt] as the
+  // boss script scales the body's (ruling C9-F2): art time T = k off / Tk up to the impact (Tk = (impactAt - t0) /
+  // 1000, off the art's impact time from the beat's start), then at the art's own speed.
+  // ======================================================================================
+  const WFX = 18900, WFW = 12000;                      // public/wb/wb-const.js WB_FX, WB_FW
+  const mx01 = (wx) => (wx - WFX) / WFW;
+  // a module-shaped pose placed in P's px as drawPose places it (scaled by f about its ground point), as a pose: the
+  // cable run's wave keeps its phase
+  function placeP(a, P) {
+    const Q = a.pose, mega = !!a.mega, u = P.u, x = P.x(a.x01), G = P.y(a.groundY01);
+    const f = (mega ? (MEGA_TANKS * u) / OVER.top : (S_TANKS * u * (SIZE_MUL[a.size] || 1)) / HYDRA.top) / Q.k;
+    const X = (v) => x + (v - Q.x) * f, Y = (v) => G + (v - Q.G) * f;
+    const cb = (c) => ({ ax: X(c.ax), ay: Y(c.ay), bx: X(c.bx), by: Y(c.by), sag: c.sag * f });
+    const out = copyPose(Q);
+    out.x = x; out.G = G; out.k = Q.k * f; out.reduced = !!P.reduced;
+    if (Q.cab) out.cab = Object.assign(cb(Q.cab), { xh: X(Q.cab.xh), dir: Q.cab.dir, L: Q.cab.L * f, lam: Q.cab.lam * f, slide: (Q.cab.slide || 0) * f + Q.x * f - x });
+    if (Q.cables) out.cables = Q.cables.map(cb);
+    if (Q.camO) out.camO = { kRef: Q.camO.kRef * f };
+    return rigOf(out, mega ? OVER : HYDRA);
+  }
+  // the attacks' W: the scenes' sc in shape (st.gy, u, r, k, kOv, cam, L, bossAt) for the record at k, and tl, its
+  // art time
+  function atkW(ctx, a, k, P, off, boss) {
+    if (!a || typeof a !== 'object') throw new TypeError('hydra attacks: a is an AttackRecord');
+    if (!P || typeof P.x !== 'function' || typeof P.y !== 'function' || !(P.u > 0) || typeof P.ground !== 'function') throw new TypeError('hydra attacks: P = {x(x01), y(y01), u, ground(x01), from, layer}');
+    if (P.layer !== 'back' && P.layer !== 'front') throw new TypeError('hydra attacks: P.layer is \'back\' or \'front\', not ' + String(P.layer));
+    const w = P.x(1) - P.x(0), Tk = (a.impactAt - a.t0) / 1000;
+    const W = { u: P.u, r: P.u / 1.59, L: 1e6, red: !!P.reduced, q: P.quality === 0 || P.quality === 1 ? P.quality : 2, st: { gy: (sx) => P.y(P.ground((sx - P.x(0)) / w)) } };
+    W.tl = !(Tk > 0) ? k : k <= Tk ? (k * off) / Tk : off + (k - Tk);
+    if (!boss) return W;
+    if (!P.from || typeof P.from !== 'object' || !P.from.pose) throw new TypeError(`hydra ${a.weapon}: P.from, the boss's artPoseAt pose at release`);
+    const kOf = (tt) => (!(Tk > 0) ? tt : tt <= off ? (tt * Tk) / off : Tk + (tt - off));
+    const R0 = placeP(P.from, P), at = typeof P.at === 'function' ? P.at : null;
+    W.from = P.from; W.cam = R0.C3; W.k = W.kOv = R0.C3.k;
+    W.bossAt = (tt) => (at ? placeP(at(kOf(tt)), P) : R0);
+    return W;
+  }
+  const markerOf = (a, kind, id) => {
+    const m = (a.markers || []).find((q) => q && q.k === kind);
+    if (!m) throw new RangeError(`hydra ${id}: record ${a.id} has no ${kind} marker`);
+    return m;
+  };
+  // ---- neon_darts (viewP1, viewP2): three darts, the first landing 1.5 s after its strip shows, each 0.42 s in
+  // flight, 0.12 s apart (addSalvo) ----
+  const DARTS = { off: 1.5, flight: 0.42 };
+  function drawDarts(ctx, a, k, P) {
+    const W = atkW(ctx, a, k, P, DARTS.off, true);
+    if (P.layer !== 'front') return;
+    const st = markerOf(a, 'strip', 'neon_darts'), fr = W.from, mid = mx01((st.x0 + st.x1) / 2);
+    // DERIVED (the boss script's beat): phase 1 fires the side head on the strip's side; phase 2 the near head as
+    // the run faces (the left head facing right); the Overlord its heads 3 / 5 on the strip's side
+    const h = fr.mega ? (mid < fr.x01 ? 3 : 5) : fr.phase === 2 ? ((fr.yaw || 0) >= 0 ? 0 : 2) : mid < fr.x01 ? 0 : 2;
+    W.salvos = [{ headIdx: h, tImpact: DARTS.off, x0: P.x(mx01(Math.min(st.x0, st.x1))), x1: P.x(mx01(Math.max(st.x0, st.x1))), n: 3, flight: DARTS.flight, gap: 0.12 }];
+    drawSalvos(ctx, W, W.tl, 'front', W.red);
+  }
+  // ---- glitch_missiles (viewP3): launched 0.45 and 0.8 s into the beat; DERIVED: every circle's missile lands at
+  // the impact, 2.35 s in (the art's first lands 1.9 s after its launch), from the side head on its side (the
+  // Overlord's 3 / 5) ----
+  const MIS = { launch: [0.45, 0.8], land: 2.35 };
+  function drawMissiles(ctx, a, k, P) {
+    const W = atkW(ctx, a, k, P, MIS.land, true), fr = W.from;
+    const cs = (a.markers || []).filter((m) => m && m.k === 'circle');
+    if (!cs.length) throw new RangeError(`hydra glitch_missiles: record ${a.id} has no circle marker`);
+    cs.forEach((c, i) => {
+      const x = P.x(mx01(c.x)), m = [(mx01(c.x) < fr.x01 ? 0 : 2) + (fr.mega ? 3 : 0), MIS.launch[i % 2], MIS.land];
+      if (P.layer === 'back') misShadow(ctx, W, m, x, W.tl); else misFly(ctx, W, m, x, W.tl, W.red);
+    });
+  }
+  // ---- emp_pulse (viewP3): the middle head charges 1.5 s (the Overlord's head 4; DERIVED), then the pulse runs
+  // out along the strip ----
+  const EMP_OFF = 1.5;
+  function drawEmp(ctx, a, k, P) {
+    const W = atkW(ctx, a, k, P, EMP_OFF, true);
+    if (P.layer !== 'front') return;
+    const st = markerOf(a, 'strip', 'emp_pulse'), emp = { x0: P.x(mx01(Math.min(st.x0, st.x1))), x1: P.x(mx01(Math.max(st.x0, st.x1))) };
+    const H1 = W.bossAt(W.tl).heads[W.from.mega ? 4 : 1], c = env(W.tl, 0, EMP_OFF + 0.15, 1.5, 0.15);
+    if (c > 0.02) empCharge(ctx, H1, c, W.tl, W.red);
+    const ea = ageOf(W.tl, EMP_OFF, W.L);
+    if (ea < 0.9) empBlast(ctx, W, H1, emp, ea, W.tl, W.red);
+  }
+  // ---- laser_grid (viewMega): the beams fire 1.5 s after the lines show and sweep 1.6 s; DERIVED: beam j along
+  // line j mod n, from its first end to its last ----
+  const GRID = [0, 1.5, 3.1, 1];
+  function drawGrid(ctx, a, k, P) {
+    const W = atkW(ctx, a, k, P, GRID[1], true);
+    if (P.layer !== 'front') return;
+    if (!W.from.mega) throw new TypeError('hydra laser_grid: P.from is the Overlord\'s pose (the mega form)');
+    const lines = (a.markers || []).filter((m) => m && m.k === 'line');
+    if (!lines.length) throw new RangeError(`hydra laser_grid: record ${a.id} has no line marker`);
+    const bx = (j, tt) => { const Ln = lines[j % lines.length]; return P.x(mx01(lerp(Ln.x0, Ln.x1, ease((tt - GRID[1]) / (GRID[2] - GRID[1]))))); };
+    gridBeams(ctx, W, W.bossAt(W.tl), GRID, bx, W.tl, W.red);
+  }
+  // ---- minion_spark_snake (viewMinion): its bolt from 0.3 s, for 0.35 s; DERIVED: from its mouth reared as the
+  // minion view rears it (8 and 18 snake units ahead and up) to the strip's middle, else 3 tank heights ahead, at
+  // the tank's height ----
+  const ZAP = { off: 0.3, len: 0.35 };
+  function drawZap(ctx, a, k, P) {
+    const W = atkW(ctx, a, k, P, ZAP.off, false), m = P.from;
+    if (P.layer !== 'front') return;
+    if (!m || typeof m.x01 !== 'number') throw new TypeError('hydra minion_spark_snake: P.from is the spark snake\'s {x01, face}');
+    if (!(W.tl > ZAP.off && W.tl < ZAP.off + ZAP.len)) return;
+    const u = W.u, r = W.r, ms = (0.95 * u) / SNK_H, face = m.face === -1 ? -1 : 1, x = P.x(m.x01), gy = W.st.gy(x);
+    const st = (a.markers || []).find((q) => q && q.k === 'strip'), tx = st ? P.x(mx01((st.x0 + st.x1) / 2)) : x + face * 3 * u;
+    zapBolt(ctx, x + face * ms * 8, gy - ms * 18, tx, W.st.gy(tx) - r * 0.9, W.tl * 9, 9, u * 0.12, 2.4, r * 1.5, 0.55);
+  }
+  // each drawn calm (the module's reduced motion) as P.reduced asks
+  const calm = (f) => (ctx, a, k, P) => { const was = CALM; CALM = !!(P && P.reduced); try { return f(ctx, a, k, P); } finally { CALM = was; } };
+  const ATTACKS = {
+    neon_darts: { release: (DARTS.off - DARTS.flight) / DARTS.off, draw: calm(drawDarts) },
+    glitch_missiles: { release: MIS.launch[0] / MIS.land, draw: calm(drawMissiles) },
+    emp_pulse: { release: 1, draw: calm(drawEmp) },
+    laser_grid: { release: 1, draw: calm(drawGrid) },
+    minion_spark_snake: { release: 0, draw: calm(drawZap) },
+  };
+
   const BOSS = {
     id: 'hydra', name: 'NEON HYDRA', level: 3, word: 'BRUTAL', arena: 'skyline',
     weakSpot: 'The middle head\'s gold core: a glowing diamond set in its brow between the two cyan visors, framed by the cobra hood (double damage). In phase 3 it flies loose and charges up to EMP, so it glows brighter but moves.',
@@ -4728,9 +5134,13 @@
       { range: '33-10%', look: 'A coil section blown open with glowing ribs, the right head\'s visor cracked and a crest fin snapped, the cobra hood torn; thin smoke from three spots and small fires that come and go.' },
       { range: 'under 10%', look: 'Critical: the neon and the visors dip and stutter, the left jaw hangs loose, sparks everywhere.' },
     ],
-    draw, drawMinion, drawMega, scene, fusion, fusionLetterbox,
+    // (Plan C task C10, edit a) with s.game, s.pose and s.P: the boss script's pose, converted by gameS
+    draw: (ctx, s) => draw(ctx, gameS(s)), drawMinion, drawMega: (ctx, s) => drawMega(ctx, gameS(s)), scene, fusion, fusionLetterbox,
+    coreAt: (s) => coreAt(gameS(s), false), coreAtMega: (s) => coreAt(gameS(s), true),
     // the entrance, the Victory finale and the escape (Plan P task P14)
-    entrance: qaBld(entrance), finale: qaBld(finale), escape: qaBld(escape), animBounds, entranceLength: 3, finaleLength: 4, escapeLength: 3,
+    entrance: qaBld((ctx, s, k) => entrance(ctx, gameS(s), k)), finale: qaBld((ctx, s, k) => finale(ctx, gameS(s), k)), escape: qaBld((ctx, s, k) => escape(ctx, gameS(s), k)), animBounds,
+    // (Plan C task C10, edit c) attacks[weaponId] = { release, draw(ctx, a, k, P) }, the server's weapon ids
+    attacks: ATTACKS, entranceLength: 3, finaleLength: 4, escapeLength: 3,
     entranceBeats, finaleBeats, finaleBeatsMega, escapeBeats, escapeBeatsMega,
     // extras for the assembler / QA (not part of the contract)
     views: VIEWS, fusionLength: FU_T,

@@ -31,7 +31,11 @@
 // same pixels for the same drawing on every run). A frame is compared only once
 // it is settled (ruling P3-M1: drawn again until tileStats().waiting is 0).
 // WB_RENDER_ONLY=c8 runs one block, and WB_RENDER_CASE=<words> only the cases
-// whose names contain them (for a fault injection's quick run). Exit 3 = SKIP
+// whose names contain them (for a fault injection's quick run). The c10 block runs
+// per boss (ruling C10-N20 (6)): c10-<boss> is that boss's cases, c10-file the
+// whole tree's (the frozen bosses' bytes, run-all.sh's blocks, hitshapes --check,
+// Z_MIN), c10 all of them; test/run-all.sh runs c8 and each c10 block in a
+// process of its own. Exit 3 = SKIP
 // when Chrome is absent (the node checks have run by then; a failure among
 // them still exits 1).
 import assert from 'node:assert/strict';
@@ -221,7 +225,16 @@ if (want('c8')) {
 // Bosses join C10_PORTED as their port lands (C10a Cratermaw; C10b-e the other four); until
 // then their game copy must be the hand-off's bytes.
 const C10_ALL = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
-const C10_PORTED = ['cratermaw', 'scorpion'];
+const C10_PORTED = ['cratermaw', 'scorpion', 'hydra'];
+// the bosses this run checks, and whether it runs the c10-file cases (WB_RENDER_ONLY above): one run of every
+// c10 case, three bosses, took 629 s of the 900 s watchdog (C10c), over two-thirds, so the block is split per
+// boss (ruling C10-N20 (6); the watchdog is never raised)
+const C10_RUN = C10_PORTED.filter((id) => want('c10') || want('c10-' + id));
+const C10_FILE = want('c10') || want('c10-file');
+{
+  const blocks = ['c8', 'c10', 'c10-file', ...C10_PORTED.map((id) => 'c10-' + id)], bad = ONLY.filter((k) => !blocks.includes(k));
+  if (bad.length) { console.error(`FAIL WB_RENDER_ONLY names no block: ${bad.join(', ')} (the blocks: ${blocks.join(', ')})`); process.exit(1); }
+}
 // the bosses the art clips at a ground line while they sink (ruling C10-N13 1.2: Cratermaw's burrow alone)
 const SINKS = ['cratermaw'];
 // The cinema's bottom (C10a review finding, open for the controller's ruling): bossFraming keeps the
@@ -244,11 +257,17 @@ const C10_BOTTOM = {
     'finale L 750x238': 2, 'finale L 874x402': 4,
     'escape L 750x238': 27, 'escape L 874x402': 45, 'escape L 667x375': 42,
   },
+  // measured over C10-N10's full sweep (C10c: the finale and the escape from each of the 4,274 fight samples'
+  // poses, and the entrances; at all three views): one cell, from one start, C10_BOTTOM_AT's. Removed by C15
+  hydra: {
+    'finale L 750x238': 11,
+  },
 };
 // the full sweep's start poses that reach a pinned cell, which the c10 cinema case measures too (so no pin is
 // stale for want of its pose): [the sample's src, its clock in ms, the size drawn, the kinds]
 const C10_BOTTOM_AT = {
   scorpion: [['fuzz 23', 1055601, 'L', ['finale', 'escape']]],
+  hydra: [['fuzz 23', 1078601, 'L', ['finale']]],
 };
 // the hand-off record's sha1s (.superpowers/sdd3/wb-preview/shared/handoff.json, approved
 // 2026-11-12): the frozen copies must be exactly these bytes
@@ -289,24 +308,34 @@ function c10Fight(boss, weapon) {
   recs.push({ kind: 'atk', a: locked });
   return { recs, a: locked };
 }
-if (want('c10')) {
-  await t('c10 the frozen bosses are the hand-off\'s bytes', () => {
+if (C10_FILE || C10_RUN.length) {
+  if (C10_FILE) await t('c10 the frozen bosses are the hand-off\'s bytes', () => {
     for (const id of C10_ALL) {
       assert.equal(sha1(`test/fixtures/wb-approved/boss-${id}.js`), C10_SHA1[id], `test/fixtures/wb-approved/boss-${id}.js is not the approved hand-off's bytes`);
       if (!C10_PORTED.includes(id)) assert.equal(sha1(`public/wb/art/boss-${id}.js`), C10_SHA1[id], `public/wb/art/boss-${id}.js changed before its port (C10b-e)`);
     }
   });
 
-  await t('c10 the ported bosses record no poses (WB_POSE_PROBE removed)', () => {
-    for (const id of C10_PORTED) {
+  if (C10_FILE) await t('c10 test/run-all.sh runs every block', () => {
+    // ruling C10-N20 (6): c8 and each c10 block in a process of its own; a ported boss's block that
+    // run-all.sh does not name would never run in the suite
+    const sh = readFileSync(join(ROOT, 'test/run-all.sh'), 'utf8');
+    const m = sh.match(/^ *for b in ([\w -]+); do\n *run "wb_render_\$\{b\/\/-\/_\}" env WB_RENDER_ONLY="\$b" node test\/wb_render\.mjs\n *done$/m);
+    assert.ok(m, 'test/run-all.sh has no per-block wb_render loop');
+    assert.deepEqual(m[1].trim().split(/ +/), ['c8', 'c10-file', ...C10_PORTED.map((id) => 'c10-' + id)], 'test/run-all.sh: the wb_render blocks');
+    assert.equal((sh.match(/test\/wb_render\.mjs/g) || []).length, 1, 'test/run-all.sh runs test/wb_render.mjs outside its per-block loop');
+  });
+
+  if (C10_RUN.length) await t('c10 the ported bosses record no poses (WB_POSE_PROBE removed)', () => {
+    for (const id of C10_RUN) {
       // edit f: the preview's pose probe pushed every pose the boss drew; the game copy pushes none
       const n = (readFileSync(join(ROOT, `public/wb/art/boss-${id}.js`), 'utf8').match(/WB_POSE_PROBE\s*\.\s*push|WB_POSE_PROBE\s*\[/g) || []).length;
       assert.equal(n, 0, `public/wb/art/boss-${id}.js still records poses into WB_POSE_PROBE (${n} places; edit f)`);
     }
   });
 
-  await t('c10 attacks are keyed by the server\'s weapon ids', () => {
-    for (const id of C10_PORTED) {
+  if (C10_RUN.length) await t('c10 attacks are keyed by the server\'s weapon ids', () => {
+    for (const id of C10_RUN) {
       const B = classic([`public/wb/art/boss-${id}.js`]).WB_BOSSES[id], ids = weaponIds(id);
       assert.deepEqual(Object.keys(B.attacks).sort(), ids.slice().sort(), `${id}: attacks has ${Object.keys(B.attacks).join(', ')}, the server names ${ids.join(', ')}`);
       for (const w of ids) {
@@ -316,8 +345,8 @@ if (want('c10')) {
     }
   });
 
-  await t('c10 one flash request, at 2.8 s of the finale', () => {
-    for (const id of C10_PORTED) {
+  if (C10_RUN.length) await t('c10 one flash request, at 2.8 s of the finale', () => {
+    for (const id of C10_RUN) {
       const B = classic([`public/wb/art/boss-${id}.js`]).WB_BOSSES[id];
       for (const k of ['finaleBeats', 'finaleBeatsMega']) {
         const fl = B[k].filter((b) => b.flash > 0);
@@ -330,19 +359,26 @@ if (want('c10')) {
     }
   });
 
-  await t('c10 the hit volumes are BONES\'s shape', async () => {
+  if (C10_RUN.length) await t('c10 the hit volumes are BONES\'s shape', async () => {
     // ruling C10-N13 section 5: forms, parts and bones as BONES names them (in its order), each bone a list
     // of whole-number spheres x, y, z, r with r > 0 (z 0 on a plate); every part of every form has a bone
     // with spheres (A8); the bosses are the ported ones; a boss's volumes at most CAP_BYTES; the service
-    // worker never precaches the file
+    // worker never precaches the file. After the forms, the reach bounds (ruling C10-N19 (2)): per form
+    // {all, [part]} in PARTS order, each a whole number of world units above 0
     const HS = await import('../tools/worldboss/hitshapes.mjs');
     let HIT;
     try { ({ HIT } = await import('../public/wb/hit-volumes.js')); } catch (e) { throw new Error('public/wb/hit-volumes.js does not load: ' + e.message); }
     assert.deepEqual(HS.BOSS_IDS, C10_PORTED, 'hitshapes.mjs BOSS_IDS (boss-script.js BONES) is not the ported bosses');
     assert.deepEqual(Object.keys(HIT), C10_PORTED, 'hit-volumes.js: its bosses');
-    for (const id of C10_PORTED) {
+    for (const id of C10_RUN) {
       assert.deepEqual(Object.keys(BONES[id]), SCRIPT_PARTS[id], `${id}: BONES's parts are not the script's PARTS`);
-      assert.deepEqual(Object.keys(HIT[id]), HS.FORMS, `${id}: the forms`);
+      assert.deepEqual(Object.keys(HIT[id]), [...HS.FORMS, 'reach'], `${id}: the forms, then the reach bounds`);
+      assert.deepEqual(Object.keys(HIT[id].reach), HS.FORMS, `${id}: the reach bounds' forms`);
+      for (const form of HS.FORMS) {
+        const R = HIT[id].reach[form];
+        assert.deepEqual(Object.keys(R), ['all', ...SCRIPT_PARTS[id]], `${id} ${form}: the reach bounds are all, then the parts`);
+        assert.ok(Object.values(R).every((v) => Number.isInteger(v) && v > 0), `${id} ${form}: a reach bound that is not a whole number above 0: ${JSON.stringify(R)}`);
+      }
       for (const form of HS.FORMS) {
         assert.deepEqual(Object.keys(HIT[id][form]), SCRIPT_PARTS[id], `${id} ${form}: the parts`);
         let n = 0;
@@ -364,8 +400,178 @@ if (want('c10')) {
       }
     }
     const bytes = HS.bossBytes(HIT);
-    for (const id of C10_PORTED) assert.ok(bytes[id] <= HS.CAP_BYTES, `${id}: ${bytes[id]} bytes of volumes (at most ${HS.CAP_BYTES})`);
+    for (const id of C10_RUN) assert.ok(bytes[id] <= HS.CAP_BYTES, `${id}: ${bytes[id]} bytes of volumes (at most ${HS.CAP_BYTES})`);
     assert.doesNotMatch(readFileSync(join(ROOT, 'public/sw.js'), 'utf8'), /hit-volumes/, 'public/sw.js names hit-volumes.js (never precached)');
+  });
+
+  if (C10_RUN.length) await t('c10 the reach bounds and the lazy frames change no answer', async () => {
+    // ruling C10-N19 (2): on a fuzz of 10^5 points a boss, every form and every damage stage it is seen at,
+    // most of them within 1 U of a circle, in fights none of the volumes or the bounds were made from
+    // (seeds PROOF_SEEDS), hitBoss's answer on a fresh pose for every point (the reach bounds, the part
+    // frames built as needed) is the full placement's on an eagerly built pose: the part and the weak spot,
+    // the first circle (part, bone, centre, radius) the point is inside, and the splash circles
+    // (bossCirclesAt) the same list. Ruling C10-N20 (5): the whole answer can hide a part bound too small
+    // where another part's circle answers first, so for every point and every part, whether the point is
+    // inside one of that part's circles through the bounded path is the full placement's, on these fights and
+    // on every pose the generator samples; at least half the points are drawn inside a placed circle
+    const HS = await import('../tools/worldboss/hitshapes.mjs');
+    const SCRIPT = await import('../public/wb/boss-script.js');
+    const { hitBoss, bossCirclesAt, placeSpheres } = await import('../public/wb/shot-state.js');
+    const { HIT } = await import('../public/wb/hit-volumes.js');
+    const PROOF_SEEDS = [3001, 3002, 3003, 3004, 3005, 3006], N = 100000, OPEN0 = 1000000;
+    let seed = 7;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    for (const id of C10_RUN) {
+      seed = 7 + 1000 * C10_PORTED.indexOf(id);   // each boss its own points, alone in its block or not
+      // the fights' poses, every stage each is seen at: a time, its art pose, its size and stage
+      const poses = [];
+      for (const sd of PROOF_SEEDS) {
+        const { recs, end } = HS.fuzzRecords(id, sd), s = createScript({ bossId: id, seed: 7, openAt: OPEN0 });
+        for (const r of recs) applyRecord(s, r);
+        for (let t = OPEN0 + ENTRANCE_MS + 31; t < end; t += 613) {
+          const p0 = SCRIPT.poseAt(s, t);
+          for (const [stage] of HS.stagesOf(id, p0.mega, p0.phase)) poses.push({ s, t, size: p0.size, stage });
+        }
+      }
+      const per = Math.ceil(N / poses.length), forms = {};
+      let n = 0, hits = 0, inside = 0, drawnIn = 0;
+      for (const q of poses) {
+        // the server's view of this fight at this stage: a fresh pose on every call
+        const fresh = (s, t) => SCRIPT.poseOfArt(id, artPoseAt(s, t), q.size, q.stage);
+        const view = { bossId: id, s: q.s, poseAt: fresh, weakSpotAt: SCRIPT.weakSpotAt, HIT };
+        const E = fresh(q.s, q.t);
+        E.bones;                                    // every frame built at once, before any is placed
+        const all = [];
+        if (!E.hidden) placeSpheres(view, E, 'full', (part, x, y, r, bone) => { all.push({ part, bone, x, y, r }); return false; });
+        const clipY = E.clip === null ? null : E.clip * WB_H;
+        const splash = E.hidden ? [] : all.filter((c) => clipY === null || c.y - c.r < clipY).map(({ part, x, y, r }) => ({ part, x, y, r, clipY }));
+        assert.deepEqual(bossCirclesAt(view, q.t), splash, `${id} t ${q.t} stage ${q.stage}: the splash circles`);
+        const ws = SCRIPT.weakSpotAt(q.s, q.t), wx = WB_FX + ws.x01 * WB_FW, wy = ws.y01 * WB_H, wr = ws.r01 * WB_H;
+        const form = E.mega ? 'mega' : E.size;
+        for (let k = 0; k < per; k++) {
+          let x, y;
+          if (all.length && k % 10) {
+            // a randomly chosen placed circle: seven points in ten inside it (ruling C10-N20 (5): at least half,
+            // hidden poses aside), two within 1 U of it; its centre plus up to its radius (and 1 U more)
+            const into = k % 10 >= 3;
+            const c = all[Math.floor(rnd() * all.length)], a = rnd() * 2 * Math.PI, d = rnd() * (into ? c.r : c.r + HS.U);
+            x = c.x + d * Math.cos(a); y = c.y + d * Math.sin(a);
+            if (into) drawnIn++;
+          } else { x = WB_FX + (rnd() * 1.4 - 0.2) * WB_FW; y = rnd() * WB_H; }
+          // the full answer: the first circle, in the volumes' order, the point is inside
+          const first = all.find((c) => (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y) <= c.r * c.r) || null;
+          const weak = (x - wx) * (x - wx) + (y - wy) * (y - wy) <= wr * wr;
+          const want = E.hidden || (clipY !== null && y > clipY) ? null : first ? { part: first.part, weak } : weak ? { part: null, weak: true } : null;
+          assert.deepEqual(hitBoss(view, x, y, q.t), want, `${id} t ${q.t} stage ${q.stage} (${x}, ${y}): hitBoss`);
+          let got = null;
+          placeSpheres(view, fresh(q.s, q.t), 'fast', (part, cx, cy, r, bone) => {
+            if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) return false;
+            got = { part, bone, x: cx, y: cy, r };
+            return true;
+          }, { x, y });
+          assert.deepEqual(E.hidden ? null : got, first, `${id} t ${q.t} stage ${q.stage} (${x}, ${y}): the first circle`);
+          if (!E.hidden) {
+            // per part (ruling C10-N20 (5)): through the bounded path (a fresh pose, every circle the bounds leave
+            // visited, none answered) the point is inside one of a part's circles just when it is in the full
+            // placement, for every part, so a part bound too small fails even where another part overlaps it
+            const via = new Set();
+            placeSpheres(view, fresh(q.s, q.t), 'part', (part, cx, cy, r) => {
+              if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) via.add(part);
+              return false;
+            }, { x, y });
+            for (const part of Object.keys(HIT[id][form])) {
+              const inPart = all.some((c) => c.part === part && (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y) <= c.r * c.r);
+              assert.equal(via.has(part), inPart, `${id} form ${form} t ${q.t} stage ${q.stage} (${x}, ${y}): inside part ${part}'s circles`);
+            }
+          }
+          n++; if (first) hits++; if (want) inside++;
+          forms[form] = (forms[form] || 0) + 1;
+        }
+      }
+      assert.ok(n >= N, `${id}: ${n} points`);
+      assert.ok(2 * drawnIn >= n, `${id}: only ${drawnIn} of ${n} points drawn inside a placed circle (at least half)`);
+      for (const f of HS.FORMS) assert.ok((forms[f] || 0) >= 2000, `${id}: only ${forms[f] || 0} points at form ${f}`);
+      console.log(`    c10 ${id}: ${n} points over ${poses.length} poses (${HS.FORMS.map((f) => `${f} ${forms[f]}`).join(', ')}), ${drawnIn} drawn inside a circle, ${hits} inside one, ${inside} hits: the answers, and each part's, are the full placement's`);
+      // each part's circles again over every pose the generator samples, at every damage stage it is seen at
+      // (ruling C10-N20 (5)): the poses the bounds were measured on, where each part reaches farthest, so a part
+      // bound cut below what its circles reach fails here even where no fight above reaches that far. Eight
+      // points a pose: six inside a randomly chosen placed circle, one within 1 U of one, one anywhere
+      const { out } = HS.samples(id), sv = { bossId: id, HIT };
+      let sn = 0, sIn = 0, sPoses = 0;
+      for (const sm of out) {
+        if (sm.hidden) continue;
+        for (const [stage] of HS.stagesOf(id, sm.mega, sm.phase)) {
+          const E = SCRIPT.poseOfArt(id, sm.a, sm.size, stage);
+          if (E.hidden) continue;
+          E.bones;
+          const all = [];
+          placeSpheres(sv, E, 'full', (part, x, y, r) => { all.push({ part, x, y, r }); return false; });
+          if (!all.length) continue;
+          const form = E.mega ? 'mega' : E.size, parts = Object.keys(HIT[id][form]);
+          sPoses++;
+          for (let k = 0; k < 8; k++) {
+            let x, y;
+            if (k) {
+              const c = all[Math.floor(rnd() * all.length)], a = rnd() * 2 * Math.PI, d = rnd() * (k >= 2 ? c.r : c.r + HS.U);
+              x = c.x + d * Math.cos(a); y = c.y + d * Math.sin(a);
+              if (k >= 2) sIn++;
+            } else { x = WB_FX + (rnd() * 1.4 - 0.2) * WB_FW; y = rnd() * WB_H; }
+            const via = new Set();
+            placeSpheres(sv, SCRIPT.poseOfArt(id, sm.a, sm.size, stage), 'part', (part, cx, cy, r) => {
+              if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) via.add(part);
+              return false;
+            }, { x, y });
+            for (const part of parts) {
+              const inPart = all.some((c) => c.part === part && (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y) <= c.r * c.r);
+              assert.equal(via.has(part), inPart, `${id} ${sm.src} form ${form} stage ${stage} (${x}, ${y}): inside part ${part}'s circles`);
+            }
+            sn++;
+          }
+        }
+      }
+      assert.ok(sPoses >= out.length / 2 && 2 * sIn >= sn, `${id}: ${sn} points over ${sPoses} sampled poses, ${sIn} drawn inside a circle`);
+      console.log(`    c10 ${id}: each part's circles, ${sn} points over ${sPoses} sampled poses (${sIn} drawn inside a circle): the bounded path's`);
+    }
+  });
+
+  if (C10_RUN.includes('hydra')) await t('c10 the Hydra\'s heads keep their jaws, fangs and fins in the fight', async () => {
+    // ruling C10-N19 (3): drawHead (boss-hydra.js) drops a head's closed jaw and its fangs when its H.hs is
+    // under 1.05, and a side head's crest fins under 0.7, pieces the hit volumes keep. The fight draws the
+    // boss script's pose (s.game): drawPose draws it at the world frame's scale and scales the canvas onto
+    // the screen, so H.hs is the world frame's whatever the screen. It is measured as the module computes
+    // it: the module's own source, run in a vm with the line that reads H.hs also recording it, every
+    // sample drawn as the fight draws it (the c10 page's P) at each of the spec's views and at 568 x 320.
+    const LOD = 'const small = H.hs < 1.05;';
+    const src = read('public/wb/art/boss-hydra.js');
+    assert.equal(src.split(LOD).length, 2, `boss-hydra.js reads its level of detail once, as '${LOD}'`);
+    const g = new Proxy(function () {}, { get: (o, k) => (k === Symbol.toPrimitive ? () => 0 : k === 'data' ? new Uint8ClampedArray(4) : g), set: () => true, apply: () => g });
+    const ctx = classic(['public/wb/art/wb-kit.js'], { document: { createElement: () => ({ getContext: () => g }) }, __HS: [] });
+    vm.runInContext(src.replace(LOD, 'const small = (__HS.push([H.i, H.hd.kind, H.hs]), H.hs < 1.05);'), ctx, { filename: 'boss-hydra.js (H.hs recorded)' });
+    const HS = await import('../tools/worldboss/hitshapes.mjs');
+    const B = ctx.WB_BOSSES.hydra, { out } = HS.samples('hydra');
+    for (const [vw, vh] of [...VIEWS, [568, 320]]) {
+      const P = { x: (x01) => x01 * vw, y: (y01) => y01 * vh, u: Math.min(0.08 * vh, 0.0368 * vw), ground: (x01) => groundY01(B.arena, x01) };
+      const min = {};
+      let n = 0;
+      for (const sm of out) {
+        if (sm.hidden) continue;
+        ctx.__HS.length = 0;
+        (sm.mega ? B.drawMega : B.draw)(g, { game: true, pose: sm.a, P });
+        assert.equal(ctx.__HS.length, sm.mega ? 9 : 3, `${vw}x${vh} ${sm.src}: ${ctx.__HS.length} heads drawn`);
+        for (const [i, kind, hs] of ctx.__HS) {
+          const k = `${sm.mega ? 'mega' : sm.size} head ${i} (${kind})`;
+          if (!(min[k] <= hs)) min[k] = hs;
+        }
+        n++;
+      }
+      assert.equal(Object.keys(min).length, 3 * 3 + 9, `${vw}x${vh}: every head of every form`);
+      for (const [k, v] of Object.entries(min)) {
+        assert.ok(v > 1.05, `${vw}x${vh} ${k}: H.hs ${v} draws it without its jaw and fangs`);
+        if (/side/.test(k)) assert.ok(v > 0.7, `${vw}x${vh} ${k}: H.hs ${v} draws it without its crest fins`);
+      }
+      const lo = Object.entries(min).sort((p, q) => p[1] - q[1])[0];
+      console.log(`    c10 hydra ${vw}x${vh}: ${n} samples, the smallest H.hs ${lo[1].toFixed(3)} (${lo[0]})`);
+    }
   });
 }
 
@@ -903,9 +1109,17 @@ function pageLib10(cfg) {
   // the script header's drawing-side rule (boss-script.js, ruling C10-N2), read here on its own. A
   // Cratermaw-shaped pose: x = x01 w, groundY = groundY01 h, u, alt x u, hp 1, reduced. The Scorpion's: its
   // root in boss units of the world camera, on the ground at the frame's middle; the camera is the module's
-  // own camFor of x = that point's x, groundY = its y, u (the header's cam), hp 1, reduced
+  // own camFor of x = that point's x, groundY = its y, u (the header's cam), hp 1, reduced. The Hydra's: a
+  // Cratermaw-shaped pose whose body pose (pose) carries hp 1 and reduced on a copy (drawPose reads them there)
   const conv = (id, a, P, red) => {
     const s = {};
+    if (id === 'hydra') {
+      for (const k of Object.keys(a)) if (k !== 'x01' && k !== 'groundY01' && k !== 'pose') s[k] = a[k];
+      s.x = P.x(a.x01); s.groundY = P.y(a.groundY01); s.u = P.u;
+      s.hp = 1; s.reduced = !!red;
+      s.pose = Object.assign({}, a.pose, { hp: 1, reduced: !!red });
+      return s;
+    }
     if (id === 'scorpion') {
       Object.assign(s, a);
       s.x = P.x(0.5); s.groundY = P.y(P.ground(0.5)); s.u = P.u;
@@ -1125,10 +1339,30 @@ function pageLib10(cfg) {
     return frames;
   };
   // Plan P's approved reduced-motion rule (P12 'reduced'): under s.reduced the union box of everything drawn
-  // over the animation stays inside the start pose's box (the landing pose's, for an entrance) grown by 0.5 u
+  // over the animation stays inside the start pose's box (the landing pose's, for an entrance) grown by 0.5 u.
+  // Every box is Plan P's key box (renderers.mjs keyBox, the rule the P12 check measured with; ruling C10-N17
+  // (4)): drawn over the magenta key #ff00ff, the bounds of the pixels that differ from it by more than 40 in a
+  // channel. A glow too faint to tell from the key is not drawn there, as the approved check saw it. (The rule
+  // is stated here, not loaded from renderers.mjs: the preview's tree is outside the repository.)
+  const keyBox = (w, h) => {
+    const d = data('game');
+    let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) {
+      let p = y * w * 4;
+      for (let x = 0; x < w; x++, p += 4) {
+        if (255 - d[p] > 40 || d[p + 1] > 40 || 255 - d[p + 2] > 40) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+    }
+    return x1 < 0 ? null : [x0, x1 + 1, y0, y1 + 1];
+  };
   L.reducedBox = (id, a, kind, fps) => {
     const B = Bof('game', id), w = 874, h = 402, P = PF(w, h, id), mx = 437, my = 402, cw = w + 2 * mx, ch = h + 2 * my, n = Math.round(B[kind + 'Length'] * fps);
-    const frame = (k) => { const g = ctxOf('game', cw, ch); g.setTransform(1, 0, 0, 1, mx, my); B[kind](g, { game: true, pose: a, P, reduced: true }, k); return bbox(cw, ch); };
+    const frame = (k) => {
+      const g = ctxOf('game', cw, ch);
+      g.fillStyle = '#ff00ff'; g.fillRect(0, 0, cw, ch);
+      g.setTransform(1, 0, 0, 1, mx, my); B[kind](g, { game: true, pose: a, P, reduced: true }, k);
+      return keyBox(cw, ch);
+    };
     const b0 = frame(kind === 'entrance' ? 1 : 0);
     let U = null;
     for (let f = 0; f <= n; f++) { const q = frame(f / n); if (q) U = U ? [Math.min(U[0], q[0]), Math.max(U[1], q[1]), Math.min(U[2], q[2]), Math.max(U[3], q[3])] : q; }
@@ -1242,7 +1476,7 @@ function pageLib10(cfg) {
   return true;
 }
 
-if (want('c10')) {
+if (C10_FILE || C10_RUN.length) {
   const srv = await startServer();
   const cdp = await openChrome();
   const ev = (expr) => cdp.ev(expr);
@@ -1250,19 +1484,19 @@ if (want('c10')) {
   const U = Math.min(0.08 * WB_H, 0.0368 * WB_FW);
   const HS = await import('../tools/worldboss/hitshapes.mjs');
   const fresh = async () => {
-    await artHarness(cdp, srv.port, { bosses: C10_PORTED, tank: true });
+    await artHarness(cdp, srv.port, { bosses: C10_RUN, tank: true });
     await ev(`(${pageLib10.toString()})(${J({ WFW: WB_FW, WH: WB_H, OPEN: C10_OPEN, U })})`);
     await ev('C10.load()');
   };
   // the boss script's art poses: the probe views' records at S, M and L (30 of each view's loop) and the mega view's
-  const SAMPLES = Object.fromEntries(C10_PORTED.map((id) => [id, HS.samples(id)]));
+  const SAMPLES = Object.fromEntries(C10_RUN.map((id) => [id, HS.samples(id)]));
   const probeList = (id, src, size, n) => { const l = SAMPLES[id].out.filter((s) => s.src === src && (size == null || s.size === size)); return Array.from({ length: Math.min(n, l.length) }, (_, i) => l[Math.floor(i * l.length / Math.min(n, l.length))].a); };
   const scriptPoses = (id, n) => ['p1', 'p2', 'p3'].flatMap((v) => HS.SIZES.flatMap((z) => probeList(id, 'probe ' + v, z, n))).concat(HS.SIZES.flatMap((z) => probeList(id, 'probe mega', z, n)));
   try {
-    await t('c10 the bosses are the hand-off\'s bosses', async () => {
+    if (C10_RUN.length) await t('c10 the bosses are the hand-off\'s bosses', async () => {
       await fresh();
       const e0 = cdp.errors.length;
-      for (const id of C10_PORTED) {
+      for (const id of C10_RUN) {
         for (const view of ['p1', 'p2', 'p3', 'minion', 'mega']) {
           const ts = Array.from({ length: 240 }, (_, i) => i / 20);
           for (const red of [false, true]) {
@@ -1284,9 +1518,9 @@ if (want('c10')) {
       assert.deepEqual(cdp.errors.slice(e0), [], 'page errors');
     });
 
-    await t('c10 the bosses draw from the boss script', async () => {
+    if (C10_RUN.length) await t('c10 the bosses draw from the boss script', async () => {
       await fresh();
-      for (const id of C10_PORTED) {
+      for (const id of C10_RUN) {
         const list = scriptPoses(id, 30);
         assert.ok(list.length >= 300, `${id}: only ${list.length} script poses`);
         const r = await ev(`C10.fromScript(${J(id)}, ${J(list)})`);
@@ -1296,9 +1530,9 @@ if (want('c10')) {
       }
     });
 
-    await t('c10 attacks draw by the server\'s weapon ids', async () => {
+    if (C10_RUN.length) await t('c10 attacks draw by the server\'s weapon ids', async () => {
       await fresh();
-      for (const id of C10_PORTED) {
+      for (const id of C10_RUN) {
         assert.ok(await ev('C10.spyOn()'), 'no WB_drawTank to spy on');
         let spied;
         try {
@@ -1317,11 +1551,11 @@ if (want('c10')) {
       assert.deepEqual(cdp.errors, [], 'page errors');
     });
 
-    await t('c10 the cinema keeps the boss whole', async () => {
+    if (C10_RUN.length) await t('c10 the cinema keeps the boss whole', async () => {
       await fresh();
       // a sample's facing: a Cratermaw-shaped pose's face, else its key's side (the Scorpion's poses have none)
       const faceOf = (s) => (s.a.face !== undefined ? s.a.face : s.key.endsWith('-l') ? -1 : 1);
-      for (const id of C10_PORTED) {
+      for (const id of C10_RUN) {
         const arena = BOSSES[id].arena, lanes = [-1, 1].flatMap((sd) => Array.from({ length: 25 }, (_, i) => x01Of(laneX(arena, sd, i + 1))));
         // the entrance lands on the fight's opening pose (the script's at the clock's start, each size); the
         // finale and the escape start from a fight pose: two of each form, one facing each way, from the probe
@@ -1386,7 +1620,7 @@ if (want('c10')) {
       }
     });
 
-    await t('c10 one flash at 2.8 s, only with motion', async () => {
+    if (C10_RUN.length) await t('c10 one flash at 2.8 s, only with motion', async () => {
       await fresh();
       // a WCAG-style flash count over the whole frame (c8 comfort's rule): onsets in any 1 s
       const onsets = (lum, fps) => {
@@ -1401,7 +1635,7 @@ if (want('c10')) {
         for (let i = 0; i < on.length; i++) { let n = 0; for (let j = i; j < on.length && on[j] - on[i] < 1; j++) n++; worst = Math.max(worst, n); }
         return worst;
       };
-      for (const id of C10_PORTED) {
+      for (const id of C10_RUN) {
         const M = probeList(id, 'probe p1', 'M', 1)[0], MG = probeList(id, 'probe mega', null, 1)[0];
         for (const [a, form] of [[M, 'M'], [MG, 'mega']]) for (const kind of ['entrance', 'finale', 'escape']) for (const red of [false, true]) {
           const fr = await ev(`C10.sequence(${J(id)}, ${J(a)}, ${J(kind)}, ${red}, 30)`), at = `${id} ${kind} ${form}${red ? ' reduced' : ''}`;
@@ -1424,15 +1658,15 @@ if (want('c10')) {
       }
     });
 
-    await t('c10 detail scales the particles', async () => {
+    if (C10_RUN.length) await t('c10 detail scales the particles', async () => {
       await fresh();
       // the module's own per-burst rule (ruling C10-N5): QMUL [0.35, 0.6, 1], floor(n x m + 1e-9), no minimum. A
       // burst drawn from what an earlier burst left (the Scorpion's twinkles: the brightest of the shower's
       // glinting shards, at most a cap) is tallied with its basis, [count, times, basis], and its count is the
       // rule on that basis at its own detail level (ruling C10-N8: the basis no more than at detail 1)
       const QRULE = (n, cine) => Math.floor(n * (cine <= 0.35 ? 0.35 : cine <= 0.6 ? 0.6 : 1) + 1e-9);
-      const RULE = { cratermaw: QRULE, scorpion: QRULE };
-      for (const id of C10_PORTED) {
+      const RULE = { cratermaw: QRULE, scorpion: QRULE, hydra: QRULE };
+      for (const id of C10_RUN) {
         let checked = 0;
         for (const a of [probeList(id, 'probe p1', 'M', 1)[0], probeList(id, 'probe mega', null, 1)[0]]) {
           const ks = Array.from({ length: 40 }, (_, i) => (i + 1) / 40);
@@ -1468,13 +1702,14 @@ if (want('c10')) {
       }
     });
 
-    await t('c10 detail thins the attacks\' particles, weapon by weapon', async () => {
+    if (C10_RUN.length) await t('c10 detail thins the attacks\' particles, weapon by weapon', async () => {
       await fresh();
       // ruling C10-N11: at P.quality 1 / 0 each burst is floor(n x 0.6 / 0.35 + 1e-9) of its count at 2 (the
       // module's nq, spec 6.10's caps), the same bursts at every level; no P.quality draws P.quality 2. A weapon
-      // with no particle at all draws no burst (the Scorpion's twin beams and burns, its scorpling's bolt)
-      const MUL = { 1: 0.6, 0: 0.35 }, NONE = { scorpion: ['twin_stinger_beams', 'minion_scorpling'] };
-      for (const id of C10_PORTED) {
+      // with no particle at all draws no burst (the Scorpion's twin beams and burns, its scorpling's bolt; the
+      // Hydra's spark snake's bolt)
+      const MUL = { 1: 0.6, 0: 0.35 }, NONE = { scorpion: ['twin_stinger_beams', 'minion_scorpling'], hydra: ['minion_spark_snake'] };
+      for (const id of C10_RUN) {
         for (const w of weaponIds(id)) {
           const f = c10Fight(id, w), r = await ev(`C10.atkTally(${J(id)}, ${J(f.recs)}, ${J(f.a)}, ${J(f.from || null)}, ${J(BOSSES[id].arena)})`);
           assert.deepEqual(r.bad.slice(0, 3), [], `${id} ${w}: ${r.bad.length} frames without P.quality differ from P.quality 2's (at k)`);
@@ -1493,21 +1728,21 @@ if (want('c10')) {
       assert.deepEqual(cdp.errors, [], 'page errors');
     });
 
-    await t('c10 detail thins the fusion\'s particles', async () => {
+    if (C10_RUN.length) await t('c10 detail thins the fusion\'s particles', async () => {
       await fresh();
-      for (const id of C10_PORTED) {
+      for (const id of C10_RUN) {
         const r = await ev(`C10.fusionDetail(${J(id)}, ${J(Array.from({ length: 31 }, (_, i) => i / 5))})`);
         assert.deepEqual(r.bad, [], `${id}: in the fusion at t, o.cine 1 is not the default frame or o.cine 0.6 / 0.35 is not o.quality 1 / 0`);
         assert.ok(r.thinned >= 3, `${id}: only ${r.thinned} fusion frames thin at cine 0.35`);
       }
     });
 
-    await t('c10 the sinking boss is clipped at the script\'s line', async () => {
+    if (C10_RUN.length) await t('c10 the sinking boss is clipped at the script\'s line', async () => {
       await fresh();
       // ruling C10-N13 A12: at burrow 0.25, 0.5 and 0.75 every point of the module's clipAboveGround line is
       // poseAt's clip (y01) within 1e-9; at burrow 0 the module clips nothing and the clip is null. A boss that
       // never sinks (1.2: every boss but Cratermaw) clips nothing and its clip is null on every sample
-      for (const id of C10_PORTED) {
+      for (const id of C10_RUN) {
         if (!SINKS.includes(id)) {
           const { out } = SAMPLES[id], pick = out.filter((_, i) => i % Math.max(1, Math.floor(out.length / 12)) === 0);
           for (const sm of out) { const [[stage]] = HS.stagesOf(id, sm.mega, sm.phase); assert.equal(poseOfArt(id, sm.a, sm.size, stage).clip, null, `${id} ${sm.src} t ${sm.t}: poseAt's clip`); }
@@ -1538,10 +1773,10 @@ if (want('c10')) {
       }
     });
 
-    await t('c10 the hit volumes hold to the floors', async () => {
+    if (C10_RUN.length) await t('c10 the hit volumes hold to the floors', async () => {
       const { HIT } = await import('../public/wb/hit-volumes.js');
-      await HS.pageUp(cdp, srv.port, C10_PORTED);
-      for (const id of C10_PORTED) {
+      await HS.pageUp(cdp, srv.port, C10_RUN);
+      for (const id of C10_RUN) {
         const { out } = SAMPLES[id], { groups, unreached } = HS.groupsOf(id, out);
         // 2.3 and A5: the module's bone frames are poseAt's within 1e-9, and null exactly when the module's
         // are, for every sample at every stage its form reaches and every densified group frame
@@ -1585,7 +1820,7 @@ if (want('c10')) {
       assert.deepEqual(cdp.errors, [], 'page errors');
     });
 
-    await t('c10 hitshapes --check reproduces the file', () => {
+    if (C10_FILE) await t('c10 hitshapes --check reproduces the file', () => {
       // ruling C10-N13 A4: with every boss's inputs unchanged the check only verifies the stamps (60 s at most)
       const t0 = Date.now(), r = spawnSync(process.execPath, ['tools/worldboss/hitshapes.mjs', '--check'], { cwd: ROOT, encoding: 'utf8', timeout: 600000 });
       assert.equal(r.status, 0, `hitshapes --check exits ${r.status}${r.error ? ` (${r.error.message})` : ''}: ${(r.stderr || '').trim().slice(0, 600)}`);
@@ -1593,7 +1828,7 @@ if (want('c10')) {
       assert.ok(Date.now() - t0 <= 60000, `hitshapes --check took ${Date.now() - t0} ms (at most 60 s)`);
     });
 
-    await t('c10 Z_MIN is reproduced', () => {
+    if (C10_FILE) await t('c10 Z_MIN is reproduced', () => {
       const r = spawnSync(process.execPath, ['tools/worldboss/zmin.mjs'], { cwd: ROOT, encoding: 'utf8', timeout: 600000 });
       const first = (r.stdout || '').split('\n')[0];
       assert.equal(r.status, 0, `zmin exits ${r.status}: ${(r.stderr || '').trim().slice(0, 400)}`);

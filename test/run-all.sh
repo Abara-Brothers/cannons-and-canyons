@@ -584,7 +584,12 @@ else
   # front of the tanks, memory and bakes within 6.13, the comfort rule). The
   # camera and ground checks run in node; the pixel checks skip without
   # Chrome. Self-hosted on its own free ports (test/fixtures/wb-page.mjs).
-  run wb_render node test/wb_render.mjs
+  # One process a block, each under the file's own 900 s watchdog (ruling
+  # C10-N20 (6)): c8, the c10 cases of the whole hit-volume file, and the c10
+  # cases of each ported boss (Plan C task C10).
+  for b in c8 c10-file c10-cratermaw c10-scorpion c10-hydra; do
+    run "wb_render_${b//-/_}" env WB_RENDER_ONLY="$b" node test/wb_render.mjs
+  done
 
   # Expected chatter: the listen banner, the readiness line (8.58 — locally it
   # always reads supabase=unconfigured, which is correct with no env), and the

@@ -124,15 +124,41 @@ function gapsOf(arenaId) {
 // is written once, here; the hit-shape tool (tools/worldboss/hitshapes.mjs)
 // and its render suite measure the volumes through bossCirclesAt as well.
 //
-// placeSpheres hands visit(part, x, y, r) each circle of the pose in world
-// units, part by part in the volumes' order (a part's bones one after
+// placeSpheres hands visit(part, x, y, r, bone) each circle of the pose in
+// world units, part by part in the volumes' order (a part's bones one after
 // another), and stops at the first circle visit answers true for. It answers
 // that circle's part, or null when visit never answered true. Given a point
-// `near` ({x, y}), visit is only ever asked about circles that could hold it:
-// a bone, and then a sphere, is passed over when the point is farther from
-// its centre than any circle of it reaches (ruling C10-N13 A2), so hitBoss
-// answers what the full placement answers, in less time.
+// `near` ({x, y}), visit is only ever asked about circles that could hold it,
+// so hitBoss answers what the full placement answers, in less time. First the
+// reach bounds (ruling C10-N19 (2)): HIT[bossId].reach[form] = {all, [part]}
+// gives, in whole world units, how far any circle of the whole boss reaches
+// from the pose's body point (x01, y01), and any circle of each part from
+// that part's joint (pose.parts[part]); tools/worldboss/hitshapes.mjs writes
+// them with a margin over every pose it samples, and the render suite proves
+// on a fuzz of other poses that the answers do not change. A point outside
+// the whole bound touches nothing, and a part whose bound the point is
+// outside is passed over before any of its bone frames is asked for: the
+// boss script builds a pose's frames part by part when they are first asked
+// for (pose.boneFrames, boss-script.js), so a far miss builds none. Then,
+// inside a part, a bone, and then a sphere, is passed over when the point is
+// farther from its centre than any circle of it reaches (ruling C10-N13 A2).
+// Volumes with no reach (a suite's own) are placed without the first step.
 const SPHERE_EPS = 1e-9;
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+// is (x, y) more than R (world units) from the frame-fraction point (x01, y01)
+function beyond(near, x01, y01, R) {
+  const dx = near.x - (WB_FX + x01 * WB_FW), dy = near.y - y01 * WB_H, lim = R * (1 + SPHERE_EPS) + SPHERE_EPS;
+  return dx * dx + dy * dy > lim * lim;
+}
+// a pose's frames for one part: the boss script's lazy ones, else the pose's bones (a stub, a suite's pose)
+const framesOf = (pose, part) => (typeof pose.boneFrames === 'function' ? pose.boneFrames(part) : pose.bones || {});
+// the perspective factor at depth Z: the frame's own w, else the camera's (one formula for circles and bounds)
+const wAt = (fw, D, mn, kz, Z) => (fw !== null ? fw : D / Math.max(mn * D, D - kz * Z));
+function finite12(m) {
+  if (!Array.isArray(m) || m.length !== 12) return false;
+  for (let i = 0; i < 12; i++) if (!Number.isFinite(m[i])) return false;
+  return true;
+}
 const BOUNDS = new WeakMap();      // a bone's spheres -> the sphere round them all [x, y, z, R]
 function boundOf(c) {
   let b = BOUNDS.get(c);
@@ -158,15 +184,27 @@ export function placeSpheres(script, pose, who, visit, near = null) {
   if (!table) throw new RangeError(`shot-state ${who}: no hit volumes for ${id} form ${String(form)} (pose ${pose.key})`);
   const where = (bone) => `${id} form ${form} pose ${pose.key} bone ${bone}`;
   const cam = pose.cam;
-  const bones = pose.bones || {};
+  let reach = null;
+  if (near && own(forms, 'reach')) {
+    reach = own(forms.reach, form) ? forms.reach[form] : null;
+    if (!reach) throw new RangeError(`shot-state ${who}: ${id}'s hit volumes have no reach bound for form ${form}`);
+    if (!Number.isFinite(pose.x01) || !Number.isFinite(pose.y01)) throw new RangeError(`shot-state ${who}: ${id} pose ${pose.key} has no body point (x01, y01)`);
+    if (beyond(near, pose.x01, pose.y01, reach.all)) return null;
+  }
   for (const part of Object.keys(table)) {
+    if (reach) {
+      const j = pose.parts && pose.parts[part];
+      if (!j || !Number.isFinite(j.x01) || !Number.isFinite(j.y01) || !Number.isFinite(reach[part])) throw new RangeError(`shot-state ${who}: ${id} form ${form} pose ${pose.key}: part ${part} has no joint or no reach bound`);
+      if (beyond(near, j.x01, j.y01, reach[part])) continue;
+    }
     const list = table[part];
+    const bones = framesOf(pose, part);
     for (const bone of Object.keys(list)) {
       const f = bones[bone];
       if (f === null) continue;
       if (f === undefined || typeof f !== 'object') throw new RangeError(`shot-state ${who}: ${where(bone)} has no frame`);
       const m = f.m;
-      if (!Array.isArray(m) || m.length !== 12 || !m.every(Number.isFinite)) throw new RangeError(`shot-state ${who}: ${where(bone)}'s m is not 12 finite numbers`);
+      if (!finite12(m)) throw new RangeError(`shot-state ${who}: ${where(bone)}'s m is not 12 finite numbers`);
       const fw = f.w;
       if (fw !== null && !(Number.isFinite(fw) && fw > 0)) throw new RangeError(`shot-state ${who}: ${where(bone)}'s w is neither null nor a number above 0`);
       if (!cam || !Number.isFinite(cam.ox) || !Number.isFinite(cam.oy)) throw new RangeError(`shot-state ${who}: ${where(bone)}: the pose has no camera (ox, oy)`);
@@ -177,30 +215,32 @@ export function placeSpheres(script, pose, who, visit, near = null) {
       const c = list[bone];
       if (!c.length) continue;
       const ox = WB_FX + cam.ox, oy = cam.oy;
-      const nxy = Math.hypot(m[0], m[1], m[2], m[4], m[5], m[6]), nz = Math.hypot(m[8], m[9], m[10]);
-      const wOf = (Z) => (fw !== null ? fw : D / Math.max(mn * D, D - kz * Z));
+      // the frame's scale across the screen and in depth (for the bounds alone, so only with a point)
+      let nxy = 0, nz = 0;
       if (near) {
-        // The bone's sphere: no circle of it reaches past `reach` from its centre.
-        const [bx, by, bz, R] = boundOf(c);
+        nxy = Math.sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2] + m[4] * m[4] + m[5] * m[5] + m[6] * m[6]);
+        nz = Math.sqrt(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]);
+        // The bone's sphere: no circle of it reaches past `span` from its centre.
+        const bd = boundOf(c), bx = bd[0], by = bd[1], bz = bd[2], R = bd[3];
         const X = m[0] * bx + m[1] * by + m[2] * bz + m[3], Y = m[4] * bx + m[5] * by + m[6] * bz + m[7], Z = m[8] * bx + m[9] * by + m[10] * bz + m[11];
-        const w = wOf(Z);
-        let reach = R * w * nxy;
+        const w = wAt(fw, D, mn, kz, Z);
+        let span = R * w * nxy;
         if (fw === null) {
-          const rho = Math.hypot(nxy, nz) * R, w1 = wOf(Z + rho), w0 = wOf(Z - rho), xy = Math.hypot(X, Y);
-          reach = R * w1 * nxy + xy * (w1 - w0) + R * w1 * w1 * (kz / D) * (xy + rho) * nz;
+          const rho = Math.sqrt(nxy * nxy + nz * nz) * R, w1 = wAt(fw, D, mn, kz, Z + rho), w0 = wAt(fw, D, mn, kz, Z - rho), xy = Math.sqrt(X * X + Y * Y);
+          span = R * w1 * nxy + xy * (w1 - w0) + R * w1 * w1 * (kz / D) * (xy + rho) * nz;
         }
         const dx = near.x - (ox + X * w), dy = near.y - (oy + Y * w);
-        const lim = reach * (1 + SPHERE_EPS) + SPHERE_EPS;
+        const lim = span * (1 + SPHERE_EPS) + SPHERE_EPS;
         if (dx * dx + dy * dy > lim * lim) continue;
       }
       for (let k = 0; k + 3 < c.length; k += 4) {
         const x = c[k], y = c[k + 1], z = c[k + 2], r = c[k + 3];
         const X = m[0] * x + m[1] * y + m[2] * z + m[3], Y = m[4] * x + m[5] * y + m[6] * z + m[7], Z = m[8] * x + m[9] * y + m[10] * z + m[11];
         const persp = fw === null && D - kz * Z > mn * D;
-        const w = wOf(Z);
+        const w = wAt(fw, D, mn, kz, Z);
         const cx = ox + X * w, cy = oy + Y * w;
         if (near) {
-          const lim = r * w * (nxy + (persp ? w * Math.hypot(X, Y) * kz * nz / D : 0)) * (1 + SPHERE_EPS) + SPHERE_EPS;
+          const lim = r * w * (nxy + (persp ? w * Math.sqrt(X * X + Y * Y) * kz * nz / D : 0)) * (1 + SPHERE_EPS) + SPHERE_EPS;
           const dx = near.x - cx, dy = near.y - cy;
           if (dx * dx + dy * dy > lim * lim) continue;
         }
@@ -213,7 +253,7 @@ export function placeSpheres(script, pose, who, visit, near = null) {
         const a = r * Math.sqrt(mid + dev), b = r * Math.sqrt(Math.max(0, mid - dev));
         if (!(b >= 1)) continue;
         if (a <= 1.05 * b) {
-          if (visit(part, cx, cy, b)) return part;
+          if (visit(part, cx, cy, b, bone)) return part;
           continue;
         }
         let ux, uy;
@@ -223,7 +263,7 @@ export function placeSpheres(script, pose, who, visit, near = null) {
         const e2 = a * a - b * b, L = e2 / a, n = Math.min(9, 1 + 2 * Math.ceil((2 * L) / b));
         for (let i = 0; i < n; i++) {
           const t = -L + (2 * L * i) / (n - 1);
-          if (visit(part, cx + t * ux, cy + t * uy, b * Math.sqrt(Math.max(0, 1 - (t * t) / e2)))) return part;
+          if (visit(part, cx + t * ux, cy + t * uy, b * Math.sqrt(Math.max(0, 1 - (t * t) / e2)), bone)) return part;
         }
       }
     }

@@ -28,8 +28,8 @@
 //      cell, reached by the widest centre whose ball holds it), up to CAND candidates a bone. The balls
 //      stay inscribed (no radius margin) and are taken in the order that adds the most projected recall
 //      over the bone's measuring frames next; the bone's fit stops when that recall reaches 92% or the
-//      best next ball adds under 0.2 points (A3), keeping at most 128 balls a bone and 1,024 a form (A2;
-//      ruling C10-N14). A bone with no thick cell gets no sphere and is listed (A8).
+//      best next ball adds under 0.2 points (A3), keeping at most 128 balls a bone and 2,048 a form (A2,
+//      raised from 1,024 by ruling C10-N17 (1); ruling C10-N14). A bone with no thick cell gets no sphere and is listed (A8).
 //   4b. The floor top-up (ruling C10-N15), only for a boss with a (group, part) under the 85% recall floor
 //      after 4 (so a boss with none, Cratermaw, keeps 4's volumes): for the bones of each such part, in
 //      rounds until every cell clears, (1) more of the bone's own candidates, best projected gain first,
@@ -43,8 +43,14 @@
 //      view, against the part drawn alone (s.qaPart, in the world), both cut at the clip line (C).
 //      Floors (A13): precision >= 95% and recall >= 85% per (group, part) with thick pixels, 90-95%
 //      precision allowed on at most 5% of a boss's measured (group, part)s (each listed); per part over
-//      its groups >= 95% and >= 90%. A floor missed fails the run, as do more than 2,048 circles in one
-//      placement and a boss's volumes over 600 KB.
+//      its groups >= 95% and >= 90%. A floor missed fails the run, as do more than 8,192 circles in one
+//      placement (ruling C10-N19 (1)) and a boss's volumes over 600 KB.
+//   6. The reach bounds (ruling C10-N19 (2)): how far any circle reaches from the body point and from each
+//      part's joint, over every sample and a wider fuzz, with a margin (REACH_* below; reachOf).
+//   7. The cost, a shell point tested from scratch (timing): a near miss over NEAR_US (the Hydra's over 35)
+//      or bossCirclesAt over PLACE_US at the largest placement fails the run: its slowest round mean in
+//      this tool, and the p99 of its single calls in a fresh node process (rulings C10-N20 (1), C10-N21 (1);
+//      costFails).
 // The file's header holds, per boss, the sha1 of its inputs (the boss module, wb-kit, wb-geom, the boss
 // script, the shot state, wb-const, the server's bosses, this tool, the pose-probe fixture and the seeds)
 // and of its volumes as written: --check verifies both and regenerates only a boss whose inputs changed
@@ -55,6 +61,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import * as SCRIPT from '../../public/wb/boss-script.js';
 import { placeSpheres, bossCirclesAt, hitBoss } from '../../public/wb/shot-state.js';
 import { ENTRANCE_MS, MERGE_MS, TRANSITION_MS, WB_FX, WB_FW, WB_H } from '../../public/wb/wb-const.js';
@@ -66,7 +73,19 @@ export const SCALE = 16;                                    // world units a pix
 export const U = Math.min(0.08 * WB_H, 0.0368 * WB_FW);     // one tank height, world units
 export const R_MIN = 0.075 * U;                             // the thinnest radius a sphere fits (spec 5.8)
 export const KEEP = 0.8, VOTE = 6, CARVE_MAX = 48, GROUP_MIN = 6, EVAL_PER = 12, CONTAIN = 0.995;
-export const STOP_REC = 0.92, STOP_GAIN = 0.002, MAX_BALLS = 128, MAX_FORM = 1024, MAX_PLACED = 2048;
+// MAX_PLACED: the circles one placement may give, raised from 2,048 for every boss by ruling C10-N19 (1) (the
+// Hydra's long thin tubes); its cost is judged instead: bossCirclesAt at the largest placement, at most PLACE_US
+export const STOP_REC = 0.92, STOP_GAIN = 0.002, MAX_BALLS = 128, MAX_FORM = 2048, MAX_PLACED = 8192, PLACE_US = 1000;
+// a near miss's hitBoss, at most NEAR_US microseconds (A2), the Hydra's at most 35 (ruling C10-N19 (2)'s
+// fallback: S23 then proves spec 5.8's re-test times with the Hydra's mega form in the worst case)
+export const NEAR_US = 25, NEAR_US_FALLBACK = { hydra: 35 };
+// The reach bounds (ruling C10-N19 (2); hit-volumes.js HIT[boss].reach[form] = {all, [part]}): how far any
+// circle reaches from the pose's body point (all) and from each part's joint, measured over every sample at
+// every stage it is seen at and REACH_SEEDS more fights sampled every REACH_STEP ms, then widened by
+// REACH_GROW of itself and REACH_PAD tank heights and rounded up to whole world units. The margin is several
+// times the most a further fuzz of other fights goes past a bound sampled this way (task C10c's report), and
+// the render suite (c10) proves on a fuzz of yet other fights that the answers are the full placement's.
+export const REACH_SEEDS = Array.from({ length: 24 }, (_, i) => 1001 + i), REACH_STEP = 50, REACH_GROW = 0.15, REACH_PAD = 0.5;
 // the candidate balls a bone's fit offers (the greedy and fallback phases run until this many); the
 // projected-recall order keeps at most MAX_BALLS of them as the bone's volumes (ruling C10-N14). The floor
 // top-up's denser tier stays within it (ruling C10-N15); its last resort is the smallest of MARGINS
@@ -77,15 +96,19 @@ export const FRAME_TOL = 1e-9;
 export const GEN_MS = 15 * 60 * 1000;                       // a boss's whole generation, at most (A4)
 export const OUT = 'public/wb/hit-volumes.js';
 export const SIZES = ['S', 'M', 'L'], FORMS = ['S', 'M', 'L', 'mega'];
-// the measuring canvas: SC world units a pixel, the pose's ground point at (GX, GY)
-export const MEASURE = { SC: SCALE, CW: 800, CH: 1000, GX: 400, GY: 700 };
+// the measuring canvas: SC world units a pixel, the pose's ground point at (GX, GY); 1,000 px wide for the
+// Hydra's Cable Run, whose body slides along the cable up to 400 px from its ground point at size L (ruling
+// C10-N17 (3): an integer shift of every other boss's canvas, so their volumes stay byte for byte)
+export const MEASURE = { SC: SCALE, CW: 1000, CH: 1000, GX: 500, GY: 700 };
 const ACTS = ['idle', 'move', 'attack', 'fly', 'special', 'burrow'], SIDES = ['-l', '-r'];
 // every key a boss's poseAt can name (public/wb/boss-script.js derive): Cratermaw's (mega-)act-side; the
 // Scorpion's acts are idle, move, attack and fly (no special, no burrow), its surface the floor (''), a wall or
-// the roof from its root's up vector, none in flight
+// the roof from its root's up vector, none in flight; the Hydra's act is always idle, its shape the coil (''),
+// the cable run (blend 0.5 or more), the swarm (a head off its neck) or both, or the Overlord's
 const DOMAIN = {
   cratermaw: () => ['', 'mega-'].flatMap((m) => ACTS.flatMap((a) => SIDES.map((s) => m + a + s))),
   scorpion: () => ['', 'mega-'].flatMap((m) => ['', 'wall-', 'roof-'].flatMap((sf) => ['idle', 'move', 'attack'].map((a) => sf + a)).concat(['fly']).flatMap((a) => SIDES.map((s) => m + a + s))),
+  hydra: () => ['', 'cable-', 'swarm-', 'cable-swarm-', 'mega-'].flatMap((m) => SIDES.map((s) => m + 'idle' + s)),
 };
 export function keyDomain(boss) {
   if (!DOMAIN[boss]) throw new RangeError(`hitshapes: no key domain for ${boss}`);
@@ -99,12 +122,14 @@ const KEY_DRAWN = {
     const U = a.root.U, up = U[1] / (Math.hypot(U[0], U[1], U[2]) || 1);
     return (a.mega ? 'mega-' : '') + (a.act === 'fly' || up >= 0.5 ? '' : up <= -0.5 ? 'roof-' : 'wall-') + (a.act || 'idle') + (near < 0 ? '-l' : '-r');
   },
+  hydra: (a, near) => (a.mega ? 'mega-' : (a.pose.blend >= 0.5 ? 'cable-' : '') + (a.pose.heads.some((h) => h.off) ? 'swarm-' : '')) + (a.act || 'idle') + (near < 0 ? '-l' : '-r'),
 };
 // the weak spot's circle against the module's core: the glow the art draws grows with Cratermaw's vents and the
-// Scorpion's open plate (derive's weak)
+// Scorpion's open plate (derive's weak); the Hydra's core glows as it is
 const WEAK_GROW = {
   cratermaw: (a) => (7.2 + 1.8 * Math.min(1, Math.max(0, a.vent || 0))) / 7.2,
   scorpion: (a) => (2.2 + 1.6 * Math.min(1, Math.max(0, a.plateOpen || 0))) / 2.2,
+  hydra: () => 1,
 };
 export const FUZZ_SEEDS = [11, 23, 37, 41];
 // the hp each stage is drawn at (A1): a stage's middle, and the critical stage under 10%
@@ -1101,15 +1126,58 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
   if (await topUp(cdp, boss, groups, vols, fits, m, info, log, deadline)) m = await measure(cdp, boss, groups, HIT, deadline);
   info.measure = { maxPlaced: m.maxPlaced, meanPlaced: m.meanPlaced };
   info.floors = floors(boss, m);
-  if (m.maxPlaced > MAX_PLACED) info.floors.fails.push(`${boss}: a placement gives ${m.maxPlaced} circles (at most ${MAX_PLACED})`);
+  // the reach bounds over the volumes as they stand (ruling C10-N19 (2)); their samples also find the
+  // largest placement of all (the measuring frames' is info.measure's)
+  const rc = reachOf(boss, vols, out);
+  vols.reach = rc.reach;
+  info.reach = { raw: rc.raw, poses: rc.poses, largest: rc.largest };
+  const placedMax = Math.max(m.maxPlaced, rc.largest.n);
+  if (placedMax > MAX_PLACED) info.floors.fails.push(`${boss}: a placement gives ${placedMax} circles (at most ${MAX_PLACED}, ruling C10-N19 (1))`);
   info.ms = Date.now() - t0;
   return { vols, info };
 }
 
-// The median microseconds of poseAt and of hitBoss (a far miss, a near miss and a hit) at the boss's
-// largest form, the mega form, over a fuzz fight's mega poses (A2: reported; a near miss over 25 us
-// fails the run).
-export function timing(boss, HIT) {
+// The reach bounds of a boss's volumes (REACH_* above): { reach: {form: {all, [part]}} (widened, whole world
+// units), raw (the same, as measured), poses (how many), largest: the pose of the most circles, {a, size,
+// stage, n} }.
+export function reachOf(boss, vols, out) {
+  const HIT = { [boss]: vols }, keys = ['all', ...SCRIPT.PARTS[boss]];
+  const raw = Object.fromEntries(FORMS.map((f) => [f, Object.fromEntries(keys.map((k) => [k, 0]))]));
+  let poses = 0, largest = { n: -1 };
+  const take = (a, size, stage) => {
+    const p = SCRIPT.poseOfArt(boss, a, size, stage);
+    if (p.hidden) return;
+    const q = raw[formOf(p)], bx = X(p.x01), by = p.y01 * WB_H;
+    let n = 0;
+    placeSpheres({ bossId: boss, HIT }, p, 'reachOf', (part, x, y, r) => {
+      const j = p.parts[part];
+      q.all = Math.max(q.all, Math.hypot(x - bx, y - by) + r);
+      q[part] = Math.max(q[part], Math.hypot(x - X(j.x01), y - j.y01 * WB_H) + r);
+      n++;
+      return false;
+    });
+    poses++;
+    if (n > largest.n) largest = { a, size, stage, n };
+  };
+  for (const sm of out) for (const [stage] of stagesOf(boss, sm.mega, sm.phase)) take(sm.a, sm.size, stage);
+  for (const seed of REACH_SEEDS) {
+    const { recs, end } = fuzzRecords(boss, seed), s = scriptOf(boss, recs);
+    for (let t = START + 7; t < end; t += REACH_STEP) {
+      const sm = sampleAt(s, t, 'reach ' + seed);
+      if (!sm.hidden) for (const [stage] of stagesOf(boss, sm.mega, sm.phase)) take(sm.a, sm.size, stage);
+    }
+  }
+  const reach = Object.fromEntries(FORMS.map((f) => [f, Object.fromEntries(keys.map((k) => [k, Math.ceil(raw[f][k] * (1 + REACH_GROW) + REACH_PAD * U)]))]));
+  return { reach, raw, poses, largest };
+}
+
+// The cost of a shell point, tested from scratch as the server tests it (ruling C10-N19 (2)): a fresh pose
+// and the hit test on it, nothing kept from one point to the next. The median microseconds of poseAt and
+// of hitBoss for a far miss, a near miss and a hit at the boss's largest form, the mega form, over a fuzz
+// fight's mega poses; and of bossCirclesAt (a fresh pose and its whole placement) over those poses (median
+// and the slowest pose's) and at the largest placement of the samples (A2, C10-N17 (1), C10-N19 (1): a near
+// miss over NEAR_US, or a placement over PLACE_US, fails the run). largest is reachOf's.
+export function timing(boss, HIT, largest = null) {
   const { recs, end } = fuzzRecords(boss, FUZZ_SEEDS[0]), s = scriptOf(boss, recs);
   const script = { bossId: boss, s, poseAt: SCRIPT.poseAt, weakSpotAt: SCRIPT.weakSpotAt, HIT };
   const pts = { far: [], near: [], hit: [] }, ts = [];
@@ -1130,23 +1198,83 @@ export function timing(boss, HIT) {
     while (hitBoss(script, c.x + ux * d, c.y + uy * d, t) && d < 8000) d += 20;
     pts.near.push([t, c.x + ux * d, c.y + uy * d]);
   }
-  const med = (fn, list) => {
+  // each point's mean over 200 calls after 50 to warm up: [median, slowest] over the points
+  const per = (fn, list) => {
     const us = [];
     for (const args of list) { for (let w = 0; w < 50; w++) fn(...args); const t1 = process.hrtime.bigint(); for (let r = 0; r < 200; r++) fn(...args); us.push(Number(process.hrtime.bigint() - t1) / 200 / 1000); }
     us.sort((p, q) => p - q);
-    return us.length ? us[Math.floor(us.length / 2)] : NaN;
+    return us.length ? [us[Math.floor(us.length / 2)], us[us.length - 1]] : [NaN, NaN];
   };
+  const med = (fn, list) => per(fn, list)[0];
+  const [circles, circlesMax] = per((t) => bossCirclesAt(script, t), ts.map((t) => [t]));
+  let big = null;
+  if (largest) {
+    // 20 rounds of 50 calls after 50 to warm up, each round's mean a call: the median round and the slowest.
+    // A round's mean, as every number here is a mean over calls, so a collection pause of this tool's own large
+    // heap is spread over its round, not taken for one call's cost; the slowest single call is reported only.
+    const view = { bossId: boss, s: null, poseAt: () => SCRIPT.poseOfArt(boss, largest.a, largest.size, largest.stage), HIT }, rounds = [];
+    let one = 0;
+    for (let w = 0; w < 50; w++) bossCirclesAt(view, 0);
+    for (let r = 0; r < 20; r++) {
+      const t0 = process.hrtime.bigint();
+      for (let i = 0; i < 50; i++) { const t1 = process.hrtime.bigint(); bossCirclesAt(view, 0); one = Math.max(one, Number(process.hrtime.bigint() - t1) / 1000); }
+      rounds.push(Number(process.hrtime.bigint() - t0) / 50 / 1000);
+    }
+    rounds.sort((p, q) => p - q);
+    big = { n: largest.n, us: rounds[10], max: rounds[19], one, fresh: freshCalls(boss, largest, HIT[boss], bossCirclesAt(view, 0)) };
+  }
   return {
     poses: ts.length,
     poseAt: med((t) => SCRIPT.poseAt(s, t), ts.map((t) => [t])),
     far: med((t, x, y) => hitBoss(script, x, y, t), pts.far), near: med((t, x, y) => hitBoss(script, x, y, t), pts.near), hit: med((t, x, y) => hitBoss(script, x, y, t), pts.hit),
+    circles, circlesMax, big,
   };
+}
+
+// The second placement gate (rulings C10-N20 (1), C10-N21 (1)): FRESH_CALLS single calls of bossCirclesAt at
+// the largest placement, each timed alone after 50 to warm up, in a fresh node process, so none of this tool's
+// large heap is in them. The child places the same pose from the same volumes (its circles' sha1 must be this
+// tool's) and answers the median, the p99, the p99.9 and the slowest call, in microseconds. The p99 is gated;
+// the slowest call measures collection pauses and the machine, not the code, and is reported only.
+export const FRESH_CALLS = 2000;
+const FRESH_CHILD = `import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+const q = JSON.parse(readFileSync(0, 'utf8'));
+const SCRIPT = await import(q.script), SS = await import(q.shot);
+const view = { bossId: q.boss, s: null, poseAt: () => SCRIPT.poseOfArt(q.boss, q.a, q.size, q.stage), HIT: { [q.boss]: q.vols } };
+const cs = SS.bossCirclesAt(view, 0), sig = createHash('sha1').update(JSON.stringify(cs)).digest('hex');
+for (let w = 0; w < 50; w++) SS.bossCirclesAt(view, 0);
+const us = [];
+for (let i = 0; i < q.calls; i++) { const t1 = process.hrtime.bigint(); SS.bossCirclesAt(view, 0); us.push(Number(process.hrtime.bigint() - t1) / 1000); }
+us.sort((p, r) => p - r);
+const at = (f) => us[Math.min(us.length - 1, Math.ceil(f * us.length) - 1)];
+process.stdout.write(JSON.stringify({ n: cs.length, sig, us: us[us.length >> 1], p99: at(0.99), p999: at(0.999), one: us[us.length - 1] }));
+`;
+function freshCalls(boss, largest, vols, circles) {
+  const input = JSON.stringify({
+    boss, a: largest.a, size: largest.size, stage: largest.stage, vols, calls: FRESH_CALLS,
+    script: pathToFileURL(join(ROOT, 'public/wb/boss-script.js')).href, shot: pathToFileURL(join(ROOT, 'public/wb/shot-state.js')).href,
+  });
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', FRESH_CHILD], { input, encoding: 'utf8', maxBuffer: 1 << 24 });
+  if (r.status !== 0) throw new Error(`hitshapes ${boss}: the fresh-process timing failed (${r.status}): ${(r.stderr || '').slice(0, 400)}`);
+  const f = JSON.parse(r.stdout), sig = sha1(JSON.stringify(circles));
+  if (f.n !== circles.length || f.sig !== sig) throw new Error(`hitshapes ${boss}: the fresh process placed ${f.n} circles (sha1 ${f.sig}), not the tool's ${circles.length} (${sig})`);
+  return { us: f.us, p99: f.p99, p999: f.p999, one: f.one };
+}
+// the cost gates on timing's numbers (A2, C10-N19 (1) and (2), C10-N20 (1), C10-N21 (1)): what fails the run
+export function costFails(boss, tm) {
+  const fails = [], nearCap = NEAR_US_FALLBACK[boss] || NEAR_US;
+  if (tm.near > nearCap) fails.push(`${boss}: hitBoss takes ${tm.near.toFixed(1)} us for a near miss (at most ${nearCap}, ruling C10-N13 A2${NEAR_US_FALLBACK[boss] ? ', C10-N19 (2)' : ''})`);
+  if (tm.big.max > PLACE_US) fails.push(`${boss}: bossCirclesAt takes up to ${tm.big.max.toFixed(0)} us a call (its slowest round) at its largest placement (at most ${PLACE_US}, ruling C10-N19 (1))`);
+  if (!(tm.big.fresh.p99 <= PLACE_US)) fails.push(`${boss}: bossCirclesAt's p99 over ${FRESH_CALLS} single calls in a fresh process at its largest placement is ${tm.big.fresh.p99.toFixed(0)} us (at most ${PLACE_US}, ruling C10-N21 (1))`);
+  return fails;
 }
 
 // ---- the file ------------------------------------------------------------------------------------
 const INPUTS = (boss) => [`public/wb/art/boss-${boss}.js`, 'public/wb/art/wb-kit.js', 'public/wb/art/wb-geom.js', 'public/wb/boss-script.js', 'public/wb/shot-state.js', 'public/wb/wb-const.js', 'server/worldboss/bosses.js', 'tools/worldboss/hitshapes.mjs', fixturePath(boss)];
 const sha1 = (s) => createHash('sha1').update(s).digest('hex');
 export const inputsHash = (boss) => sha1(INPUTS(boss).map((f) => f + '\n' + readFileSync(join(ROOT, f), 'utf8')).join('\n') + '\nseeds ' + FUZZ_SEEDS.join(','));
+// a boss's volumes as written, its forms only (their sha1 is the header's volumes stamp)
 const bossBlock = (boss, vols) => {
   const lines = [`  ${boss}: {`];
   for (const form of FORMS) {
@@ -1162,6 +1290,10 @@ const bossBlock = (boss, vols) => {
   return lines.join('\n');
 };
 export const outputHash = (boss, vols) => sha1(bossBlock(boss, vols));
+// its reach bounds as written, inside its block after the forms (their sha1 is the header's reach stamp)
+const reachBlock = (reach) => ['    reach: {', ...FORMS.map((f) => `      ${f}: { ${Object.entries(reach[f]).map(([k, v]) => `${k}: ${v}`).join(', ')} },`), '    },'].join('\n');
+const hasReach = (vols) => !!vols.reach && FORMS.every((f) => vols.reach[f] && typeof vols.reach[f] === 'object');
+export const reachHash = (vols) => sha1(reachBlock(vols.reach));
 export function render(HIT, stamps) {
   const lines = [
     '// GENERATED by tools/worldboss/hitshapes.mjs -- do not hand-edit',
@@ -1173,21 +1305,28 @@ export function render(HIT, stamps) {
     '// Each bone\'s spheres are inscribed in the cells that project onto what the game\'s boss module',
     '// draws of that bone in at least 80% of the frames of every pose group (form, key, damage stage).',
     '// Regenerate with the tool, never by hand: its --check (test/wb_render.mjs block c10) fails the',
-    '// day this file is stale or edited. Per boss: the sha1 of the tool\'s inputs and of its volumes.',
+    '// day this file is stale or edited. HIT[bossId].reach[form] = {all, [part]}: how far, in whole world',
+    '// units, any circle of the whole boss reaches from the pose\'s body point and any circle of each part',
+    '// from that part\'s joint (pose.parts), with a margin (ruling C10-N19 (2)): placeSpheres passes over',
+    '// what a point is outside of. Per boss: the sha1 of the tool\'s inputs, of its volumes and of its reach.',
   ];
-  for (const boss of Object.keys(HIT)) lines.push(`// ${boss} inputs ${stamps[boss].inputs} volumes ${outputHash(boss, HIT[boss])}`);
+  for (const boss of Object.keys(HIT)) lines.push(`// ${boss} inputs ${stamps[boss].inputs} volumes ${outputHash(boss, HIT[boss])} reach ${reachHash(HIT[boss])}`);
   lines.push('export const HIT = {');
-  for (const boss of Object.keys(HIT)) lines.push(bossBlock(boss, HIT[boss]));
+  for (const boss of Object.keys(HIT)) {
+    const b = bossBlock(boss, HIT[boss]).split('\n');
+    b.splice(b.length - 1, 0, reachBlock(HIT[boss].reach));
+    lines.push(b.join('\n'));
+  }
   lines.push('};', '');
   return lines.join('\n');
 }
 // the bytes each boss takes in the file (at most CAP_BYTES)
 export const bossBytes = (HIT) => Object.fromEntries(Object.keys(HIT).map((b) => [b, Buffer.byteLength(bossBlock(b, HIT[b]))]));
-// the stamps in a file's header: {boss: {inputs, volumes}}
-export const stampsOf = (text) => Object.fromEntries([...text.matchAll(/^\/\/ (\w+) inputs ([0-9a-f]{40}) volumes ([0-9a-f]{40})$/gm)].map((m) => [m[1], { inputs: m[2], volumes: m[3] }]));
+// the stamps in a file's header: {boss: {inputs, volumes, reach}}
+export const stampsOf = (text) => Object.fromEntries([...text.matchAll(/^\/\/ (\w+) inputs ([0-9a-f]{40}) volumes ([0-9a-f]{40}) reach ([0-9a-f]{40})$/gm)].map((m) => [m[1], { inputs: m[2], volumes: m[3], reach: m[4] }]));
 
 const pct = (x) => (100 * x).toFixed(1);
-function reportBoss(boss, info, tm, bytes) {
+function reportBoss(boss, vols, info, tm, bytes) {
   const L = (s) => console.log('  ' + s);
   L(`${boss}: generated in ${(info.ms / 1000).toFixed(1)} s; ${info.groups} groups, ${info.carve} carve frames, ${info.evals} measuring frames`);
   L(`${boss}: frame check on ${info.frames.n} samples, within ${info.frames.err.toExponential(2)} of poseAt's; weak spot: ${info.weak.n} checks`);
@@ -1210,9 +1349,11 @@ function reportBoss(boss, info, tm, bytes) {
   for (const r of info.floors.low) L(`${boss} under 95% on the boss (allowed on at most 5%): ${r.gk} ${r.part} ${pct(r.prec)}%`);
   for (const [p, [pr, rc]] of Object.entries(info.floors.parts)) L(`${boss} part ${p}: ${pct(pr)}% on the boss, ${pct(rc)}% covered over its groups`);
   for (const f of info.floors.fails) L(`${boss} UNDER THE FLOORS: ${f}`);
-  L(`${boss}: spheres ${Object.entries(info.spheres).map(([f, n]) => `${f} ${n}`).join(', ')}; circles a placement max ${info.measure.maxPlaced}, mean ${info.measure.meanPlaced.toFixed(1)}`);
+  L(`${boss}: spheres ${Object.entries(info.spheres).map(([f, n]) => `${f} ${n}`).join(', ')}; circles a placement max ${info.measure.maxPlaced}, mean ${info.measure.meanPlaced.toFixed(1)} (the measuring frames); the most over all ${info.reach.poses} reach poses ${info.reach.largest.n}`);
+  for (const f of FORMS) L(`${boss} reach ${f}: ${Object.entries(info.reach.raw[f]).map(([k, v]) => `${k} ${(v / U).toFixed(2)} U measured, ${(vols.reach[f][k] / U).toFixed(2)} U bound`).join('; ')}`);
   L(`${boss}: ${bytes} bytes; reduced-motion gap ${info.frames.gap.toFixed(1)} world units (report only)`);
-  L(`${boss}: median us over ${tm.poses} mega poses: poseAt ${tm.poseAt.toFixed(2)}, hitBoss far miss ${tm.far.toFixed(2)}, near miss ${tm.near.toFixed(2)}, hit ${tm.hit.toFixed(2)}`);
+  L(`${boss}: median us over ${tm.poses} mega poses, each point from scratch (a fresh pose): poseAt ${tm.poseAt.toFixed(2)}, hitBoss far miss ${tm.far.toFixed(2)}, near miss ${tm.near.toFixed(2)}, hit ${tm.hit.toFixed(2)}; bossCirclesAt ${tm.circles.toFixed(2)} (the slowest pose ${tm.circlesMax.toFixed(2)})`);
+  L(`${boss}: bossCirclesAt at the largest placement (${tm.big.n} circles): median ${tm.big.us.toFixed(1)} us a call, the slowest round ${tm.big.max.toFixed(1)} us (20 rounds of 50 calls; the slowest single call ${tm.big.one.toFixed(1)} us); in a fresh process, ${FRESH_CALLS} single calls: median ${tm.big.fresh.us.toFixed(1)} us, p99 ${tm.big.fresh.p99.toFixed(1)} us (gated), p99.9 ${tm.big.fresh.p999.toFixed(1)} us, the slowest ${tm.big.fresh.one.toFixed(1)} us (report only)`);
 }
 
 const main = async (argv) => {
@@ -1228,6 +1369,7 @@ const main = async (argv) => {
     for (const boss of BOSS_IDS) {
       if (!have[boss] || !stamps[boss]) { bad.push(`no ${boss} volumes or stamp`); continue; }
       if (outputHash(boss, have[boss]) !== stamps[boss].volumes) bad.push(`${boss}'s volumes are not the ones the tool wrote (edited by hand?)`);
+      if (!hasReach(have[boss]) || reachHash(have[boss]) !== stamps[boss].reach) bad.push(`${boss}'s reach bounds are not the ones the tool wrote (edited by hand?)`);
       if (inputsHash(boss) !== stamps[boss].inputs) stale.push(boss);
     }
     if (!bad.length && cur !== render(have, stamps)) bad.push('the file is not laid out as the tool writes it');
@@ -1239,7 +1381,7 @@ const main = async (argv) => {
         await pageUp(cdp, srv.port, stale);
         for (const boss of stale) {
           const { vols, info } = await generateBoss(cdp, boss, {});
-          if (outputHash(boss, vols) !== stamps[boss].volumes) { console.error(`hitshapes: ${OUT} is stale for ${boss} (its inputs changed and the volumes differ; run node tools/worldboss/hitshapes.mjs)`); process.exit(1); }
+          if (outputHash(boss, vols) !== stamps[boss].volumes || reachHash(vols) !== stamps[boss].reach) { console.error(`hitshapes: ${OUT} is stale for ${boss} (its inputs changed and the volumes or the reach bounds differ; run node tools/worldboss/hitshapes.mjs)`); process.exit(1); }
           if (info.floors.fails.length) { console.error(`hitshapes: ${boss} under the floors:\n  ${info.floors.fails.join('\n  ')}`); process.exit(1); }
         }
       } finally { cdp.close(); srv.stop(); }
@@ -1258,11 +1400,11 @@ const main = async (argv) => {
       const { vols, info } = await generateBoss(cdp, boss, { log: report ? (m) => console.log('  ' + m) : () => {} });
       clearTimeout(dog);
       HIT[boss] = vols; st[boss] = { inputs: inputsHash(boss) };
-      const bytes = bossBytes(HIT)[boss], tm = timing(boss, HIT);
-      if (report) reportBoss(boss, info, tm, bytes);
+      const bytes = bossBytes(HIT)[boss], tm = timing(boss, HIT, info.reach.largest);
+      if (report) reportBoss(boss, vols, info, tm, bytes);
       const fails = info.floors.fails.slice();
       if (bytes > CAP_BYTES) fails.push(`${boss}: ${bytes} bytes of volumes (at most ${CAP_BYTES})`);
-      if (tm.near > 25) fails.push(`${boss}: hitBoss takes ${tm.near.toFixed(1)} us for a near miss (at most 25, ruling C10-N13 A2)`);
+      fails.push(...costFails(boss, tm));
       if (fails.length) throw new Error(`${boss} BLOCKED (ruling C10-N13 section 3):\n  ${fails.join('\n  ')}`);
     }
     if (cdp.errors.length) throw new Error('page errors: ' + cdp.errors.slice(0, 3).join(' | '));

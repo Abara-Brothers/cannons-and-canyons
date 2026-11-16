@@ -118,6 +118,13 @@
 //             the flat line the module clips the boss at (Cratermaw sinking:
 //             its ground line, while 0 < burrow < 1), else null: below it
 //             nothing is hit (shot-state.js hitBoss) or splashed (score.js).
+//             The frames are built part by part, when first asked for (ruling
+//             C10-N19 (2)): pose.boneFrames(part), a hidden function, answers
+//             that part's bones in BONES order, built once per pose (an
+//             unknown part throws a RangeError); pose.bones, an accessor,
+//             builds every part's the first time it is read. So a shot that
+//             the reach bounds keep far from a part builds none of its frames
+//             (shot-state.js placeSpheres); a pose's bones set by hand win.
 //               Cratermaw (cam: the view's projection centre with the bob,
 //                 D = FOC 1100 design units, mn 0.22, kz = 1 / k, k the view's
 //                 world units per design unit): body (every rig item but the
@@ -150,6 +157,30 @@
 //                 tail; the collar rides tail_2seg0); clawL / clawR (the rig's
 //                 claw sd 0 / 1) arm1, arm2, hand (the mega form's gauntlet
 //                 rides it), fingerF and fingerM. The legs are never hit.
+//               The Hydra (cam: its pose's own camera, pj's, at the size
+//                 drawn: ox its x, oy its ground less HORIZ x K, D = EYE x K
+//                 (the Overlord's kRef's), mn 0.2, kz 1, K = q x k world
+//                 units a design unit, k the pose's at the world frame and q
+//                 the size's over M's (1 for the Overlord); every w null, m
+//                 the camera's rows on the bone's axes and its origin's
+//                 scaled by K; the bones are read off the pose at the world
+//                 frame, where drawPose leaves the cable run's wave): body
+//                 has body_collar (the ring, the crown riding it),
+//                 body_tube00-41 (the coil's 85 samples in pieces of two from
+//                 the tail tip, each stretched by its length and width over
+//                 the rest pose's: x along it, z level across it, y = z x x)
+//                 and in the mega form body_halo (its first segment's frame;
+//                 all twelve ride it) and the six braided heads' body_hN
+//                 skull, jaw and n0-n3 (N 0, 1, 2, 6, 7, 8); headL, headM and
+//                 headR are the heads 0, 1, 2 (the Overlord's 3, 4, 5), each
+//                 its skull (fangs, fins, hood and horns ride it), its jaw
+//                 (the jaw's frame at its open angle, the left one hanging
+//                 loose in stage 3; the upper fangs and the throat ride it)
+//                 and its neck's n0-n3 (stretched pieces at 0, 0.25, 0.5,
+//                 0.75 and 1 of its curve; of the 0.42 stump while the head
+//                 flies), and headR_finBroken (the base form's snapped fin,
+//                 from stage 2; the Overlord's rides body_h2skull). None is
+//                 null in its form but headR_finBroken before stage 2.
 //   parts    one frame per part (PARTS), the C9/C10 contract C10's qaPart
 //             inverts: origin = the part's joint projected as drawn (x01,
 //             y01); rot = the canvas angle (y down, atan2(dy, dx)) of the
@@ -214,7 +245,8 @@
 // pose, the scene's body pose P at the world frame (12,000 x 5,520 px, size
 // M's scale or the Overlord's; its art below); the drawing side passes it to
 // draw / drawMega as s.pose with x, groundY, u and size (the module's
-// pass-through scales it there) and sets pose.hp on a copy. Stormwing: its
+// pass-through scales it there) and sets pose.hp and pose.reduced on a copy
+// (s.game: the module's gameS does all of it). Stormwing: its
 // views' draw state s, x01 / groundY01 for the ground point, alt in hover
 // units (as the module has it), vx in tank heights a second, the Broadside
 // barrels aimed at the world frame (below); the drawing side adds x = x01 w,
@@ -478,12 +510,20 @@ const armBones = (p) => ({
 });
 const clawBones = (p) => ({ [p + '_arm1']: ALL, [p + '_arm2']: ALL, [p + '_hand']: ALL, [p + '_fingerF']: ALL, [p + '_fingerM']: ALL });
 const tailBones = (p, b) => ({ [p + 'seg0']: b, [p + 'seg1']: b, [p + 'seg2']: b, [p + 'seg3']: b, [p + 'seg4']: b, [p + 'telson']: b });
+// the Hydra's: a head's skull, its jaw and its neck in four pieces (n0 at the collar, n3 the socket's,
+// the stump while the head flies); the coil's 42 stretched pieces (tube00 at the tail tip)
+const hydraHead = (p, b) => ({ [p + 'skull']: b, [p + 'jaw']: b, [p + 'n0']: b, [p + 'n1']: b, [p + 'n2']: b, [p + 'n3']: b });
+const hydraTubes = () => Object.fromEntries(Array.from({ length: 42 }, (_, j) => ['body_tube' + String(j).padStart(2, '0'), ALL]));
 export const BONES = deepFreeze({
   cratermaw: { body: { body: ALL, body_crown: MEGA, body_dish: MEGA }, armR: armBones('armR'), armL: armBones('armL') },
   scorpion: {
     body: { body: ALL, body_plate0: ALL, body_plate1: ALL, body_plate2: ALL, body_plate2half: BASE },
     tail: { ...tailBones('tail_', ALL), ...tailBones('tail_2', MEGA) },
     clawL: clawBones('clawL'), clawR: clawBones('clawR'),
+  },
+  hydra: {
+    body: { body_collar: ALL, ...hydraTubes(), body_halo: MEGA, ...Object.assign({}, ...[0, 1, 2, 6, 7, 8].map((i) => hydraHead('body_h' + i, MEGA))) },
+    headL: hydraHead('headL_', ALL), headM: hydraHead('headM_', ALL), headR: { ...hydraHead('headR_', ALL), headR_finBroken: BASE },
   },
 });
 
@@ -659,11 +699,40 @@ export function poseOfArt(bossId, a, size, stage) {
   if (!I) throw new RangeError(`boss-script poseOfArt: unknown boss ${String(bossId)}`);
   if (!STAGES[bossId].includes(stage)) throw new RangeError(`boss-script poseOfArt: ${bossId} has no damage stage ${String(stage)}`);
   const d = I.derive(a, stage);
-  return {
+  const pose = {
     x01: d.x01, y01: d.y01, r01: d.r01, facing: d.facing, act: d.act !== undefined ? d.act : a.act, phase: a.phase, size, mega: a.mega,
     plane: d.plane, hidden: d.hidden, parts: d.parts, key: d.key, stage,
-    bones: d.bones || {}, cam: d.cam || NO_CAM, clip: d.clip === undefined ? null : d.clip,
+    bones: null, cam: d.cam || NO_CAM, clip: d.clip === undefined ? null : d.clip,
   };
+  if (typeof d.bones === 'function') lazyBones(pose, PARTS[bossId], d.bones);
+  else pose.bones = d.bones || {};
+  return pose;
+}
+// A ported boss's bones are built part by part, the first time they are asked for, and kept on that
+// pose (ruling C10-N19 (2)). The hit test asks for a part's frames only when the point is inside the
+// part's reach bound (shot-state.js placeSpheres), so a shell far from a part, or from the whole boss,
+// never pays for that part's frames, and a server tests every shell point against a fresh pose.
+// derive's bones(part) answers that part's frames alone, in BONES order. pose.boneFrames(part) (not
+// enumerable: the pose's fields stay the header's) answers them; pose.bones, read whole, holds every
+// part's, built the first time it is read. Once bones has been read or set, boneFrames answers from
+// it, so a frame changed or replaced there is the frame placed, as before the frames were lazy.
+function lazyBones(pose, parts, build) {
+  const memo = new Map();
+  let all = null;
+  const boneFrames = (part) => {
+    if (all) return all;
+    if (!memo.has(part)) memo.set(part, build(part));
+    return memo.get(part);
+  };
+  Object.defineProperty(pose, 'bones', {
+    enumerable: true, configurable: true,
+    get() {
+      if (!all) { const o = {}; for (const p of parts) Object.assign(o, boneFrames(p)); all = o; }
+      return all;
+    },
+    set(v) { all = v; },
+  });
+  Object.defineProperty(pose, 'boneFrames', { value: boneFrames });
 }
 
 export function weakSpotAt(script, tMs) {
@@ -1327,7 +1396,7 @@ IMPL.cratermaw = (() => {
       x01: body.x01, y01: body.y01, r01: H / 2 / FH, facing: V.near, plane: 'play', hidden: burrow >= 1,
       parts: { body, armR: arm(1), armL: arm(-1) },
       key: (mega ? 'mega-' : '') + (burrow > 0 ? 'burrow' : a.act || 'idle') + (V.near < 0 ? '-l' : '-r'),
-      bones: bonesOf(sp, V, mega, pz, armP, spread),
+      bones: (part) => bonesOf(sp, V, mega, pz, armP, spread, part),
       cam: { ox: V.cx, oy: V.cy, D: FOC, mn: 0.22, kz: 1 / V.k },
       // drawBoss clips a sinking boss at its flat ground line, groundY + 0.5 (clipAboveGround :1483-1491)
       clip: burrow > 0 && burrow < 1 ? a.groundY01 + 0.5 / FH : null,
@@ -1340,8 +1409,10 @@ IMPL.cratermaw = (() => {
   // depth D), w the perspective factor of the frm the module draws the piece with, or null where it
   // draws it with several (the body, the jaws, the crown, the dish: cam gives it point by point).
   // The boom ram's local x is stretched by its length over RAM_L0 design units (it slides in and out).
+  // One part's bones at a time (ruling C10-N19 (2): poseOfArt builds a part's frames when they are asked for).
   const RAM_L0 = 40;
-  function bonesOf(sp, V, mega, pz, armP, spread) {
+  function bonesOf(sp, V, mega, pz, armP, spread, part) {
+    if (!Object.prototype.hasOwnProperty.call(BONES.cratermaw, part)) throw new RangeError(`boss-script: cratermaw has no part ${String(part)}`);
     const k = V.k;
     // m of the pose P (body coords), turned by Rb about tb (in P's coords) and stretched sx along x
     const M = (P, tb, Rb, sx) => {
@@ -1350,15 +1421,19 @@ IMPL.cratermaw = (() => {
       return [L[0] * s, L[1], L[2], k * (c[0] + t[0] + V.c0[0]), L[3] * s, L[4], L[5], k * (c[1] + t[1] + V.c0[1]), L[6] * s, L[7], L[8], k * (c[2] + t[2] + V.c0[2])];
     };
     const Z3 = [0, 0, 0];
-    const out = { body: { m: M(pose(), Z3, null, 1), w: null }, body_crown: null, body_dish: null };
-    if (mega) {
-      const spin = -(sp.t || 0) * (sp.reduced ? 0.5 : 1.3) * (sp.crownRate || 1);
-      out.body_crown = { m: M(poseMul(pose(ALONG_X, [MAW.x, MAW.y, 0]), rz3(spin), [0, 0, MAW.hl + (sp.mawExt || 0)]), Z3, null, 1), w: null };
-      const PM = poseMul(pose(), UPF, [MAST.x, MAST.y, 0]), top2 = 9 + lerp(8, 22, 1) + lerp(4, 16, 1);
-      out.body_dish = { m: M(poseMul(PM, ry3(-lerp(0.62, 0.95, c01(sp.charge || 0))), [0, 0, top2 + 2]), Z3, null, 1), w: null };
+    const out = {};
+    if (part === 'body') {
+      out.body = { m: M(pose(), Z3, null, 1), w: null }; out.body_crown = null; out.body_dish = null;
+      if (mega) {
+        const spin = -(sp.t || 0) * (sp.reduced ? 0.5 : 1.3) * (sp.crownRate || 1);
+        out.body_crown = { m: M(poseMul(pose(ALONG_X, [MAW.x, MAW.y, 0]), rz3(spin), [0, 0, MAW.hl + (sp.mawExt || 0)]), Z3, null, 1), w: null };
+        const PM = poseMul(pose(), UPF, [MAST.x, MAST.y, 0]), top2 = 9 + lerp(8, 22, 1) + lerp(4, 16, 1);
+        out.body_dish = { m: M(poseMul(PM, ry3(-lerp(0.62, 0.95, c01(sp.charge || 0))), [0, 0, top2 + 2]), Z3, null, 1), w: null };
+      }
     }
     for (const sgn of [1, -1]) {
       const b = sgn > 0 ? 'armR' : 'armL';
+      if (b !== part) continue;
       const PA = armFrame(sgn, spread), J = armJoints(armP(sgn));
       const F = frm(V, PA, [J.ex * 0.6, J.ey * 0.6, 0]), w = F.p;
       const bdx = J.ex, bdy = J.ey, bl = Math.hypot(bdx, bdy) || 1, bnx = -bdy / bl, bny = bdx / bl;
@@ -1391,7 +1466,7 @@ IMPL.cratermaw = (() => {
     }
     // in BONES order
     const o = {};
-    for (const part of Object.keys(BONES.cratermaw)) for (const id of Object.keys(BONES.cratermaw[part])) o[id] = out[id];
+    for (const id of Object.keys(BONES.cratermaw[part])) o[id] = out[id];
     return o;
   }
   // The weak spot: the module's own core (coreAt / coreAtMega). Exposure
@@ -2156,21 +2231,31 @@ IMPL.scorpion = (() => {
     for (const r of C) m.push(vdot(r, ax[0]), vdot(r, ax[1]), vdot(r, ax[2]), k * vdot(r, o));
     return m;
   }
-  function bonesOf(info, mega, stage) {
+  // One part's bones at a time (ruling C10-N19 (2): poseOfArt builds a part's frames when they are asked for).
+  function bonesOf(info, mega, stage, part) {
+    if (!Object.prototype.hasOwnProperty.call(BONES.scorpion, part)) throw new RangeError(`boss-script: scorpion has no part ${String(part)}`);
     const B = info.B, P = info.P, px = BOSS.plates, py = BOSS.plateY, out = {};
     const put = (id, F) => { out[id] = F ? { m: boneM(F), w: null } : null; };
-    put('body', B);
-    put('body_plate0', P.plateOpen > 0 ? fMul(fMul(fMul(B, fT(px[0] + 0.25, py, 0)), fRZ(0, 0, 0, -P.plateOpen * 1.05)), fT(-0.25, 0, 0)) : fMul(B, fRZ(px[0], py, 0, -0.06)));
-    put('body_plate1', mega || stage < 1 ? fMul(B, fRZ(px[1], py, 0, -0.06)) : null);
-    put('body_plate2', mega || stage < 2 ? fMul(B, fRZ(px[2], py, 0, -0.06)) : null);
-    const sw = 0.1 * Math.sin(info.t * 2.3) + 0.04 * Math.sin(info.t * 5.1);
-    put('body_plate2half', !mega && stage === 2 ? fMul(fMul(fMul(B, fT(px[2], py + 0.03, 0.66 * 0.92)), fRX(0, 0, 0, -1.95 + sw)), fT(0, 0, -0.33)) : null);
-    for (const [k, pre] of [[0, 'tail_'], [1, 'tail_2']]) {
-      const segs = k === 0 || mega ? info.tails[k].segs : null;
-      for (let i = 0; i <= BOSS.tailN; i++) put(pre + (i < BOSS.tailN ? 'seg' + i : 'telson'), segs && segs[i]);
+    if (part === 'body') {
+      put('body', B);
+      put('body_plate0', P.plateOpen > 0 ? fMul(fMul(fMul(B, fT(px[0] + 0.25, py, 0)), fRZ(0, 0, 0, -P.plateOpen * 1.05)), fT(-0.25, 0, 0)) : fMul(B, fRZ(px[0], py, 0, -0.06)));
+      put('body_plate1', mega || stage < 1 ? fMul(B, fRZ(px[1], py, 0, -0.06)) : null);
+      put('body_plate2', mega || stage < 2 ? fMul(B, fRZ(px[2], py, 0, -0.06)) : null);
+      const sw = 0.1 * Math.sin(info.t * 2.3) + 0.04 * Math.sin(info.t * 5.1);
+      put('body_plate2half', !mega && stage === 2 ? fMul(fMul(fMul(B, fT(px[2], py + 0.03, 0.66 * 0.92)), fRX(0, 0, 0, -1.95 + sw)), fT(0, 0, -0.33)) : null);
+    } else if (part === 'tail') {
+      for (const [k, pre] of [[0, 'tail_'], [1, 'tail_2']]) {
+        const segs = k === 0 || mega ? info.tails[k].segs : null;
+        for (let i = 0; i <= BOSS.tailN; i++) put(pre + (i < BOSS.tailN ? 'seg' + i : 'telson'), segs && segs[i]);
+      }
+    } else {
+      const sd = part === 'clawL' ? 0 : 1;
+      for (const q of ['arm1', 'arm2', 'hand', 'fingerF', 'fingerM']) put(part + '_' + q, info.claws[sd][q]);
     }
-    for (const [sd, p] of [[0, 'clawL_'], [1, 'clawR_']]) for (const q of ['arm1', 'arm2', 'hand', 'fingerF', 'fingerM']) put(p + q, info.claws[sd][q]);
-    return out;
+    // in BONES order
+    const o = {};
+    for (const id of Object.keys(BONES.scorpion[part])) o[id] = out[id];
+    return o;
   }
   // the pose at the world frame, its parts in the C9/C10 frames (the header), its bones at the damage stage
   function derive(a, stage) {
@@ -2189,7 +2274,7 @@ IMPL.scorpion = (() => {
       plane: a.back ? 'behind' : 'play', hidden: false,
       parts: { body, tail: part(info.tails[0].root, info.tails[0].tip), clawL: claw(0), clawR: claw(1) },
       key: (mega ? 'mega-' : '') + surface + (a.act || 'idle') + (facing < 0 ? '-l' : '-r'),
-      bones: bonesOf(info, mega, stage), cam: SC_CAM, clip: null,
+      bones: (part) => bonesOf(info, mega, stage, part), cam: SC_CAM, clip: null,
     };
   }
   // The weak spot: the module's own core (coreAt / coreAtMega). Exposure
@@ -2263,6 +2348,7 @@ IMPL.hydra = (() => {
     top: 104,
     coil: { R0: 27, R1: 17, y0: 7.6, y1: 40, turns: 2.25, w0: 8, w1: 15, rise: 52, lean: 4 },
     tail: { len: 0.2 },
+    neckW: [11, 8.5], collarR: 15,
     heads: [
       { kind: 'side', p: [-33, 9, 6], hd: Math.PI - 0.36, pitch: 0.1, hs: 1.45 },
       { kind: 'front', p: [0, 17, 2], hd: Math.PI / 2, pitch: 0.2, hs: 1.4 },
@@ -2273,6 +2359,7 @@ IMPL.hydra = (() => {
     top: 208,
     coil: { R0: 42, R1: 28, y0: 10, y1: 77, turns: 2.75, w0: 12, w1: 25, rise: 94, lean: 6 },
     tail: { len: 0.16 },
+    neckW: [15, 11], collarR: 25,
     heads: [
       { kind: 'side', braid: 1, p: [-42, 64, -18], hd: Math.PI - 0.16, pitch: -0.2, hs: 1.5 },
       { kind: 'side', braid: 1, p: [-84, 26, -12], hd: Math.PI - 0.04, pitch: 0.12, hs: 1.55 },
@@ -2297,8 +2384,9 @@ IMPL.hydra = (() => {
   // head), half its length, at the head's own scale H.hs, centred on the core (rigOf's H.core)
   const CORE_R = (13.8 - 5.4) / 2;
 
-  // ---- the body's collar (coilPt :763-779, cablePt :784-795, bodySamples :797-813) ----
-  // The parts read only the collar, the body's last sample (s 1.1): the rise out of the top loop.
+  // ---- the body (coilPt :763-779, cablePt :784-795, bodySamples :797-813) ----
+  // The parts read only the collar, the body's last sample (s 1.1): the rise out of the top loop; the
+  // bones read every sample (coilPt, bodyPts).
   function coilRise(s, P, CF) {
     const c = CF.coil, br = P.reduced ? 0 : Math.sin(P.t * 1.6) * 0.012, sw = 1 + (P.swell || 0), yaw = P.yaw || 0;
     const f = (s - 1) / 0.1, lz = c.R1 + c.lean * f * f;
@@ -2310,9 +2398,10 @@ IMPL.hydra = (() => {
     const Xp = cb.xh - cb.dir * (1 - sc) * cb.L, yc = cabY(cb, Xp);
     const X = (Xp - P.x) / k, Yc = (P.G - yc) / k;
     const ph = ((Xp + (cb.slide || 0)) / cb.lam) * TAU;
-    const w = lerp(c.w0 * 1.25, c.w1 * 1.05, sc);
+    let w = lerp(c.w0 * 1.25, c.w1 * 1.05, sc);
     let x = X, y = Yc + 1.5 + Math.cos(ph) * 5.5 - (0.5 - 0.5 * Math.cos(ph)) * 6, z = Math.sin(ph) * 8;
     if (s > 0.84) { const f = ease((s - 0.84) / 0.26); x += cb.dir * f * 3; y = lerp(y, Yc + 21, f); z = lerp(z, 3, f); }
+    if (s < 0) { const f = -s / CF.tail.len; y -= f * f * 12; x -= cb.dir * f * 10; z += f * 4; w = lerp(c.w0, c.w0 * 0.3, f); }
     return { p: [x, y, z], w };
   }
   const BODY_N = 84;
@@ -2335,12 +2424,13 @@ IMPL.hydra = (() => {
       const loc = [hd.p[0] + bob[0] + (ov.dx || 0), hd.p[1] + bob[1] + (ov.dy || 0), hd.p[2] + bob[2] + (ov.dz || 0)];
       const hdg = hd.hd + (ov.dhd || 0) + Math.sin(t * 1.2 * sp + ph) * 0.07 * am;
       const pit = hd.pitch + (ov.dp || 0) + Math.sin(t * 1.3 * sp + ph * 0.7) * 0.05 * am;
-      const homeO = add3(collar, yawV(loc, cyw, syw));
-      let o = homeO, fr = frame(hdg - yaw, pit);
+      const homeO = add3(collar, yawV(loc, cyw, syw)), homeFr = frame(hdg - yaw, pit);
+      let o = homeO, fr = homeFr;
       if (ov.off) { o = [ov.wx, ov.wy, ov.wz]; fr = frame(ov.whd, ov.wp || 0); }
       const sc = hd.hs * (ov.grow == null ? 1 : ov.grow);
       const xf = XF(o, fr, sc), op = pj(C, o[0], o[1], o[2]);
-      return { hd, xf, op, hs: sc * k * op.s, home: { o: homeO, whd: hdg - yaw, wp: pit } };
+      // (the bones') i, off, jaw and the home frame homeX, as rigOf has them (H.home)
+      return { hd, i, xf, op, hs: sc * k * op.s, home: { o: homeO, whd: hdg - yaw, wp: pit }, homeX: XF(homeO, homeFr, hd.hs), off: !!ov.off, jaw: c01(ov.jaw || 0) };
     });
     return { C, collar, heads };
   }
@@ -2745,13 +2835,173 @@ IMPL.hydra = (() => {
     return out;
   }
 
+  // ---- the bones (ruling C10-N13; the header) -------------------------------------------------------
+  // The module's coilPt whole (:763-779: the coil, the rise and the tail), bodySamples (:797-813) without
+  // the camera, neckCtl (:1336-1350, its memo left out), jawXF (:1198-1204) and haloFrame / haloSegXF
+  // (:1878-1890), as they are. The bones are read off the pose at its world frame (a.pose, size M's
+  // scale), not off sized(): drawPose scales the drawn pose about its ground point, which leaves the cable
+  // run's wave where it is, while sized() moves its phase. The camera carries the size instead.
+  const mul3 = (a, f) => [a[0] * f, a[1] * f, a[2] * f];
+  const bez3 = (p0, p1, p2, p3, f) => { const u = 1 - f, a = u * u * u, b = 3 * u * u * f, c = 3 * u * f * f, d = f * f * f; return [a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1], a * p0[2] + b * p1[2] + c * p2[2] + d * p3[2]]; };
+  const len3 = (v) => Math.hypot(v[0], v[1], v[2]);
+  function coilPt(s, P, CF) {
+    const c = CF.coil, br = P.reduced ? 0 : Math.sin(P.t * 1.6) * 0.012, sw = 1 + (P.swell || 0), yaw = P.yaw || 0;
+    if (s > 1) return coilRise(s, P, CF);
+    if (s < 0) {
+      const th0 = -c.turns * TAU + yaw * 0.35, f = -s / CF.tail.len;
+      const o = [Math.sin(th0), 0, Math.cos(th0)], bk = [-Math.cos(th0), 0, Math.sin(th0)];
+      const p0 = [c.R0 * o[0], c.y0, c.R0 * o[2]];
+      const flick = (P.reduced ? 0.3 : 1) * Math.sin(P.t * 2.1 + 0.7) * 2.6 * f * f;
+      const q = bez3(p0, add3(p0, mul3(bk, 7)), add3(add3(p0, mul3(bk, 9)), add3(mul3(o, 9), [0, -0.6, 5])), add3(add3(p0, mul3(bk, 6)), add3(mul3(o, 19), [0, -1.4 + flick, 12])), f);
+      return { p: q, w: lerp(c.w0, c.w0 * 0.3, f) * sw };
+    }
+    const th = -(1 - s) * c.turns * TAU + yaw * (0.35 + 0.65 * s), R = lerp(c.R0, c.R1, s);
+    return { p: [R * Math.sin(th), lerp(c.y0, c.y1, s) * (1 + br), R * Math.cos(th)], w: lerp(c.w0, c.w1, s) * sw };
+  }
+  function bodyPts(P, CF) {
+    const out = [], s0 = -CF.tail.len, s1 = 1.1;
+    for (let i = 0; i <= BODY_N; i++) {
+      const s = s0 + (s1 - s0) * (i / BODY_N);
+      let a = coilPt(s, P, CF);
+      if (P.cab && P.blend > 0) { const b = cablePt(s, P, CF), f = P.blend; a = { p: lerp3(a.p, b.p, f), w: lerp(a.w, b.w, f) }; }
+      out.push(a);
+    }
+    return out;
+  }
+  function neckCtl(R, H, P, CF) {
+    const collar = R.collar, yaw = P.yaw || 0, cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const hd = H.hd, side = hd.kind === 'side';
+    const dl = side ? norm3([hd.p[0], 0, hd.p[2] * 0.6]) : [0, 0, 1];
+    const rr = CF.collarR * 0.42;
+    const root = add3(collar, yawV([dl[0] * rr, 2.6, dl[2] * rr + (side ? 0 : 1)], cy, sy));
+    const X = H.off ? H.homeX : H.xf;
+    const sock = xfP(X, [-4.2, 1.6, 0]);
+    const p1 = add3(root, yawV(side ? [dl[0] * 12, Math.max(1.5, hd.p[1] * 0.3), dl[2] * 12 + 3] : [0, 8, 1.5], cy, sy));
+    const p2 = add3(sock, add3(mul3(X.a, -9 * X.sc * 0.62), [0, -7, 0]));
+    return [root, p1, p2, sock];
+  }
+  function jawXF(xf, th) {
+    const c = Math.cos(th), s = Math.sin(th), hb = -2.0, F = xf.a, Uv = xf.b;
+    const A = [c * F[0] - s * Uv[0], c * F[1] - s * Uv[1], c * F[2] - s * Uv[2]];
+    const B = [s * F[0] + c * Uv[0], s * F[1] + c * Uv[1], s * F[2] + c * Uv[2]];
+    const o = [xf.o[0] + xf.sc * (-hb * s * F[0] + hb * (1 - c) * Uv[0]), xf.o[1] + xf.sc * (-hb * s * F[1] + hb * (1 - c) * Uv[1]), xf.o[2] + xf.sc * (-hb * s * F[2] + hb * (1 - c) * Uv[2])];
+    return { o, a: A, b: B, c: xf.c, sc: xf.sc };
+  }
+  function haloFrame(R, P) {
+    const mid = R.heads.find((H) => H.hd.kind === 'front'), yaw = P.yaw || 0;
+    const ctr = xfP(mid.homeX, [-10, 9, 0]);
+    const X = [Math.cos(yaw), 0, -Math.sin(yaw)], tilt = 0.22;
+    const N0 = [Math.sin(yaw), 0, Math.cos(yaw)];
+    const Y = norm3(add3(mul3([0, 1, 0], Math.cos(tilt)), mul3(N0, -Math.sin(tilt))));
+    return { ctr, X, Y, N: cross3(X, Y), R: 54 };
+  }
+  function haloSegXF(Hf, q, rot) {
+    const a = rot + (q * TAU) / 12, ca = Math.cos(a), sa = Math.sin(a);
+    const A = add3(mul3(Hf.X, ca), mul3(Hf.Y, sa)), B = add3(mul3(Hf.X, -sa), mul3(Hf.Y, ca));
+    return { o: Hf.ctr, a: A, b: B, c: Hf.N, sc: Hf.R };
+  }
+  // A bone's matrix (the header's {m, w: null}): local (world units) to the camera's (X, Y, Z) at K world
+  // units a design unit, through the camera's rows (rowsOf: pj's X row, its up row, its depth row, 9 numbers);
+  // A, B, N the bone's axes in design units a local unit times K (unit for a rigid bone; a stretched one's
+  // scaled), O its origin. In scalars: hitBoss evaluates every bone of the pose on each test (the cost of
+  // ruling C10-N13 A2), so nothing here builds a vector it can do without.
+  const rowsOf = (C) => [C.oc, 0, C.os, C.os * C.sp, C.cp, -C.oc * C.sp, -C.os * C.cp, C.sp, C.oc * C.cp];
+  function hyM(Rw, K, yh, ox, oy, oz, ax, ay, az, bx, by, bz, nx, ny, nz) {
+    return { m: [
+      Rw[0] * ax + Rw[1] * ay + Rw[2] * az, Rw[0] * bx + Rw[1] * by + Rw[2] * bz, Rw[0] * nx + Rw[1] * ny + Rw[2] * nz, K * (Rw[0] * ox + Rw[1] * oy + Rw[2] * oz),
+      -(Rw[3] * ax + Rw[4] * ay + Rw[5] * az), -(Rw[3] * bx + Rw[4] * by + Rw[5] * bz), -(Rw[3] * nx + Rw[4] * ny + Rw[5] * nz), K * yh - K * (Rw[3] * ox + Rw[4] * oy + Rw[5] * oz),
+      Rw[6] * ax + Rw[7] * ay + Rw[8] * az, Rw[6] * bx + Rw[7] * by + Rw[8] * bz, Rw[6] * nx + Rw[7] * ny + Rw[8] * nz, K * (Rw[6] * ox + Rw[7] * oy + Rw[8] * oz),
+    ], w: null };
+  }
+  const rigid = (Rw, K, yh, xf) => hyM(Rw, K, yh, xf.o[0], xf.o[1], xf.o[2], xf.a[0], xf.a[1], xf.a[2], xf.b[0], xf.b[1], xf.b[2], xf.c[0], xf.c[1], xf.c[2]);
+  // a stretched piece from a to b: x along it, stretched by its length over its rest length Lr; y and z
+  // across it (z level, y = z x x), scaled by its width over its rest width (sw)
+  function stretched(Rw, K, yh, a, b, Lr, sw) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.sqrt(dx * dx + dy * dy + dz * dz), l = L || 1;
+    const X0 = dx / l, X1 = dy / l, X2 = dz / l;
+    // Z = X x (0, 1, 0), else X x (1, 0, 0) when X is near the vertical; then y = Z x X
+    let Z0 = -X2, Z1 = 0, Z2 = X0;
+    if (Math.sqrt(Z0 * Z0 + Z2 * Z2) < 0.1) { Z0 = 0; Z1 = X2; Z2 = -X1; }
+    const zl = Math.sqrt(Z0 * Z0 + Z1 * Z1 + Z2 * Z2) || 1;
+    Z0 /= zl; Z1 /= zl; Z2 /= zl;
+    const f = L / Lr;
+    return hyM(Rw, K, yh, a[0], a[1], a[2], X0 * f, X1 * f, X2 * f, (Z1 * X2 - Z2 * X1) * sw, (Z2 * X0 - Z0 * X2) * sw, (Z0 * X1 - Z1 * X0) * sw, Z0 * sw, Z1 * sw, Z2 * sw);
+  }
+  // the necks' four pieces end at these fractions of the drawn neck (0.42 of it for a flying head's stump)
+  const NECK_U = [0, 0.25, 0.5, 0.75, 1];
+  const neckWAt = (CF, H, u) => { const m = H.hd.braid && !H.off ? 1.05 : 1; return lerp(CF.neckW[0] * m, CF.neckW[1] * m, u); };
+  // the rest pose the stretched pieces are measured from: the body at its world origin, at t 0, unturned,
+  // on its spire, every head home (the module's qaRest, the same pose)
+  const REST = new Map();
+  function restOf(CF) {
+    if (REST.has(CF)) return REST.get(CF);
+    const P = { x: 0, G: 0, k: 1, t: 0, yaw: 0, reduced: false, blend: 0, cab: null, heads: [] }, R = rig(P, CF), S = bodyPts(P, CF);
+    const tube = Array.from({ length: 42 }, (_, j) => ({ L: len3(sub3(S[2 * j + 2].p, S[2 * j].p)), w: S[2 * j + 1].w }));
+    const necks = R.heads.map((H) => {
+      const c = neckCtl(R, H, P, CF);
+      return [0, 1, 2, 3].map((j) => ({ L: len3(sub3(bez3(...c, NECK_U[j + 1]), bez3(...c, NECK_U[j]))), w: neckWAt(CF, H, (NECK_U[j] + NECK_U[j + 1]) / 2) }));
+    });
+    const out = { tube, necks };
+    REST.set(CF, out);
+    return out;
+  }
+  // the bone ids, built once: the tubes', and each rig head's (heads 0-8 of the Overlord, 0-2 of the base form)
+  const TUBE_IDS = Array.from({ length: 42 }, (_, j) => 'body_tube' + String(j).padStart(2, '0'));
+  const headIds = (p) => ({ skull: p + 'skull', jaw: p + 'jaw', n: [0, 1, 2, 3].map((j) => p + 'n' + j) });
+  const HEAD_IDS = { mega: ['body_h0', 'body_h1', 'body_h2', 'headL_', 'headM_', 'headR_', 'body_h6', 'body_h7', 'body_h8'].map(headIds), base: ['headL_', 'headM_', 'headR_'].map(headIds) };
+  // The camera, and bones(part): one part's bones (BONES.hydra's order; null where the module draws none of
+  // it), built when poseOfArt is first asked for that part's frames (ruling C10-N19 (2)). The rig is
+  // evaluated once, by the first part asked for (or is derive's own, R0, where its sized pose is this
+  // very pose: size M and the Overlord); the coil's samples only for the body. The camera is the rig's
+  // own (rig: P.cam, else mkCam of the pose), read without the rig.
+  const PART_OF_HEAD = { base: ['headL', 'headM', 'headR'], mega: ['body', 'body', 'body', 'headL', 'headM', 'headR', 'body', 'body', 'body'] };
+  const NULLS = Object.fromEntries(Object.entries(BONES.hydra).map(([part, bs]) => [part, Object.fromEntries(Object.keys(bs).map((id) => [id, null]))]));
+  function bonesOf(a, stage, R0) {
+    const mega = !!a.mega, CF = mega ? OVER : HYDRA, P = a.pose, C = P.cam || mkCam(P.x, P.G, P.k, P.camO);
+    const q = mega ? 1 : SIZE_MUL[a.size] / SIZE_MUL.M, K = q * C.k, yaw = P.yaw || 0, Rw = rowsOf(C), yh = C.yh;
+    let R = R0 || null;
+    const bones = (part) => {
+      if (!Object.prototype.hasOwnProperty.call(BONES.hydra, part)) throw new RangeError(`boss-script: hydra has no part ${String(part)}`);
+      if (!R) R = rig(P, CF);
+      const rest = restOf(CF), out = { ...NULLS[part] };
+      if (part === 'body') {
+        const S = bodyPts(P, CF);
+        for (let j = 0; j < 42; j++) out[TUBE_IDS[j]] = stretched(Rw, K, yh, S[2 * j].p, S[2 * j + 2].p, rest.tube[j].L, S[2 * j + 1].w / rest.tube[j].w);
+        // the collar's frame: F = (cos -yaw, 0, sin -yaw), up, and F x up
+        const fc = Math.cos(-yaw), fs = Math.sin(-yaw);
+        out.body_collar = hyM(Rw, K, yh, R.collar[0], R.collar[1] + 0.6, R.collar[2], fc, 0, fs, 0, 1, 0, -fs, 0, fc);
+        if (mega) out.body_halo = rigid(Rw, K, yh, haloSegXF(haloFrame(R, P), 0, (P.reduced ? 0.04 : 0.16) * P.t));
+      }
+      const names = mega ? HEAD_IDS.mega : HEAD_IDS.base, owner = mega ? PART_OF_HEAD.mega : PART_OF_HEAD.base, pt = [0, 0, 0, 0, 0];
+      for (const H of R.heads) {
+        if (owner[H.i] !== part) continue;
+        const p = names[H.i];
+        out[p.skull] = rigid(Rw, K, yh, H.xf);
+        // the left head's jaw hangs loose in the critical stage (drawHead :1268)
+        const hang = stage >= 3 && H.i === 0 ? 0.3 + (P.reduced ? 0 : 0.07 * Math.sin(P.t * 1.9)) : 0;
+        out[p.jaw] = rigid(Rw, K, yh, jawXF(H.xf, Math.max(H.jaw * 0.5, hang)));
+        const c = neckCtl(R, H, P, CF), frac = H.off ? 0.42 : 1;
+        for (let j = 0; j <= 4; j++) pt[j] = bez3(c[0], c[1], c[2], c[3], NECK_U[j] * frac);
+        for (let j = 0; j < 4; j++) {
+          const r = rest.necks[H.i][j];
+          out[p.n[j]] = stretched(Rw, K, yh, pt[j], pt[j + 1], r.L, neckWAt(CF, H, ((NECK_U[j] + NECK_U[j + 1]) * frac) / 2) / r.w);
+        }
+      }
+      // the right head's snapped crest fin (the base form from stage 2; the Overlord's head 2's rides its skull)
+      if (part === 'headR' && !mega && stage >= 2) out.headR_finBroken = rigid(Rw, K, yh, R.heads[2].xf);
+      return out;
+    };
+    return { bones, cam: { ox: C.x, oy: C.G - C.yh * K, D: q * C.D, mn: 0.2, kz: 1 } };
+  }
+
   // ---- the boss's answers -----------------------------------------------------------------------
   // The module-shaped pose (poseS, :3579-3584): t, the ground point x01 / groundY01, face and yaw, act,
   // phase, size (not in the mega form, which drawMega draws at its own 8.0 tank heights), and pose, the
   // scene's body pose P at the world frame (12,000 x 5,520 px, size M's scale; the Overlord's own). The
   // drawing side passes it to draw / drawMega as s.pose, with x = x01 w, groundY = groundY01 h, u, size
   // (the module's pass-through, drawPose, places and scales it there) and sets pose.hp, the fight's
-  // health, on a copy; the damage stage follows from it.
+  // health, and pose.reduced on a copy; the damage stage follows from it (with s.game the module's
+  // gameS does all of it).
   function art(ctx, t, phase, size, mega) {
     const run = runAt(ctx.runs, t), B = baseAt(ctx, run, t);
     const P = assemble(B, (t - ctx.startAt) / 1000, overlaid(ctx, run, t, B));
@@ -2766,8 +3016,8 @@ IMPL.hydra = (() => {
     const P = sized(a.pose, mega ? 1 : SIZE_MUL[a.size] / SIZE_MUL.M);
     return { mega, P, R: rig(P, CF), idx: mega ? MEGA_HEADS : HEADS };
   }
-  function derive(a) {
-    const { mega, P, R, idx } = placed(a), C = R.C;
+  function derive(a, stage) {
+    const { mega, P, R, idx } = placed(a), C = R.C, B = bonesOf(a, stage, P === a.pose ? R : null);
     const c = pj(C, R.collar[0], R.collar[1], R.collar[2]), up = pj(C, R.collar[0], R.collar[1] + 1, R.collar[2]);
     const body = { x01: c.x / FW, y01: c.y / FH, rot: Math.atan2(up.y - c.y, up.x - c.x), scale: c.s };
     const head = (i) => {
@@ -2780,6 +3030,7 @@ IMPL.hydra = (() => {
       x01: body.x01, y01: body.y01, r01: ((mega ? MEGA_TANKS : S_TANKS * SIZE_MUL[a.size]) * U) / 2 / FH, facing, plane: 'play', hidden: false,
       parts: { body, headL: head(idx[0]), headM: head(idx[1]), headR: head(idx[2]) },
       key: shape + (a.act || 'idle') + (facing < 0 ? '-l' : '-r'),
+      bones: B.bones, cam: B.cam, clip: null,
     };
   }
   // The weak spot: the middle head's core (rigOf's H.core, :851), its circle round the gold diamond.
