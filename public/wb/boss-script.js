@@ -100,117 +100,69 @@
 //             BONES[boss][part][boneId] = {kind: 'solid' | 'plate', forms:
 //             'all' | 'base' | 'mega'}: each bone is one rigid (or, where the
 //             art stretches it, stretched) piece of one part, its id <part>
-//             or <part>_<piece>; a boss has no BONES entry until its port
-//             lands (its bones are then {}). bones[boneId] is null exactly
-//             when the module draws nothing of that bone at that moment (a
-//             mega-only bone outside the mega form, a piece hidden), else
-//             {m, w}: m 12 numbers, a row-major 3 x 4 matrix from the bone's
-//             local frame (world units at w = 1; whole world units in
+//             or <part>_<piece>. bones[boneId] is null exactly when the module
+//             draws nothing of that bone at that moment, else {m, w}: m 12
+//             numbers, a row-major 3 x 4 matrix from the bone's local frame
+//             (world units at w = 1; whole world units in
 //             public/wb/hit-volumes.js) to (X, Y, Z): X and Y the offset on
 //             screen in world units at w = 1, Z the depth (toward the viewer)
 //             in world units; w the perspective factor where the module draws
-//             the whole bone with one (its frm's p), else null, and then the
-//             boss's camera gives it point by point, w = D / max(mn D, D -
-//             kz Z). A point of the bone lands at (WB_FX + ox + X w, oy + Y w)
-//             (shot-state.js placeSpheres). cam = {ox, oy: the projection
-//             centre in world units of the frame (x from WB_FX), D, mn, kz};
-//             D and mn are null where no bone needs them. clip is the y01 of
-//             the flat line the module clips the boss at (Cratermaw sinking:
-//             its ground line, while 0 < burrow < 1), else null: below it
-//             nothing is hit (shot-state.js hitBoss) or splashed (score.js).
-//             The frames are built part by part, when first asked for (ruling
-//             C10-N19 (2)): pose.boneFrames(part), a hidden function, answers
-//             that part's bones in BONES order, built once per pose (an
-//             unknown part throws a RangeError); pose.bones, an accessor,
-//             builds every part's the first time it is read. So a shot that
-//             the reach bounds keep far from a part builds none of its frames
-//             (shot-state.js placeSpheres); a pose's bones set by hand win.
-//               Cratermaw (cam: the view's projection centre with the bob,
-//                 D = FOC 1100 design units, mn 0.22, kz = 1 / k, k the view's
-//                 world units per design unit): body (every rig item but the
-//                 arms, the mega crown and dish), w null, m the view's own
-//                 V.M and V.c0 (with the bob) scaled by k; per arm (armR the
-//                 rig's sgn +1, armL -1) boom (the arm frame F turned to the
-//                 elbow), boomram (from its anchor to the boom, stretched by
-//                 its length over RAM_L0), stick (F moved to the elbow and
-//                 turned to the wrist), stickram (from q0 to q1, the side it
-//                 is drawn on in the frame), bucket (the bucket pose PB; the
-//                 mega form's giant bucket on the gauntlet's PBk), pinS, pinE,
-//                 pinB (each pin builds its own frame), all with w = the
-//                 module's p of that piece; the mega form's sleeve (PS, w its
-//                 p) and jaws (PS, w null); body_crown (the crown's seat with
-//                 its spin) and body_dish (the dish PD0 with its aim), w null.
-//               The Scorpion (cam: its world camera on the ground at the
-//                 frame's middle, D = 16 boss units, mn 0.6 / 16, kz = 1 / k,
-//                 k the world units a boss unit; every w null, m the rig
-//                 frame's unit axes to (X, -vy, vz) of the camera's proj and
-//                 its origin's scaled by k): body (B; plate 3, the head, the
-//                 core, the chelicerae, the crown and the flank shields ride
-//                 it), body_plate0 (on its hinge while the plate opens),
-//                 body_plate1 and body_plate2 (null where the base form's
-//                 damage takes them: plate 1 from stage 1, plate 2 from stage
-//                 2; the mega form's crest blades keep them at every stage),
-//                 body_plate2half (the torn half hanging on its hinge, the
-//                 base form's stage 2 only); tail_seg0-4 and tail_telson (the
-//                 first tail's frames; the spikes and the barb ride them) and
-//                 the mega form's tail_2seg0-4 and tail_2telson (the second
-//                 tail; the collar rides tail_2seg0); clawL / clawR (the rig's
-//                 claw sd 0 / 1) arm1, arm2, hand (the mega form's gauntlet
-//                 rides it), fingerF and fingerM. The legs are never hit.
-//               The Hydra (cam: its pose's own camera, pj's, at the size
-//                 drawn: ox its x, oy its ground less HORIZ x K, D = EYE x K
-//                 (the Overlord's kRef's), mn 0.2, kz 1, K = q x k world
-//                 units a design unit, k the pose's at the world frame and q
-//                 the size's over M's (1 for the Overlord); every w null, m
-//                 the camera's rows on the bone's axes and its origin's
-//                 scaled by K; the bones are read off the pose at the world
-//                 frame, where drawPose leaves the cable run's wave): body
-//                 has body_collar (the ring, the crown riding it),
-//                 body_tube00-41 (the coil's 85 samples in pieces of two from
-//                 the tail tip, each stretched by its length and width over
-//                 the rest pose's: x along it, z level across it, y = z x x)
-//                 and in the mega form body_halo (its first segment's frame;
-//                 all twelve ride it) and the six braided heads' body_hN
-//                 skull, jaw and n0-n3 (N 0, 1, 2, 6, 7, 8); headL, headM and
-//                 headR are the heads 0, 1, 2 (the Overlord's 3, 4, 5), each
-//                 its skull (fangs, fins, hood and horns ride it), its jaw
-//                 (the jaw's frame at its open angle, the left one hanging
-//                 loose in stage 3; the upper fangs and the throat ride it)
-//                 and its neck's n0-n3 (stretched pieces at 0, 0.25, 0.5,
-//                 0.75 and 1 of its curve; of the 0.42 stump while the head
-//                 flies), and headR_finBroken (the base form's snapped fin,
-//                 from stage 2; the Overlord's rides body_h2skull). None is
-//                 null in its form but headR_finBroken before stage 2.
-//               Stormwing (cam: its pose's own camera, bossCam's: ox its x,
-//                 oy its ground, D = the camera's (520, or s.camD), mn 0.12,
-//                 kz = 1 / K, K the px a frame unit, R.K; every w null, m =
-//                 K x the camera's turn C.R on the bone's frame Fb, Fb the
-//                 rig's frame of the piece scaled to world units by 1 / K0,
-//                 K0 = K over the pose's depth scale s.scale, swFrames):
-//                 body has body_hull (the hull, the shoulder plates, the
-//                 spine fins, the turbine housing and faces, the collar
-//                 battery, the bay's well; the mega form's jet engines,
-//                 their fans and the core shields ride it), body_neck0-3 and
-//                 body_tail0-5 (stretched by their length over the rest
-//                 pose's; each spike and the ball at the far end ride them,
-//                 the mega form's stabiliser body_tail5), body_tailFin (the
-//                 tail fin, a plate: its plates' frame at the tail's tip,
-//                 bent from stage 2), body_head (eyes, brows, frills and
-//                 horns), body_jaw, body_throat (the open throat, a plate on
-//                 three of its corners, throatFrame; null while the jaw is
-//                 0.05 or less; ruling C10-N22 (1)), body_legL / body_legR (the rig's legN / legF,
-//                 +z the boss's left) thigh, shin, foot (stretched) and toes,
-//                 body_barrel0-4 (stretched; the muzzles ride them),
-//                 body_bayDoorL / body_bayDoorR (null unless the bay is
-//                 open), body_podL / body_podR (the mega form's cannon pods;
-//                 null outside it); per wing (wingL the rig's wingN, wingR
-//                 wingF) upper and fore (stretched; the shoulder, elbow and
-//                 wrist balls, the claw and the mega form's sleeves ride
-//                 them), wingx (the mega form's outer section and its fan;
-//                 null outside it), vane0-4 (plates: the vane's own plane,
-//                 its third column 0, x stretched by the drawn length over
-//                 the rest length, a snapped vane's 0.64; the far wing's
-//                 vane3 null from stage 2) and the nacelle.
+//             the whole bone with one, else null, and then the boss's camera
+//             gives it point by point, w = D / max(mn D, D - kz Z). A point of
+//             the bone lands at (WB_FX + ox + X w, oy + Y w) (shot-state.js
+//             placeSpheres). cam = {ox, oy: the projection centre in world
+//             units of the frame (x from WB_FX), D, mn, kz}; D and mn are null
+//             where no bone needs them. clip is the y01 of the flat line the
+//             module clips the boss at (Cratermaw sinking: its ground line,
+//             while 0 < burrow < 1), else null: below it nothing is hit
+//             (shot-state.js hitBoss) or splashed (score.js). The frames are
+//             built part by part, when first asked for (ruling C10-N19 (2)):
+//             pose.boneFrames(part), a hidden function, answers that part's
+//             bones in BONES order, built once per pose (an unknown part throws
+//             a RangeError); pose.bones, an accessor, builds every part's the
+//             first time it is read; a pose's bones set by hand win. What each
+//             bone holds is the module's bone pass's (s.qaBone, in its own
+//             comment); here the cameras and the bones in brief (k or K the
+//             world units a design or frame unit):
+//               Cratermaw: cam the view's projection centre with the bob, D =
+//                 FOC 1100 design units, mn 0.22, kz 1 / k. body (w null; m
+//                 the view's V.M and V.c0 scaled by k), the mega form's
+//                 body_crown and body_dish; per arm (armR the rig's sgn +1)
+//                 boom, boomram (stretched), stick, stickram, bucket, pinS,
+//                 pinE, pinB (w the piece's p), the mega sleeve (w its p) and
+//                 jaws (w null).
+//               The Scorpion: cam its world camera on the ground at the
+//                 frame's middle, D 16 boss units, mn 0.6 / 16, kz 1 / k; w
+//                 null. body and its plates 0-2 (each null where the damage
+//                 takes it) and the torn half, the two tails' seg0-4 and
+//                 telson, per claw arm1, arm2, hand, fingerF and fingerM. The
+//                 legs are never hit.
+//               The Hydra: cam its pose's own camera pj at the size drawn, D =
+//                 EYE x K, mn 0.2, kz 1; w null. body_collar, the coil's 42
+//                 stretched tubes, the Overlord's halo and six braided heads;
+//                 per head its skull, jaw and neck n0-n3 (the 0.42 stump while
+//                 it flies), and headR_finBroken from stage 2.
+//               Stormwing: cam bossCam's, D 520 (or s.camD), mn 0.12, kz 1 /
+//                 K; w null, m = K (C.R Fb), Fb the rig's frame scaled by
+//                 1 / K0 (swFrames). body_hull, neck0-3, head, jaw, the throat
+//                 and the tail fin (plates), tail0-5, per leg thigh, shin, foot
+//                 and toes, barrel0-4, the bay doors and the mega pods; per
+//                 wing upper, fore, the mega wingx, vane0-4 (plates), nacelle.
+//               The Warden: cam figPt's, ox its x, oy its ground, D = F3 440
+//                 design units, mn 0.25, kz 1 / k (k = H / 100); w null, m = k
+//                 (CAM0 Fb), Fb the rig's frame of the piece scaled by 1 / k,
+//                 a limb shaft's y by its length over its rest length
+//                 (wdFrames), drawn at the stage's hp (HP_OF). body: hips,
+//                 tabard, torso, chest, head, fin0 / fin0broken, the crest's
+//                 spike0 and spike4, halo (its spin in the frame; solid: 5.2
+//                 design units thick, never edge-on), haloCore (the gold ring
+//                 and the disc), haloGap3 / haloGap4 (the segments and rays
+//                 stage 3 / 4 breaks), per pauldron its own frame and its base,
+//                 chip and spike, per leg thigh, shin, knee and foot, the
+//                 Titan's ML / MR upper, elbow, fore and hand, ring and
+//                 tier0-5; arm1-arm4 (the rig's UL, UR, LL, LR) upper, elbow,
+//                 fore, the upper arms' handFist / handOpen, the lower arms'
+//                 hand, stump (broken off at stage 4) and the mega chakram.
 //   parts    one frame per part (PARTS), the C9/C10 contract C10's qaPart
 //             inverts: origin = the part's joint projected as drawn (x01,
 //             y01); rot = the canvas angle (y down, atan2(dy, dx)) of the
@@ -550,6 +502,16 @@ const PLATE = { kind: 'plate', forms: 'all' };
 const swLeg = (p) => ({ [p + 'thigh']: ALL, [p + 'shin']: ALL, [p + 'foot']: ALL, [p + 'toes']: ALL });
 const swRun = (p, n, b) => Object.fromEntries(Array.from({ length: n }, (_, i) => [p + i, b]));
 const swWing = (p) => ({ [p + '_upper']: ALL, [p + '_fore']: ALL, [p + '_wingx']: MEGA, ...swRun(p + '_vane', 5, PLATE), [p + '_nacelle']: ALL });
+// the Warden's: a pauldron (its own frame; the base form's plate, chipped plate and spike, each null where the stage
+// breaks it), a leg, the Titan's middle arm (the great relic arm) and an arm of its own four (the upper arms' fist and
+// open hand, the lower arms' hand, the stump it breaks to at stage 4 and the mega form's chakram)
+const wdPauld = (p) => ({ [p]: ALL, [p + 'base']: BASE, [p + 'chip']: BASE, [p + 'spike']: BASE });
+const wdLeg = (x) => ({ ['body_thigh' + x]: ALL, ['body_shin' + x]: ALL, ['body_knee' + x]: ALL, ['body_foot' + x]: ALL });
+const wdRelicArm = (p) => ({ [p + 'upper']: MEGA, [p + 'elbow']: MEGA, [p + 'fore']: MEGA, [p + 'hand']: MEGA });
+const wdArm = (p, upper) => ({
+  [p + '_upper']: ALL, [p + '_elbow']: ALL, [p + '_fore']: ALL,
+  ...(upper ? { [p + '_handFist']: ALL, [p + '_handOpen']: ALL } : { [p + '_hand']: ALL, [p + '_stump']: ALL, [p + '_chakram']: MEGA }),
+});
 export const BONES = deepFreeze({
   cratermaw: { body: { body: ALL, body_crown: MEGA, body_dish: MEGA }, armR: armBones('armR'), armL: armBones('armL') },
   scorpion: {
@@ -568,6 +530,14 @@ export const BONES = deepFreeze({
       ...swRun('body_barrel', 5, ALL), body_bayDoorL: ALL, body_bayDoorR: ALL, body_podL: MEGA, body_podR: MEGA,
     },
     wingL: swWing('wingL'), wingR: swWing('wingR'),
+  },
+  warden: {
+    body: {
+      body_hips: ALL, body_tabard: ALL, body_torso: ALL, body_chest: ALL, body_head: ALL, body_fin0: ALL, body_fin0broken: ALL, body_spike0: BASE, body_spike4: BASE,
+      body_halo: ALL, body_haloCore: ALL, body_haloGap3: ALL, body_haloGap4: ALL, ...wdPauld('body_pauldL'), ...wdPauld('body_pauldR'), ...wdLeg('L'), ...wdLeg('R'),
+      ...wdRelicArm('body_ML'), ...wdRelicArm('body_MR'), body_ring: MEGA, ...swRun('body_tier', 6, MEGA),
+    },
+    arm1: wdArm('arm1', true), arm2: wdArm('arm2', true), arm3: wdArm('arm3', false), arm4: wdArm('arm4', false),
   },
 });
 
@@ -3935,6 +3905,21 @@ IMPL.warden = (() => {
   // rotate about a pivot (px, py, pz) in A's local frame
   const tPiv = (A, px, py, pz, m) => tM(tM(tMov(A, px, py, pz), { m, p: [0, 0, 0] }), tf(-px, -py, -pz));
   const CAM0 = mX(-PITCH);
+  // (C10e) what the bone frames add (boss-warden.js as handed off: :289 n3, :308 tRot, :312 cross, :314-320 mAlign,
+  // :106 eo, :1653 handT), as they are
+  const n3 = (x, y, z) => { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
+  const tRot = (A, m) => tM(A, { m, p: [0, 0, 0] });
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  // rotation taking local +y onto d, local +z as near the hint as possible
+  function mAlign(d, hint) {
+    const Y = n3(d[0], d[1], d[2]);
+    let h = hint || [0, 0, 1], dt = h[0] * Y[0] + h[1] * Y[1] + h[2] * Y[2];
+    if (Math.abs(dt) > 0.97) { h = Math.abs(Y[1]) < 0.9 ? [0, -1, 0] : [1, 0, 0]; dt = h[0] * Y[0] + h[1] * Y[1] + h[2] * Y[2]; }
+    const Z = n3(h[0] - dt * Y[0], h[1] - dt * Y[1], h[2] - dt * Y[2]), X = cross(Y, Z);
+    return [X[0], Y[0], Z[0], X[1], Y[1], Z[1], X[2], Y[2], Z[2]];
+  }
+  const eo = (k) => { k = c01(k); return 1 - (1 - k) * (1 - k) * (1 - k); };
+  function handT(arm, hint) { const d = [arm.h[0] - arm.e[0], arm.h[1] - arm.e[1], arm.h[2] - arm.e[2]]; return tM(tf(arm.h[0], arm.h[1], arm.h[2], mAlign(d, hint)), tf(0, 11, 0)); }
 
   // ---- the rig (:550-595 the arm keyframes, :597-711 actPose and makeQ, :770-815 wardenRig) ----
   const YAW = 0.76;                     // facing a side = a 3/4 view, ~44 degrees round
@@ -4611,9 +4596,9 @@ IMPL.warden = (() => {
     return normal(poseV(ctx, t), (t - ctx.startAt) / 1000, phase, size, mega);
   }
   // the pose drawn at the world frame (12,000 x 5,520 px, one tank height U), as draw (:3719-3729) and
-  // drawMega (:3736-3742) draw it, up to the rig they hand the figure (drawWardenFigure :1313-1316)
-  function placed(a) {
-    const s = { t: a.t, x: a.x01 * FW, groundY: a.groundY01 * FH, u: U, hp: 1, reduced: false, pose: Object.assign({}, a.pose) };
+  // drawMega (:3736-3742) draw it, up to the rig they hand the figure (drawWardenFigure :1313-1316), at health hp
+  function placed(a, hp = 1) {
+    const s = { t: a.t, x: a.x01 * FW, groundY: a.groundY01 * FH, u: U, hp, reduced: false, pose: Object.assign({}, a.pose) };
     for (const f of [...FIELDS, 'phase']) if (a[f] !== undefined) s[f] = a[f];
     if (a.alt !== undefined) s.alt = a.alt * U;
     if (!a.mega) s.size = a.size;
@@ -4637,19 +4622,119 @@ IMPL.warden = (() => {
     if (w.walk > 0 || a.turnStep !== undefined) return 'move';
     return w.hover >= 0.5 ? 'fly' : 'idle';
   }
-  function derive(a) {
-    const { s, q, k, rig } = placed(a);
+  // ---- the bone frames (ruling C10-N13): public/wb/boss-script.js and boss-warden.js hold this same code -------------
+  // Fb = [T.m diag(kx, ky, kz) | T.p]: the rig's frame T of a piece (design units), its axes scaled to world units
+  // (k = 1 / K0, K0 the world units a design unit) and a stretched piece's y (a limb shaft) by its drawn length over
+  // its rest length L0 too; a bone's m is K0 (CAM0 Fb)
+  const fbOf = (T, kx, ky, kz) => { const m = T.m, p = T.p; return [m[0] * kx, m[1] * ky, m[2] * kz, p[0], m[3] * kx, m[4] * ky, m[5] * kz, p[1], m[6] * kx, m[7] * ky, m[8] * kz, p[2]]; };
+  function boneM(Fb, K0) {
+    const C = CAM0, m = new Array(12);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 4; j++) m[i * 4 + j] = K0 * (C[i * 3] * Fb[j] + C[i * 3 + 1] * Fb[4 + j] + C[i * 3 + 2] * Fb[8 + j]);
+    return m;
+  }
+  const WD_ARMS = { arm1: 'UL', arm2: 'UR', arm3: 'LL', arm4: 'LR' }, WD_TIER0 = [0, 3, 5];
+  // One part's frames (BONES.warden[part]'s ids; null where the module draws nothing of the bone), from the rig the
+  // module draws: addWarden's legs, hips, tabard, torso, chest, head, fins, crest spikes, halo, pauldrons and arms
+  // (addArm), the worn relics (relicSockets, addRelic) and the Titan's tiers (addTiers)
+  function wdFrames(rig, q, mega, K0, part) {
+    const k = 1 / K0, F = {}, st = q.stage, suit = q.suit || {}, s3 = rig.s3;
+    const rigid = (T) => fbOf(T, k, k, k);
+    const seg = (a, b, hint, L0) => { const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L = Math.hypot(d[0], d[1], d[2]) || 1e-3; return fbOf({ m: mAlign(d, hint), p: a }, k, (L / L0) * k, k); };
+    const joint = (p, d, hint) => rigid(tf(p[0], p[1], p[2], mM(mAlign(d, hint), mSc(s3, s3, s3))));
+    const hdOf = (A) => n3(A.h[0] - A.e[0], A.h[1] - A.e[1], A.h[2] - A.e[2]);
+    if (part === 'body') {
+      const { root, hips, torso, head, halo } = rig, chestT = tMov(torso, 0, q.breathe * 0.6, 0), spinT = tRot(halo, mZ(q.spin));
+      F.body_hips = rigid(hips);
+      F.body_tabard = rigid(tM(tMov(hips, 0, -37, 14.2), { m: mM(mZ(q.tabardRoll), mX(-q.tabard)), p: [0, 0, 0] }));
+      F.body_torso = rigid(torso);
+      F.body_chest = rigid(chestT);
+      F.body_head = rigid(head);
+      F.body_fin0 = st >= 3 ? null : rigid(head);
+      F.body_fin0broken = st >= 3 ? rigid(head) : null;
+      F.body_spike0 = suit.crown || st >= 4 ? null : rigid(head);
+      F.body_spike4 = suit.crown || st >= 3 ? null : rigid(head);
+      F.body_halo = rigid(spinT);
+      F.body_haloCore = rigid(halo);
+      F.body_haloGap3 = st >= 3 ? null : rigid(spinT);
+      F.body_haloGap4 = st >= 4 ? null : rigid(spinT);
+      for (let s = 0; s < 2; s++) {
+        const sd = s ? 1 : -1, id = 'body_pauld' + (s ? 'R' : 'L'), lead = (sd < 0) === (q.mw < 0.5);
+        if (s === 0 ? suit.pauldL : suit.pauldR) {
+          F[id] = rigid(tMov(tPiv(chestT, sd * 30, -66, 0, mZ(sd * 0.06)), sd * 30, -66, 0));
+          F[id + 'base'] = null; F[id + 'chip'] = null; F[id + 'spike'] = null;
+        } else {
+          const PT = rigid(tPiv(chestT, sd * 30, -66, 0, mZ(sd * 0.08 * c01(q.open))));
+          F[id] = PT; F[id + 'base'] = st >= 2 && lead ? null : PT; F[id + 'chip'] = st >= 2 && lead ? PT : null; F[id + 'spike'] = st >= 3 && lead ? null : PT;
+        }
+      }
+      const hint = mv(root.m, 0, 0, 1);
+      for (const L of rig.legs) {
+        const x = L.sd < 0 ? 'L' : 'R';
+        F['body_thigh' + x] = seg(L.hip, L.knee, hint, 16.6);
+        F['body_shin' + x] = seg(L.knee, L.ank, hint, 16.6);
+        F['body_knee' + x] = joint(L.knee, n3(L.ank[0] - L.knee[0], L.ank[1] - L.knee[1], L.ank[2] - L.knee[2]), hint);
+        F['body_foot' + x] = rigid(L.foot);
+      }
+      const hintM = mv(torso.m, 0, 0, 1);
+      for (const key of ['ML', 'MR']) {
+        const A = (key === 'ML' ? suit.armL : suit.armR) ? rig.arms[key] : null, p = 'body_' + key;
+        if (!A) { F[p + 'upper'] = null; F[p + 'elbow'] = null; F[p + 'fore'] = null; F[p + 'hand'] = null; continue; }
+        const hd = hdOf(A);
+        F[p + 'upper'] = seg(A.s, A.e, hintM, 20); F[p + 'elbow'] = joint(A.e, hd, hintM); F[p + 'fore'] = seg(A.e, A.h, hintM, 20); F[p + 'hand'] = joint(A.h, hd, hintM);
+      }
+      F.body_ring = suit.arc0 || suit.arc1 || suit.arc2 || suit.arc3 ? rigid(tRot(halo, mZ(q.ringSpin || 0))) : null;
+      for (let n = 0; n < 6; n++) F['body_tier' + n] = null;
+      if (mega && q.tiers > 0.01) {
+        const rows = [[-25, 0, 25], [-13, 13], [0]], t = q.t, alt = q.altU || 0;
+        for (let j = 0; j < 3; j++) for (let c = 0; c < rows[j].length; c++) {
+          const x = rows[j][c] * s3, rise = c01(q.tiers * 1.6 - j * 0.25 - c * 0.1), y = lerp(10, -alt + 6 + j * 7 * s3 * 0.9, eo(rise)) + Math.sin(t * 1.3 * q.mo + j * 1.7 + c) * 1.2;
+          F['body_tier' + (WD_TIER0[j] + c)] = rigid(tf(x, y, (c - (rows[j].length - 1) / 2) * 3 - j * 2, mM(mY(0.12 * Math.sin(j + c)), mSc(s3, s3, s3))));
+        }
+      }
+      return F;
+    }
+    const key = WD_ARMS[part];
+    if (!key) throw new RangeError('warden: no part ' + String(part) + ' (the parts: body, arm1, arm2, arm3, arm4)');
+    const A = rig.arms[key], hint = rig.fwdT, hd = hdOf(A), p = part + '_', broken = st >= 4 && key === (q.mw < 0.5 ? 'LL' : 'LR');
+    F[p + 'upper'] = seg(A.s, A.e, hint, 20);
+    F[p + 'elbow'] = joint(A.e, hd, hint);
+    F[p + 'fore'] = broken ? null : seg(A.e, A.h, hint, 20);
+    if (key[0] === 'U') {
+      const open = q.open > 0.5;
+      F[p + 'handFist'] = open ? null : joint(A.h, hd, hint);
+      F[p + 'handOpen'] = open ? joint(A.h, hd, hint) : null;
+      return F;
+    }
+    F[p + 'hand'] = broken ? null : joint(A.h, hd, hint);
+    const Lf = Math.hypot(A.h[0] - A.e[0], A.h[1] - A.e[1], A.h[2] - A.e[2]);
+    F[p + 'stump'] = broken ? seg(A.e, [A.e[0] + hd[0] * Lf * 0.42, A.e[1] + hd[1] * Lf * 0.42, A.e[2] + hd[2] * Lf * 0.42], hint, 8) : null;
+    F[p + 'chakram'] = (key === 'LL' ? suit.chakL : suit.chakR) ? rigid(tRot(handT(A, hint), mZ(q.t * 5.5 * q.mo))) : null;
+    return F;
+  }
+  // the hp each damage stage is drawn at (tools/worldboss/hitshapes.mjs STAGE_HP, ruling C10-N13 A1): the rig reads
+  // its health only through the stage (stageOf)
+  const HP_OF = { 1: 0.83, 2: 0.5, 3: 0.2, 4: 0.05 };
+  function derive(a, stage) {
+    const { s, q, k, rig } = placed(a, HP_OF[stage]);
     const frame = (j, b) => {
       const p = figPt(s.x, s.groundY, k, j), e = figPt(s.x, s.groundY, k, b);
       return { x01: p.x / FW, y01: p.y / FH, rot: Math.atan2(e.y - p.y, e.x - p.x), scale: persp(j) };
     };
     const body = frame(tP(rig.hips, 0, -50, 0), tP(rig.hips, 0, -100, 0));
     const arm = (n) => frame(rig.arms[n].s, rig.arms[n].h);
-    const facing = q.mw < 0.5 ? 1 : -1, act = actOf(a);
+    const facing = q.mw < 0.5 ? 1 : -1, act = actOf(a), mega = !!a.mega;
+    // the bones (the header): one part's frames when first asked for (each part alone, ruling C10-N19 (2))
+    const bones = (part) => {
+      if (!Object.prototype.hasOwnProperty.call(BONES.warden, part)) throw new RangeError(`boss-script: warden has no part ${String(part)}`);
+      const F = wdFrames(rig, q, mega, k, part), out = {};
+      for (const id of Object.keys(BONES.warden[part])) { const Fb = F[id]; out[id] = Fb ? { m: boneM(Fb, k), w: null } : null; }
+      return out;
+    };
     return {
       x01: body.x01, y01: body.y01, r01: ((a.mega ? MEGA_X : BOSS_S * SIZE_MUL[s.size]) * U) / 2 / FH, facing, act, plane: 'play', hidden: false,
       parts: { body, arm1: arm('UL'), arm2: arm('UR'), arm3: arm('LL'), arm4: arm('LR') },
       key: (a.mega ? 'mega-' : '') + act + (facing < 0 ? '-l' : '-r'),
+      bones, cam: { ox: s.x, oy: s.groundY, D: F3, mn: 0.25, kz: 1 / k }, clip: null,
     };
   }
   // The weak spot: the eclipse core in the chest (wardenRig's core, :810), its circle the core's gold

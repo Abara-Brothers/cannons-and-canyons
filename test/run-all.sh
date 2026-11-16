@@ -587,7 +587,7 @@ else
   # One process a block, each under the file's own 900 s watchdog (ruling
   # C10-N20 (6)): c8, the c10 cases of the whole hit-volume file, and the c10
   # cases of each ported boss (Plan C task C10).
-  for b in c8 c10-file c10-cratermaw c10-scorpion c10-hydra c10-stormwing; do
+  for b in c8 c10-file c10-cratermaw c10-scorpion c10-hydra c10-stormwing c10-warden; do
     run "wb_render_${b//-/_}" env WB_RENDER_ONLY="$b" node test/wb_render.mjs
   done
 

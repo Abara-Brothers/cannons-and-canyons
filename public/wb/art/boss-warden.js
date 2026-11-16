@@ -8,6 +8,10 @@
 //   drawMega(ctx, s)    the ECLIPSE TITAN: the Warden itself ascended, wearing its temple relics
 //   scene(ctx, w, h, t, view, o)  a self-contained animated demo
 //   fusion(ctx, w, h, t, o)       the 6 s mega fusion, t = 0..6, a PURE function of t
+//   (Plan C task C10) draw, drawMega, entrance, finale and escape also take the boss script's pose (s.game, see THE
+//   GAME'S POSE above the public API) and answer the hit volumes' bone pass (s.qaPart / s.qaBone, THE BONE PASS);
+//   coreAt(s) / coreAtMega(s) place the weak spot's core; attacks[weaponId].draw(ctx, a, k, P) draws the server's
+//   attacks (THE ATTACKS)
 //
 // s = { t        seconds (drives every idle/act animation)
 //       x        screen x of the boss's ground point (between its feet)
@@ -420,6 +424,12 @@
   // world (figure frame) -> camera space
   const camOf = (w) => mv(R.cam, w[0], w[1], w[2]);
   const toScr = (w) => scr(camOf(w));
+  // (Plan C task C10, edit e) the bone pass's tags (qaPose): while QB is set, every mesh built is tagged with the bone
+  // it rides (QB.cur, set by qaTag; QA_ARM names an arm's bones), and a vine keeps its points; QB is null the rest of
+  // the time, when nothing is tagged and no pixel changes
+  let QB = null;
+  const qaTag = (id) => { if (QB) QB.cur = id; };
+  const QA_ARM = { UL: 'arm1_', UR: 'arm2_', LL: 'arm3_', LR: 'arm4_' };
   // o = { pal, mat (all faces), mm {faceName: mat}, emit (colour for E faces), dec {faceName: fn(ctx, P, lit)},
   //       bias (depth nudge), alpha, glint (false = none), clipDec (default true) }
   function rMesh(M, T, o) {
@@ -438,6 +448,7 @@
     }
     const c = M.cen, cc = [m[0] * c[0] + m[1] * c[1] + m[2] * c[2] + p[0], m[3] * c[0] + m[4] * c[1] + m[5] * c[2] + p[1], m[6] * c[0] + m[7] * c[1] + m[8] * c[2] + p[2]];
     const it = { k: 0, M, m, p, cv, sv, cc, cz: cc[2] + (o.bias || 0), o, box: [x0, y0, x1, y1] };
+    if (QB) it.bone = QB.cur;
     R.items.push(it);
     return it;
   }
@@ -1017,18 +1028,23 @@
     const hd = n3(arm.h[0] - arm.e[0], arm.h[1] - arm.e[1], arm.h[2] - arm.e[2]);
     const sc = o.sc || 1, mat = o.mat || 'S', b0 = o.bias || 0;
     const op = (x) => Object.assign({ alpha: o.alpha, clipY: o.clipY }, x);
+    const qa = o.qa ? (id) => qaTag(o.qa + id) : () => {};             // (C10, edit e) the bone pass's tags
+    qa('upper');
     limbSeg(tf(0, 0, 0), arm.s, arm.e, w0 * sc, w1 * sc, w0 * 0.95 * sc, w1 * 0.95 * sc, hint, op({ mat, bias: b0 }));
+    qa('elbow');
     rMesh(WM.elbow, tf(arm.e[0], arm.e[1], arm.e[2], mM(mAlign(hd, hint), mSc(sc * w1 / 8.8, sc * w1 / 8.8, sc * w1 / 8.8))), op({ mat: o.jointMat || 'S', bias: b0 + 0.2 }));
     if (o.broken) {
       // broken off below the elbow: a short jagged stump, the fissure glowing inside it
       const Lf = Math.hypot(arm.h[0] - arm.e[0], arm.h[1] - arm.e[1], arm.h[2] - arm.e[2]);
       const end = [arm.e[0] + hd[0] * Lf * 0.42, arm.e[1] + hd[1] * Lf * 0.42, arm.e[2] + hd[2] * Lf * 0.42];
+      qa('stump');
       limbSeg(tf(0, 0, 0), arm.e, end, w1 * 0.96 * sc, w1 * 1.0 * sc, w1 * 0.92 * sc, w1 * 0.96 * sc, hint, op({ mat, bias: b0 }));
       rMesh(WM.chunk[1], tf(end[0], end[1], end[2], mM(mAlign(hd, hint), mSc(2.2 * sc, 1.2 * sc, 2.2 * sc))), op({ mat: 'D', bias: b0 + 0.2, edge: false }));
       const c = camOf(end), q = CUR.q;
       rItem(c[2] + 1, (ctx) => { const p = scr(c); glow(ctx, p[0], p[1], 9 * K * sc, q.phase === 3 ? '200,140,255' : '255,120,44', 0.45 * fissK(q)); });
       return;
     }
+    qa('fore');
     const fa = limbSeg(tf(0, 0, 0), arm.e, arm.h, w1 * 0.96 * sc, w1 * 1.08 * sc, w1 * 0.92 * sc, w1 * sc, hint, op({ mat, bias: b0 }));
     // gold bracer between 56% and 86% of the forearm
     const L = fa.L, ba = [arm.e[0] + hd[0] * L * 0.56, arm.e[1] + hd[1] * L * 0.56, arm.e[2] + hd[2] * L * 0.56];
@@ -1036,6 +1052,7 @@
     limbSeg(tf(0, 0, 0), ba, bb, w1 * 1.3 * sc, w1 * 1.32 * sc, w1 * 1.24 * sc, w1 * 1.26 * sc, hint, op({ mat: 'G', bias: b0 + 0.4 }));
     // the hand, along the forearm
     const s = sc * w1 * 1.05 / 9, HT = tf(arm.h[0], arm.h[1], arm.h[2], mM(mAlign(hd, hint), mSc(s, s, s)));
+    qa(o.split ? (open > 0.5 ? 'handOpen' : 'handFist') : 'hand');
     rMesh(WM.palm, HT, op({ mat, bias: b0 + 0.3 }));
     if (open > 0.5) { for (const fx0 of [-3.3, 0, 3.3]) rMesh(WM.finger, tMov(HT, fx0, 6.4, 0.4), op({ mat, bias: b0 + 0.35 })); }
     else { rMesh(WM.fist, HT, op({ mat, bias: b0 + 0.35 })); rMesh(WM.fistG, HT, op({ mat: 'G', bias: b0 + 0.4 })); }
@@ -1048,25 +1065,33 @@
     // ---- legs (in the root frame; feet planted) ----
     for (const L of rig.legs) {
       const hint = mv(root.m, 0, 0, 1);
-      const s3 = rig.s3;
+      const s3 = rig.s3, lx = L.sd < 0 ? 'L' : 'R';
+      qaTag('body_thigh' + lx);
       limbSeg(tf(0, 0, 0), L.hip, L.knee, 13.5 * s3, 11.6 * s3, 13 * s3, 11.2 * s3, hint, { bias: -6 });
+      qaTag('body_shin' + lx);
       const sh = limbSeg(tf(0, 0, 0), L.knee, L.ank, 11 * s3, 12.6 * s3, 10.8 * s3, 12 * s3, hint, { dec: { F: (ctx, P2) => { CUR.segL = sh.L / s3; ctx.scale(s3, s3); DEC.shin(ctx, P2); } } });
       const kd = n3(L.ank[0] - L.knee[0], L.ank[1] - L.knee[1], L.ank[2] - L.knee[2]);
       const KT = tf(L.knee[0], L.knee[1], L.knee[2], mM(mAlign(kd, hint), mSc(rig.s3, rig.s3, rig.s3)));
+      qaTag('body_knee' + lx);
       rMesh(M.knee, KT, { bias: 1 }); rMesh(M.kneeG, KT, { bias: 1.2 });
+      qaTag('body_foot' + lx);
       rMesh(M.ankle, tM(L.foot, tf(0, 0, 0)), { bias: 0.6 });
       rMesh(M.footUp, L.foot, { bias: 0.4 });
       rMesh(M.footBase, L.foot, { bias: 0.2, dec: { F: DEC.footBase } });
     }
     // ---- hips: kilt, belt, tabard ----
+    qaTag('body_hips');
     rMesh(M.kilt, hips, { dec: { F: DEC.kilt, L: DEC.kiltSide, R: DEC.kiltSide } });
     rMesh(M.belt, hips, { bias: 0.5 });
     rMesh(M.buckle, tMov(hips, 0, -41.6, 12.7), { bias: 1 });
     const tabT = tM(tMov(hips, 0, -37, 14.2), { m: mM(mZ(q.tabardRoll), mX(-q.tabard)), p: [0, 0, 0] });
+    qaTag('body_tabard');
     rMesh(M.tabard, tabT, { bias: 2, dec: { F: DEC.tabard } });
     // ---- torso ----
     const chestT = tMov(torso, 0, b * 0.6, 0);
+    qaTag('body_torso');
     rMesh(M.abdomen, torso, { dec: { FL: DEC.abdomen } });
+    qaTag('body_chest');
     rMesh(M.chestLo, chestT, { dec: { FL: DEC.chestLoFL, FR: DEC.chestLoFR } });
     rMesh(M.chestHi, chestT, { dec: { FL: DEC.chestHiFL, FR: DEC.chestHiFR } });
     rMesh(M.housing, rig.coreT, { bias: 1.5, dec: { F: DEC.housing } });
@@ -1078,11 +1103,14 @@
       rMesh(M.sidePanel, PT, { bias: 0.3 });
     }
     // ---- neck + head ----
+    qaTag('body_torso');
     rMesh(M.neck, torso, { bias: -1 });
     for (let s = 0; s < 2; s++) {
       const broken = s === 0 && st >= 3;
+      qaTag(s ? 'body_head' : broken ? 'body_fin0broken' : 'body_fin0');
       rMesh((broken ? M.finBroken : M.fin)[s], tPiv(tMov(head, 0, 0, -3), (s ? 1 : -1) * 9.5, -94, 0, mY((s ? -1 : 1) * 0.42)), { bias: -2, dec: broken ? null : { F: s ? DEC.finTipR : DEC.finTipL } });
     }
+    qaTag('body_head');
     rMesh(M.jaw, head, { dec: { F: DEC.jaw } });
     rMesh(M.mask, head, { dec: { F: DEC.mask } });
     rMesh(M.brow, head, { bias: 0.8, dec: { F: DEC.brow } });
@@ -1093,8 +1121,10 @@
     for (let k = 0; k < 5; k++) {
       if (suit.crown) break;                                          // the crown seats over the crest
       if ((k === 4 && st >= 3) || (k === 0 && st >= 4)) continue;   // crest spikes break off
+      qaTag(k === 0 ? 'body_spike0' : k === 4 ? 'body_spike4' : 'body_head');
       rMesh(M.spikes[k], tMov(head, 0, 0, 4.8), { bias: 0.4, mat: k === 2 ? 'G' : 'G' });
     }
+    qaTag('body_head');
     if (!suit.crown) rMesh(M.jewel, tMov(head, 0, 0, 9), { bias: 1, emit: q.phase === 3 ? '#e4d2ff' : '#ffe6a0' });
     // ---- the eclipse halo: a ring that turns with the head ----
     addHalo(rig, q, P, halo);
@@ -1104,16 +1134,19 @@
       if (k[0] === 'M') continue;                                     // the Titan's middle arms come with the suit
       const upper = k[0] === 'U';
       const broken = st >= 4 && k === (q.mw < 0.5 ? 'LL' : 'LR');
-      addArm(rig.arms[k], upper ? 10.5 : 9, upper ? 8.6 : 7.6, hint, upper ? q.open : (q.titan || suit.chakL ? 0 : 0.2), P, { sc: rig.s3, broken });
+      addArm(rig.arms[k], upper ? 10.5 : 9, upper ? 8.6 : 7.6, hint, upper ? q.open : (q.titan || suit.chakL ? 0 : 0.2), P, { sc: rig.s3, broken, qa: QA_ARM[k], split: upper });
     }
     // ---- pauldrons ----
     for (let s = 0; s < 2; s++) {
       if (s === 0 ? suit.pauldL : suit.pauldR) continue;              // a relic pauldron sits over it
       const sd = s ? 1 : -1, lead = (sd < 0) === (q.mw < 0.5);
-      const PT = tPiv(chestT, sd * 30, -66, 0, mZ(sd * 0.08 * c01(q.open)));
+      const PT = tPiv(chestT, sd * 30, -66, 0, mZ(sd * 0.08 * c01(q.open))), pid = 'body_pauld' + (s ? 'R' : 'L');
+      qaTag(pid + (st >= 2 && lead ? 'chip' : 'base'));
       rMesh(((st >= 2 && lead) ? M.pBaseChip : M.pBase)[s], PT, { bias: 2.5, dec: { F: s ? DEC.pauldronR : DEC.pauldronL } });
+      qaTag(pid);
       rMesh(M.pTrim[s], PT, { bias: 2.6 });
       rMesh(M.pTop[s], PT, { bias: 2.8 });
+      qaTag(pid + 'spike');
       if (!(st >= 3 && lead)) { rMesh(M.pSpike[s], PT, { bias: 3 }); rMesh(M.pTip[s], PT, { bias: 3.1 }); }
     }
     // ---- lights at their own depths ----
@@ -1143,20 +1176,27 @@
       });
     }
     // vines hang from the shoulder and the belt (gravity: they hang straight down in the world)
+    qaTag('body_chest');
     if (!suit.pauldR) addVine(tP(chestT, 33, -63, 9), 12 * rig.s3, q, 4.1);
+    qaTag('body_hips');
     addVine(tP(hips, -19, -41, 12), 17 * rig.s3, q, 1.3);
     addVine(tP(hips, 9, -40, 12.8), 9 * rig.s3, q, 2.2);
+    qaTag(null);                                                    // the damage's falling chunks are no bone's
     if (st >= 2) addDamageFx(rig, q, P);
   }
   DEC.finTipL = (ctx, P) => fp(ctx, P.gold, [-19.4, -108.5, -21.5, -104.5, -20.4, -103.6, -18.6, -107]);
   DEC.finTipR = (ctx, P) => fp(ctx, P.gold, [19.4, -108.5, 21.5, -104.5, 20.4, -103.6, 18.6, -107]);
 
+  // a vine's six points (figure frame), hanging from top and swaying
+  function vinePts3(top, len, q, seed) {
+    const sway = Math.sin(q.t * 1.6 * q.mo + seed) * 1.2 + q.tabard * 6, out = [];
+    for (let j = 0; j <= 5; j++) out.push([top[0] + Math.sin(j * 1.1 + seed) * 1.2 + sway * (j / 5) * (j / 5) * 2.4, top[1] + (j * len) / 5, top[2] + 0.4]);
+    return out;
+  }
   function addVine(top, len, q, seed) {
     const c0 = camOf(top);
     rItem(c0[2] + 2.2, (ctx) => {
-      const P = CUR.P, sway = Math.sin(q.t * 1.6 * q.mo + seed) * 1.2 + q.tabard * 6;
-      const pts = [];
-      for (let j = 0; j <= 5; j++) pts.push(scr(camOf([top[0] + Math.sin(j * 1.1 + seed) * 1.2 + sway * (j / 5) * (j / 5) * 2.4, top[1] + (j * len) / 5, top[2] + 0.4])));
+      const P = CUR.P, pts = vinePts3(top, len, q, seed).map((w) => scr(camOf(w)));
       ctx.strokeStyle = P.mossDk; ctx.lineWidth = Math.max(0.9, 1.0 * K); ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]); ctx.stroke();
       for (let j = 1; j <= 5; j++) {
@@ -1164,6 +1204,7 @@
         fp(ctx, j % 2 ? P.moss : P.mossHi, [lx, ly, lx + s * L2, ly - L2 * 0.5, lx + s * L2 * 1.6, ly + L2 * 0.3, lx + s * L2 * 0.5, ly + L2 * 0.6]);
       }
     });
+    if (QB && R) { const it = R.items[R.items.length - 1]; it.bone = QB.cur; it.vine = vinePts3(top, len, q, seed); }   // (C10, edit e)
   }
 
   // the halo: a faceted stone ring (its own shading per facet), gold inner ring, carved rays,
@@ -1175,13 +1216,17 @@
     const gaps = HALO_GAPS[st] || [], rays = RAY_GONE[st] || [];
     for (let i = 0; i < NHS; i++) {
       if (gaps.indexOf(i) >= 0) continue;
+      qaTag(i === 5 || i === 6 ? 'body_haloGap3' : i === 7 || i === 12 || i === 13 ? 'body_haloGap4' : 'body_halo');
       rMesh(M.haloSeg, tRot(spinT, mZ((i / NHS) * TAU)), { bias: -1, dec: i % 4 === 1 ? { F: DEC.stud } : null });
     }
+    qaTag('body_haloCore');
     for (let i = 0; i < NHG; i++) rMesh(M.haloGold, tRot(halo, mZ((i / NHG) * TAU)), { bias: -0.6 });
     for (let i = 0; i < NRAY; i++) {
       if (rays.indexOf(i) >= 0) continue;
+      qaTag(i === 7 ? 'body_haloGap3' : i === 6 || i === 2 || i === 11 ? 'body_haloGap4' : 'body_halo');
       rMesh(M.ray, tRot(spinT, mZ((i / NRAY) * TAU + 0.13)), { bias: -1.4, dec: { F: st >= 2 && i === 4 ? DEC.rayCracked : DEC.ray } });
     }
+    qaTag('body_haloCore');
     rMesh(M.disc, halo, { bias: -0.2, emit: 'rgba(0,0,0,0)', dec: { F: DEC.disc }, clipDec: true });
     // the halo's light and the corona, painted in the halo's own plane (so they turn with it)
     const hc = camOf(rig.haloC), hn = mv(R.cam, ...mv(halo.m, 0, 0, 1)), facing = c01(Math.abs(hn[2]) * 1.2);
@@ -1664,17 +1709,20 @@
         const K0 = KF3.tidle[key];
         return { s: tP(T, 0, 0, 0), e: tP(T, K0[0][0] - sh[0], K0[0][1] - sh[1], K0[0][2] - sh[2]), h: tP(T, K0[1][0] - sh[0], K0[1][1] - sh[1], K0[1][2] - sh[2]) };
       })();
+      qaTag('body_torso');
       rMesh(M.shoulderBall, tM(tf(...arm.s, T.m), { m: mY(Math.PI / 2), p: [0, 0, 0] }), op({ bias: bias + 0.5 }));
-      addArm(arm, 11.4, 9.6, mv(T.m, 0, 0, 1), 1, CUR.P, { mat: 'B', jointMat: 'G', bias, alpha: o && o.alpha, sc: (o && o.sc) || 1 });
+      addArm(arm, 11.4, 9.6, mv(T.m, 0, 0, 1), 1, CUR.P, { mat: 'B', jointMat: 'G', bias, alpha: o && o.alpha, sc: (o && o.sc) || 1, qa: 'body_' + key });
       return;
     }
     if (id === 'pauldL' || id === 'pauldR') {
       const s = id === 'pauldL' ? 0 : 1, sd = s ? 1 : -1, PT = tMov(T, ...PAUL_PIV(sd));
+      qaTag('body_' + id);
       rMesh(M.pBase[s], PT, op({ bias: bias + 3, dec: { F: RDEC.pBase } })); rMesh(M.pTrim[s], PT, op({ bias: bias + 3.1 }));
       rMesh(M.pTop[s], PT, op({ bias: bias + 3.3 })); rMesh(M.pBlade[s], PT, op({ bias: bias + 3.5 }));
       return;
     }
     if (id === 'chest') {
+      qaTag('body_chest');
       rMesh(M.pect, T, op({ bias: bias + 2.2, dec: { FL: RDEC.pect, FR: RDEC.pect } }));
       rMesh(M.pectTrim, T, op({ bias: bias + 2.3 }));
       rMesh(M.flank[0], T, op({ bias: bias + 2.2, dec: { F: RDEC.flankL } })); rMesh(M.flank[1], T, op({ bias: bias + 2.2, dec: { F: RDEC.flankR } }));
@@ -1683,18 +1731,22 @@
     }
     if (id === 'chakL' || id === 'chakR') {
       const spin = (o && o.spin) || 0;
-      rMesh(M.chakram, tRot(T, mZ(spin)), op({ bias: bias + 1, dec: { F: RDEC.chakram, B: RDEC.chakram }, clipDec: false }));
+      qaTag(id === 'chakL' ? 'arm3_chakram' : 'arm4_chakram');
+      const it = rMesh(M.chakram, tRot(T, mZ(spin)), op({ bias: bias + 1, dec: { F: RDEC.chakram, B: RDEC.chakram }, clipDec: false }));
+      if (QB && it) it.chak = true;                                   // (C10, edit e) its blades are painted too
       return;
     }
     if (id.slice(0, 3) === 'arc') {
       const i = +id[3];
       const AT = tRot(T, mZ(i * Math.PI / 2));
+      qaTag('body_ring');
       for (let j = 0; j < 3; j++) rMesh(M.arc[j], AT, op({ bias: bias - 2.5, dec: j === 1 ? { F: RDEC.arc } : null }));
       for (const a of [0.03, Math.PI / 2 - 0.03]) rMesh(M.arcClamp, tRot(tMov(tRot(AT, mZ(a)), (RING_R0 + RING_R1) / 2, 0, 0), mI()), op({ bias: bias - 2.3 }));
       return;
     }
     if (id === 'crown') {
       const vis = (o && o.visor != null) ? o.visor : 1;
+      qaTag('body_head');
       rMesh(M.cT1, T, op({ bias: bias + 0.6, dec: { F: RDEC.cT1 } })); rMesh(M.cBand, T, op({ bias: bias + 0.7 }));
       rMesh(M.cT2, T, op({ bias: bias + 0.6 })); rMesh(M.cT3, T, op({ bias: bias + 0.6 })); rMesh(M.cT4, T, op({ bias: bias + 0.6 }));
       for (const b of M.blades) rMesh(b, T, op({ bias: bias - 0.5 }));
@@ -1745,6 +1797,7 @@
     for (let j = 0; j < 3; j++) for (let c = 0; c < rows[j].length; c++) {
       const x = rows[j][c] * s3, rise = c01(k * 1.6 - j * 0.25 - c * 0.1), y = lerp(10, -alt + 6 + j * 7 * s3 * 0.9, eo(rise)) + Math.sin(t * 1.3 * q.mo + j * 1.7 + c) * 1.2;
       const T = tf(x, y, (c - (rows[j].length - 1) / 2) * 3 - j * 2, mM(mY(0.12 * Math.sin(j + c)), mSc(s3, s3, s3)));
+      qaTag('body_tier' + ([0, 3, 5][j] + c));
       rMesh(relicMeshes().tier[j], T, { bias: -0.5, clipY, dec: { F: RDEC.tier } });
       const gc = camOf([x, y + 3.2, 0]);
       rItem(gc[2] - 1, (ctx) => { const p = scr(gc); glow(ctx, p[0], p[1], 12 * K * s3, '255,196,96', 0.22 * rise); });
@@ -1946,6 +1999,13 @@
     ctx.restore();
   }
 
+  // (Plan C task C10, ruling C10-N11) an attack's burst of n particles at the detail level S.atkQ (2 | 1 | 0, the
+  // attacks' P.quality; the approved scene's draws pass no atkQ: n) is floor(n x 1 | 0.6 | 0.35 + 1e-9), the finale's
+  // rule (spec 6.10; nq). QA tally, inert unless a QA page sets globalThis.WB_ATK_TALLY to an array: each burst's
+  // count is pushed. Changes no pixel.
+  const QMUL = [0.35, 0.6, 1];
+  const nq = (n, q) => Math.floor(n * QMUL[q] + 1e-9);
+  const aq = (S, n) => { const r = S && (S.atkQ === 0 || S.atkQ === 1) ? nq(n, S.atkQ) : n; const T = globalThis.WB_ATK_TALLY; if (Array.isArray(T)) T.push(r); return r; };
   // Game-style blast for a player shell: two rings, sparks, a little smoke.
   function shellBlast(ctx, S, x, y, age, seed, big) {
     const u = S.L.u, R = u * (big ? 0.9 : 0.62), red = S.reduced;
@@ -1960,7 +2020,7 @@
     ctx.globalAlpha = 1; ctx.restore();
     if (age < 0.35) glow(ctx, x, y, R * 2.2, '255,170,70', (red ? 0.2 : 0.45) * (1 - age / 0.35));
     ctx.save();
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0, n = aq(S, 10); i < n; i++) {
       const life = 0.35 + hash(seed + i) * 0.35; if (age > life) continue;
       const a = hash(seed + i * 7) * TAU, sp = u * (3 + hash(seed + i * 3) * 5);
       const px = x + Math.cos(a) * sp * age, py = Math.min(S.L.G(px) - 1, y + Math.sin(a) * sp * age + 0.5 * u * 14 * age * age);
@@ -1968,7 +2028,7 @@
       ctx.fillRect(px, py, Math.max(1.2, u * 0.06), Math.max(1.2, u * 0.06) + Math.min(6, sp * 0.03));
     }
     ctx.restore();
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0, n = aq(S, 3); i < n; i++) {
       const life = 1.0; if (age > life) continue; const k = age / life;
       puff(ctx, x + (hash(seed + i) - 0.5) * u * 0.6, y - k * u * 0.9 - i * u * 0.12, u * (0.22 + k * 0.4), seed + i, '70,70,80', (1 - k) * 0.7);
     }
@@ -1991,7 +2051,7 @@
     ctx.beginPath(); ctx.arc(x, gy, R * (0.3 + 1.5 * eo(k)), Math.PI * 1.04, Math.PI * 1.96); ctx.stroke();
     ctx.lineWidth = Math.max(1.2, R * 0.08);
     ctx.beginPath();
-    for (let i = 0; i < 7; i++) { const an = -Math.PI * (0.12 + (i / 6) * 0.76), r1 = R * (0.5 + 1.3 * eo(k)), r2 = r1 + R * 0.55 * (1 - k); ctx.moveTo(x + Math.cos(an) * r1, gy + Math.sin(an) * r1); ctx.lineTo(x + Math.cos(an) * r2, gy + Math.sin(an) * r2); }
+    for (let i = 0, n = aq(S, 7); i < n; i++) { const an = -Math.PI * (0.12 + (i / 6) * 0.76), r1 = R * (0.5 + 1.3 * eo(k)), r2 = r1 + R * 0.55 * (1 - k); ctx.moveTo(x + Math.cos(an) * r1, gy + Math.sin(an) * r1); ctx.lineTo(x + Math.cos(an) * r2, gy + Math.sin(an) * r2); }
     ctx.stroke(); ctx.restore();
   }
   // Fire left by a Sunfire Orb: flame tongues + embers, then it dies down.
@@ -2011,7 +2071,7 @@
     }
     ctx.restore();
     ctx.fillStyle = 'rgba(255,200,100,0.9)';
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0, n = aq(S, 6); i < n; i++) {
       const k = wrapT(age * 0.8 + hash(seed + i * 2), 1);
       ctx.globalAlpha = env * (1 - k);
       ctx.fillRect(x + (hash(seed + i * 9) - 0.5) * wdt + Math.sin(k * 6 + i) * u * 0.1, gy - k * u * 1.6, Math.max(1, u * 0.05), Math.max(1.5, u * 0.08));
@@ -2043,7 +2103,7 @@
     }
     // rock chunks
     ctx.save();
-    const n = red ? 6 : 12;
+    const n = aq(S, red ? 6 : 12);
     for (let i = 0; i < n; i++) {
       const life = 0.6 + hash(seed + i) * 0.6; if (age > life) continue;
       const a = -Math.PI * (0.15 + hash(seed + i * 3) * 0.7), sp = u * (4 + hash(seed + i * 5) * 7);
@@ -2052,7 +2112,7 @@
       const s = u * (0.06 + hash(seed + i * 11) * 0.08); ctx.fillRect(px - s / 2, py - s / 2, s, s);
     }
     ctx.restore();
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0, n = aq(S, 3); i < n; i++) {
       const k = age / 1.5; if (k > 1) break;
       puff(ctx, x + (i - 1) * R * 0.45, gy - R * 0.3 - k * u * 1.2, R * (0.35 + k * 0.6), seed + i, '46,34,62', (1 - k) * 0.85);
     }
@@ -2076,7 +2136,7 @@
       dust.push([cx, gy, k, i, hgt]);
     }
     rFlush();
-    for (const [cx, gy, k, i, hgt] of dust) {
+    for (const [cx, gy, k, i, hgt] of dust.slice(0, aq(S, dust.length))) {
       ctx.fillStyle = 'rgba(255,200,90,' + (0.7 * (1 - k)).toFixed(3) + ')'; ctx.fillRect(cx - 0.6, gy - hgt * 0.75, 1.3, hgt * 0.45);
       puff(ctx, cx, gy - u * 0.15, u * (0.25 + 0.3 * k), i, '120,112,96', (1 - k) * 0.55);
     }
@@ -2577,9 +2637,6 @@
   function drawWarden(ctx, S, tl) {
     const W = wardenState(S, tl);
     W.q.hit = bossHit(S, tl);
-    // QA pose probe (Plan P task P2): off unless a QA page sets WB_POSE_PROBE to an array; it records this
-    // pose as the draw-shaped s that draw(ctx, s) draws exactly as here (see sceneS).
-    if (Array.isArray(globalThis.WB_POSE_PROBE)) globalThis.WB_POSE_PROBE.push({ id: 'warden', mega: false, s: sceneS(S, tl, W.q.hit) });
     drawWardenFigure(ctx, W.x, W.gy, W.H, W.q);
     return W;
   }
@@ -3103,6 +3160,9 @@
     return FOFF;
   }
 
+  // (Plan C task C10, ruling C10-N12) the fusion's detail level (fusion sets it from o.cine / o.quality, qOf, and
+  // puts it back): the clamps' sparks and steam are nq(n, FQ) of each burst; 2 (every particle) outside the fusion
+  let FQ = 2;
   // lock effects at a socket: clamp ring closing, sparks, heat glow, steam (pure functions of age)
   function lockFx(ctx, P, T, age, seed, k, red) {
     if (age < 0 || age > 1.2) return;
@@ -3120,7 +3180,7 @@
     // sparks: 3D velocities, gravity, projected
     if (!red || age < 0.3) {
       ctx.save(); ctx.globalCompositeOperation = 'screen';
-      const n = red ? 5 : 14, base = tP(T, 0, 0, 0);
+      const n = nq(red ? 5 : 14, FQ), base = tP(T, 0, 0, 0);
       for (let i = 0; i < n; i++) {
         const life = 0.35 + hash(seed + i) * 0.35; if (age > life) continue;
         const v = [(hash(seed + i * 3) - 0.5) * 160, -40 - hash(seed + i * 5) * 120, (hash(seed + i * 7) - 0.3) * 120];
@@ -3132,7 +3192,7 @@
       ctx.restore();
     }
     // steam: thin grey-white puffs rising off the hot joint
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0, n2 = nq(3, FQ); i < n2; i++) {
       const a = age - i * 0.08; if (a < 0 || a > 1) continue;
       const p = scr(camOf(tP(T, (hash(seed + i) - 0.5) * 8, -a * 30, 2)));
       puff(ctx, p[0], p[1], (3 + a * 9) * K * k, seed + i, '226,222,236', 0.34 * (1 - a));
@@ -3140,6 +3200,11 @@
   }
 
   function fusion(ctx, w, h, t, o) {
+    const fq0 = FQ;
+    FQ = qOf(o || {});
+    try { return fusionFrame(ctx, w, h, t, o); } finally { FQ = fq0; }
+  }
+  function fusionFrame(ctx, w, h, t, o) {
     o = o || {};
     if (!(w > 0 && h > 0) || !ctx) return;
     const tA = num(t, 0), red = !!o.reduced;
@@ -3422,6 +3487,36 @@
   // QA pose probe (Plan P task P2): the scene's Titan at tl as the s a bare drawMega(ctx, s) takes; titanQ
   // builds the same q from it as titanState does (s.hit is the hit flash). Only a QA page with the probe on
   // calls it.
+  // The Black Sun's gravity well at P, a s into its dur s (contracting rings, tilted, in perspective, and debris
+  // dragged in on spirals round the orb), and its burst a s after it (1.3 s): buildMega's, the attack's too (Plan C task
+  // C10: the debris and the burst's rays are bursts of particles, aq)
+  function blackSunWell(ctx, S, P, a, dur, R0) {
+    const L = S.L, k = a / dur, Rr = R0 * (0.85 + 0.35 * k + 0.04 * Math.sin(S.tl * 9));
+    ctx.save(); ctx.globalCompositeOperation = 'screen';
+    for (let i = 0; i < 3; i++) { const f = wrapT(S.tl * (S.reduced ? 0.25 : 0.6) + i / 3, 1), rr = Rr * (5.5 - 4.4 * f); ctx.strokeStyle = 'rgba(180,130,255,' + (0.35 * f).toFixed(3) + ')'; ctx.lineWidth = Math.max(1.5, L.u * 0.06); ctx.beginPath(); ctx.ellipse(P.x, P.y, rr, rr * 0.42, -0.15, 0, TAU); ctx.stroke(); }
+    ctx.restore();
+    for (let i = 0, n = aq(S, 14); i < n; i++) {
+      const f = wrapT(S.tl * 0.55 + hash(i), 1), an = hash(i * 3) * TAU + f * 2.5, rr = Rr * (6 - 5 * f), dz = Math.sin(an);
+      ctx.fillStyle = i % 2 ? 'rgba(220,200,255,0.8)' : 'rgba(120,110,96,0.9)';
+      const s2 = Math.max(1.2, L.u * 0.07 * (1 + 0.35 * dz));
+      ctx.fillRect(P.x + Math.cos(an) * rr, P.y + Math.sin(an) * rr * 0.42, s2, s2);
+    }
+    ctx.save(); ctx.translate(P.x, P.y); blackSunArt(ctx, Rr, S.tl, S.reduced ? 0.45 : 1, 1); ctx.restore();
+  }
+  function blackSunBurst(ctx, S, P, a) {
+    const L = S.L, k = a / 1.3;
+    glow(ctx, P.x, P.y, L.u * 6 * (0.5 + k), '150,90,255', (S.reduced ? 0.2 : 0.4) * (1 - k));
+    glow(ctx, P.x, P.y, L.u * 3 * (0.6 + k), '255,214,150', (S.reduced ? 0.12 : 0.28) * (1 - k));
+    ctx.save(); ctx.globalAlpha = 1 - k;
+    ctx.strokeStyle = '#c9a6ff'; ctx.lineWidth = Math.max(2, L.u * 0.16 * (1 - k));
+    ctx.beginPath(); ctx.ellipse(P.x, P.y, L.u * (0.6 + 4.6 * eo(k)), L.u * (0.6 + 4.6 * eo(k)) * 0.5, 0, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = '#ffd98a'; ctx.lineWidth = Math.max(1.5, L.u * 0.08 * (1 - k));
+    ctx.beginPath(); ctx.ellipse(P.x, P.y, L.u * (0.3 + 3.0 * eo(k)), L.u * (0.3 + 3.0 * eo(k)) * 0.5, 0, 0, TAU); ctx.stroke();
+    ctx.restore();
+    ctx.save();
+    for (let i = 0, n = aq(S, 16); i < n; i++) { const an = (i / 16) * TAU, r1 = L.u * (0.8 + 4.2 * eo(k)), r2 = r1 + L.u * 0.9 * (1 - k); ctx.strokeStyle = i % 2 ? 'rgba(255,206,120,' + (0.85 * (1 - k)).toFixed(3) + ')' : 'rgba(180,128,255,' + (0.85 * (1 - k)).toFixed(3) + ')'; ctx.lineWidth = Math.max(1.2, L.u * 0.06); ctx.beginPath(); ctx.moveTo(P.x + Math.cos(an) * r1, P.y + Math.sin(an) * r1 * 0.55); ctx.lineTo(P.x + Math.cos(an) * r2, P.y + Math.sin(an) * r2 * 0.55); ctx.stroke(); }
+    ctx.restore();
+  }
   function titanS(S, tl, hit) {
     const st = S.titanAt(tl);
     return { t: tl, x: st.x, groundY: S.L.G(st.x), u: S.L.u, face: st.face, headFace: st.headFace, turnStep: st.turnStep, pose: st.pose, reduced: S.reduced, hit };
@@ -3448,35 +3543,9 @@
     const flight = lob(p0, P, tA - tL, -L.h * 0.15);
     const R0 = 13 * H / 100 * 0.6;
     fx(S, tL, tA - tL, 'front', (ctx, a) => { const p = flight(a); ctx.save(); ctx.translate(p.x, p.y); blackSunArt(ctx, R0 * (1 - 0.15 * a), S.tl, S.reduced ? 0.45 : 1, 1); ctx.restore(); });
-    fx(S, tA, tB - tA, 'front', (ctx, a) => {
-      const k = a / (tB - tA), Rr = R0 * (0.85 + 0.35 * k + 0.04 * Math.sin(S.tl * 9));
-      // gravity well: contracting rings (tilted, perspective) + debris dragged in on spirals
-      ctx.save(); ctx.globalCompositeOperation = 'screen';
-      for (let i = 0; i < 3; i++) { const f = wrapT(S.tl * (S.reduced ? 0.25 : 0.6) + i / 3, 1), rr = Rr * (5.5 - 4.4 * f); ctx.strokeStyle = 'rgba(180,130,255,' + (0.35 * f).toFixed(3) + ')'; ctx.lineWidth = Math.max(1.5, L.u * 0.06); ctx.beginPath(); ctx.ellipse(P.x, P.y, rr, rr * 0.42, -0.15, 0, TAU); ctx.stroke(); }
-      ctx.restore();
-      for (let i = 0; i < 14; i++) {
-        const f = wrapT(S.tl * 0.55 + hash(i), 1), an = hash(i * 3) * TAU + f * 2.5, rr = Rr * (6 - 5 * f), dz = Math.sin(an);
-        ctx.fillStyle = i % 2 ? 'rgba(220,200,255,0.8)' : 'rgba(120,110,96,0.9)';
-        const s2 = Math.max(1.2, L.u * 0.07 * (1 + 0.35 * dz));
-        ctx.fillRect(P.x + Math.cos(an) * rr, P.y + Math.sin(an) * rr * 0.42, s2, s2);
-      }
-      ctx.save(); ctx.translate(P.x, P.y); blackSunArt(ctx, Rr, S.tl, S.reduced ? 0.45 : 1, 1); ctx.restore();
-    });
+    fx(S, tA, tB - tA, 'front', (ctx, a) => blackSunWell(ctx, S, P, a, tB - tA, R0));
     fx(S, tB - 1.5, 1.5, 'marker', (ctx, a) => markerCircle(ctx, S, P.x, L.G(P.x), L.u * 3.2, a / 1.5));
-    fx(S, tB, 1.3, 'front', (ctx, a) => {
-      const k = a / 1.3;
-      glow(ctx, P.x, P.y, L.u * 6 * (0.5 + k), '150,90,255', (S.reduced ? 0.2 : 0.4) * (1 - k));
-      glow(ctx, P.x, P.y, L.u * 3 * (0.6 + k), '255,214,150', (S.reduced ? 0.12 : 0.28) * (1 - k));
-      ctx.save(); ctx.globalAlpha = 1 - k;
-      ctx.strokeStyle = '#c9a6ff'; ctx.lineWidth = Math.max(2, L.u * 0.16 * (1 - k));
-      ctx.beginPath(); ctx.ellipse(P.x, P.y, L.u * (0.6 + 4.6 * eo(k)), L.u * (0.6 + 4.6 * eo(k)) * 0.5, 0, 0, TAU); ctx.stroke();
-      ctx.strokeStyle = '#ffd98a'; ctx.lineWidth = Math.max(1.5, L.u * 0.08 * (1 - k));
-      ctx.beginPath(); ctx.ellipse(P.x, P.y, L.u * (0.3 + 3.0 * eo(k)), L.u * (0.3 + 3.0 * eo(k)) * 0.5, 0, 0, TAU); ctx.stroke();
-      ctx.restore();
-      ctx.save();
-      for (let i = 0; i < 16; i++) { const an = (i / 16) * TAU, r1 = L.u * (0.8 + 4.2 * eo(k)), r2 = r1 + L.u * 0.9 * (1 - k); ctx.strokeStyle = i % 2 ? 'rgba(255,206,120,' + (0.85 * (1 - k)).toFixed(3) + ')' : 'rgba(180,128,255,' + (0.85 * (1 - k)).toFixed(3) + ')'; ctx.lineWidth = Math.max(1.2, L.u * 0.06); ctx.beginPath(); ctx.moveTo(P.x + Math.cos(an) * r1, P.y + Math.sin(an) * r1 * 0.55); ctx.lineTo(P.x + Math.cos(an) * r2, P.y + Math.sin(an) * r2 * 0.55); ctx.stroke(); }
-      ctx.restore();
-    });
+    fx(S, tB, 1.3, 'front', (ctx, a) => blackSunBurst(ctx, S, P, a));
     S.shakes.push({ t: tB, amp: L.u * 0.3 });
     // the pull: the two left tanks slide toward the orb, the burst throws them back to their spots
     const pullDx = [0.05 * w, 0.03 * w, 0.012 * w];
@@ -3712,9 +3781,6 @@
     if (view === 'mega') {
       const W = titanState(S, tl);
       W.q.hit = bossHit(S, tl);
-      // QA pose probe (Plan P task P2): off unless a QA page sets WB_POSE_PROBE to an array; it records this
-      // pose as the draw-shaped s that drawMega(ctx, s) draws exactly as here (see titanS).
-      if (Array.isArray(globalThis.WB_POSE_PROBE)) globalThis.WB_POSE_PROBE.push({ id: 'warden', mega: true, s: titanS(S, tl, W.q.hit) });
       drawTitanFigure(ctx, W.x, W.gy, W.H, W.q);
     }
     if (view === 'sizes') drawSizes(ctx, S, tl);
@@ -3743,13 +3809,538 @@
     ctx.restore();
   }
 
+  // ======================================================================================
+  // THE GAME'S POSE (Plan C task C10, edit a; ruling C10-N2). With s.game the boss is drawn from the boss script:
+  // s.pose is public/wb/boss-script.js artPoseAt's module-shaped pose (t, x01, groundY01, face, headFace, turnStep,
+  // lean, tilt, oz where the script sets them, pose (the weights makeQ / titanQ read), alt in tank heights, phase,
+  // size (none in the mega form, which drawMega draws at its own size) and mega) and s.P the projection ({x(x01),
+  // y(y01), u}). The drawing side adds what the script's header says it adds: x = P.x(x01), groundY = P.y(groundY01),
+  // u (s.u, else P.u), alt x u, hp (s.hp, default 1; the damage stage follows from it) and reduced (s.reduced);
+  // s.qaPart, s.qaWorld, s.qaBone, s.cine and s.quality pass through. Without s.game, s is drawn exactly as before.
+  // ======================================================================================
+  function gameS(s) {
+    if (!s || !s.game) return s;
+    const a = s.pose, P = s.P;
+    if (!a || typeof a !== 'object' || typeof a.x01 !== 'number' || typeof a.groundY01 !== 'number') throw new TypeError('warden: s.game needs s.pose, the boss script\'s artPoseAt pose (with its x01 and groundY01)');
+    if (!P || typeof P.x !== 'function' || typeof P.y !== 'function') throw new TypeError('warden: s.game needs s.P = {x(x01), y(y01), u}');
+    const u = s.u > 0 ? s.u : P.u;
+    if (!(u > 0)) throw new TypeError('warden: s.game needs a tank height in px, s.u or s.P.u');
+    const o = {};
+    for (const k of Object.keys(a)) {
+      if (k === 'x01' || k === 'groundY01') continue;
+      const v = a[k];
+      o[k] = Array.isArray(v) ? v.slice() : v && typeof v === 'object' ? Object.assign({}, v) : v;
+    }
+    o.x = P.x(a.x01); o.groundY = P.y(a.groundY01); o.u = u;
+    if (a.alt !== undefined) o.alt = a.alt * u;
+    o.hp = typeof s.hp === 'number' ? s.hp : 1;
+    o.reduced = !!s.reduced;
+    for (const k of ['qaPart', 'qaWorld', 'qaBone', 'cine', 'quality']) if (s[k] !== undefined) o[k] = s[k];
+    return o;
+  }
+  // the weak spot's core where draw / drawMega draw it: {x, y, r} in px, r the eclipse core's gold ring (coreArt: R0
+  // 7.2, the ring's outer edge 1.42 R0) at its drawn scale, narrowed to the ring's equal area as the housing turns
+  // from the camera (its normal, as the light reads it). The core's glow grows with q.expose; that growth is the
+  // boss script's to add (weakSpotAt), never drawn into this circle
+  const QA_CORE_R = 7.2 * 1.42;
+  function coreAt(s, mega) {
+    s = s || {};
+    const { H, q } = qFor(s, mega), k = H / 100;
+    q.altU = q.alt / k;
+    const rig = wardenRig(q), c = figPt(num(s.x, 0), num(s.groundY, 0), k, rig.core), cz = mv(CAM0, rig.core[0], rig.core[1], rig.core[2])[2];
+    const n = mv(CAM0, ...mv(rig.coreT.m, 0, 0, 1));
+    return { x: c.x, y: c.y, r: QA_CORE_R * k * rig.s3 * (F3 / Math.max(F3 * 0.25, F3 - cz)) * Math.sqrt(Math.max(0, n[2])) };
+  }
+
+  // ======================================================================================
+  // THE BONE PASS (Plan C task C10, edit e; rulings C9-F4, C10-N4, C10-N13 1.8, A4, A5, A10, C10-N16). draw and
+  // drawMega answer a bone pass instead of drawing the body when s.qaPart or s.qaBone is set (the game's s.game
+  // pose, gameS, or a bare s); without them they draw as before.
+  //   s.qaPart 'body' | 'arm1' | 'arm2' | 'arm3' | 'arm4': only that part's bones (the part a bone id starts with:
+  //     public/wb/boss-script.js BONES.warden) under the inverse of the part's C9-F4 frame (boss-script.js derive:
+  //     translate by -joint, rotate by -rot, scale by 1 / scale), or where it stands with s.qaWorld (the c10
+  //     coverage case); answers { qa: the frame {x, y, rot, scale}, near }.
+  //   s.qaBone: a bone id, drawn alone on ctx, or {boneId: ctx2d}, each bone named drawn on its own context from
+  //     one evaluation of the rig (the others drawn nowhere), in the world; answers { qa: {boneId: {m, w: null,
+  //     box}} (one id: its frame, or null when nothing of it is drawn), cam: {ox, oy, D: F3, mn: 0.25, kz: 1 / k},
+  //     near (the flank toward the viewer: 1 when it faces right, q.mw < 0.5) }.
+  // The figure is built by the approved builders (addWarden, and addSuit and addTiers for the mega form, as
+  // drawWardenFigure and drawTitanFigure build it at the hp drawn) with each mesh tagged with the bone it rides (QB.cur,
+  // qaTag; the tags are read only here). A bone's pixels are its meshes' silhouettes, flat and opaque (a hit volume is
+  // what a shell can strike): each mesh its faces as drawMeshItem keeps them (those toward the camera), a Sun
+  // Chakram's eight blades too (its decal, drawn past the disc's rim), and the vines as they are drawn. The bones
+  // (BONES.warden): body_hips (the kilt, the belt and its buckle, the belt's two vines), body_tabard, body_torso (the
+  // abdomen, the neck, a great arm's shoulder ball), body_chest (the chest, the core's housing, the side panels and
+  // their sockets, the shoulder vine, the relic breastplate), body_head (the jaw, mask, brow, ears, the headdress
+  // tiers, the far fin, the crest's spikes 1-3, the jewel, the relic crown and its visor), body_fin0 / body_fin0broken
+  // (the near fin, whole and broken), body_spike0 / body_spike4 (the crest spikes that break off), body_halo (the
+  // halo's stone segments and rays that stay), body_haloGap3 / body_haloGap4 (those stage 3 / 4 knocks out),
+  // body_haloCore (the gold ring and the eclipse disc), per pauldron its trim and top (body_pauldL / R; a relic
+  // pauldron whole) and its base, chipped base and spike, per leg thigh, shin, knee and foot (the ankle rides it), the
+  // great arms' body_ML / MR upper, elbow, fore (with its bracer) and hand, body_ring (the four arcs and their
+  // clamps), body_tier0-5; arm1-arm4 (the rig's UL, UR, LL, LR) upper, elbow, fore (with its bracer), the upper arms'
+  // handFist / handOpen, the lower arms' hand, stump (with its broken end, from stage 4) and the mega form's chakram.
+  // Never a bone's: the shadow, the glows, the core's and the eyes' light, the orb forming, the halo's light, the
+  // ring's fire, the Black Sun, the damage's falling chunks and dust. m is the row-major 3 x 4 matrix from the bone's
+  // local frame (world units at w = 1) to the camera's (X, Y, Z), k (CAM0 Fb): Fb the bone's frame (wdFrames), k the
+  // px a design unit; w = D / max(0.25 D, D - Z / k) (figPt's). box [x0, y0, z0, x1, y1, z1] is the bone-local bounds
+  // of its meshes' vertices (a chakram's blade tips, a vine's points padded by 5 design units for its leaves and
+  // stroke), with 2 world units of slack, and of nothing else (ruling C10-N16 (3)).
+  // ======================================================================================
+  const QA_PARTS = ['body', 'arm1', 'arm2', 'arm3', 'arm4'];
+  // ---- the bone frames (ruling C10-N13): public/wb/boss-script.js and boss-warden.js hold this same code -------------
+  // Fb = [T.m diag(kx, ky, kz) | T.p]: the rig's frame T of a piece (design units), its axes scaled to world units
+  // (k = 1 / K0, K0 the world units a design unit) and a stretched piece's y (a limb shaft) by its drawn length over
+  // its rest length L0 too; a bone's m is K0 (CAM0 Fb)
+  const fbOf = (T, kx, ky, kz) => { const m = T.m, p = T.p; return [m[0] * kx, m[1] * ky, m[2] * kz, p[0], m[3] * kx, m[4] * ky, m[5] * kz, p[1], m[6] * kx, m[7] * ky, m[8] * kz, p[2]]; };
+  function boneM(Fb, K0) {
+    const C = CAM0, m = new Array(12);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 4; j++) m[i * 4 + j] = K0 * (C[i * 3] * Fb[j] + C[i * 3 + 1] * Fb[4 + j] + C[i * 3 + 2] * Fb[8 + j]);
+    return m;
+  }
+  const WD_ARMS = { arm1: 'UL', arm2: 'UR', arm3: 'LL', arm4: 'LR' }, WD_TIER0 = [0, 3, 5];
+  // One part's frames (BONES.warden[part]'s ids; null where the module draws nothing of the bone), from the rig the
+  // module draws: addWarden's legs, hips, tabard, torso, chest, head, fins, crest spikes, halo, pauldrons and arms
+  // (addArm), the worn relics (relicSockets, addRelic) and the Titan's tiers (addTiers)
+  function wdFrames(rig, q, mega, K0, part) {
+    const k = 1 / K0, F = {}, st = q.stage, suit = q.suit || {}, s3 = rig.s3;
+    const rigid = (T) => fbOf(T, k, k, k);
+    const seg = (a, b, hint, L0) => { const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L = Math.hypot(d[0], d[1], d[2]) || 1e-3; return fbOf({ m: mAlign(d, hint), p: a }, k, (L / L0) * k, k); };
+    const joint = (p, d, hint) => rigid(tf(p[0], p[1], p[2], mM(mAlign(d, hint), mSc(s3, s3, s3))));
+    const hdOf = (A) => n3(A.h[0] - A.e[0], A.h[1] - A.e[1], A.h[2] - A.e[2]);
+    if (part === 'body') {
+      const { root, hips, torso, head, halo } = rig, chestT = tMov(torso, 0, q.breathe * 0.6, 0), spinT = tRot(halo, mZ(q.spin));
+      F.body_hips = rigid(hips);
+      F.body_tabard = rigid(tM(tMov(hips, 0, -37, 14.2), { m: mM(mZ(q.tabardRoll), mX(-q.tabard)), p: [0, 0, 0] }));
+      F.body_torso = rigid(torso);
+      F.body_chest = rigid(chestT);
+      F.body_head = rigid(head);
+      F.body_fin0 = st >= 3 ? null : rigid(head);
+      F.body_fin0broken = st >= 3 ? rigid(head) : null;
+      F.body_spike0 = suit.crown || st >= 4 ? null : rigid(head);
+      F.body_spike4 = suit.crown || st >= 3 ? null : rigid(head);
+      F.body_halo = rigid(spinT);
+      F.body_haloCore = rigid(halo);
+      F.body_haloGap3 = st >= 3 ? null : rigid(spinT);
+      F.body_haloGap4 = st >= 4 ? null : rigid(spinT);
+      for (let s = 0; s < 2; s++) {
+        const sd = s ? 1 : -1, id = 'body_pauld' + (s ? 'R' : 'L'), lead = (sd < 0) === (q.mw < 0.5);
+        if (s === 0 ? suit.pauldL : suit.pauldR) {
+          F[id] = rigid(tMov(tPiv(chestT, sd * 30, -66, 0, mZ(sd * 0.06)), sd * 30, -66, 0));
+          F[id + 'base'] = null; F[id + 'chip'] = null; F[id + 'spike'] = null;
+        } else {
+          const PT = rigid(tPiv(chestT, sd * 30, -66, 0, mZ(sd * 0.08 * c01(q.open))));
+          F[id] = PT; F[id + 'base'] = st >= 2 && lead ? null : PT; F[id + 'chip'] = st >= 2 && lead ? PT : null; F[id + 'spike'] = st >= 3 && lead ? null : PT;
+        }
+      }
+      const hint = mv(root.m, 0, 0, 1);
+      for (const L of rig.legs) {
+        const x = L.sd < 0 ? 'L' : 'R';
+        F['body_thigh' + x] = seg(L.hip, L.knee, hint, 16.6);
+        F['body_shin' + x] = seg(L.knee, L.ank, hint, 16.6);
+        F['body_knee' + x] = joint(L.knee, n3(L.ank[0] - L.knee[0], L.ank[1] - L.knee[1], L.ank[2] - L.knee[2]), hint);
+        F['body_foot' + x] = rigid(L.foot);
+      }
+      const hintM = mv(torso.m, 0, 0, 1);
+      for (const key of ['ML', 'MR']) {
+        const A = (key === 'ML' ? suit.armL : suit.armR) ? rig.arms[key] : null, p = 'body_' + key;
+        if (!A) { F[p + 'upper'] = null; F[p + 'elbow'] = null; F[p + 'fore'] = null; F[p + 'hand'] = null; continue; }
+        const hd = hdOf(A);
+        F[p + 'upper'] = seg(A.s, A.e, hintM, 20); F[p + 'elbow'] = joint(A.e, hd, hintM); F[p + 'fore'] = seg(A.e, A.h, hintM, 20); F[p + 'hand'] = joint(A.h, hd, hintM);
+      }
+      F.body_ring = suit.arc0 || suit.arc1 || suit.arc2 || suit.arc3 ? rigid(tRot(halo, mZ(q.ringSpin || 0))) : null;
+      for (let n = 0; n < 6; n++) F['body_tier' + n] = null;
+      if (mega && q.tiers > 0.01) {
+        const rows = [[-25, 0, 25], [-13, 13], [0]], t = q.t, alt = q.altU || 0;
+        for (let j = 0; j < 3; j++) for (let c = 0; c < rows[j].length; c++) {
+          const x = rows[j][c] * s3, rise = c01(q.tiers * 1.6 - j * 0.25 - c * 0.1), y = lerp(10, -alt + 6 + j * 7 * s3 * 0.9, eo(rise)) + Math.sin(t * 1.3 * q.mo + j * 1.7 + c) * 1.2;
+          F['body_tier' + (WD_TIER0[j] + c)] = rigid(tf(x, y, (c - (rows[j].length - 1) / 2) * 3 - j * 2, mM(mY(0.12 * Math.sin(j + c)), mSc(s3, s3, s3))));
+        }
+      }
+      return F;
+    }
+    const key = WD_ARMS[part];
+    if (!key) throw new RangeError('warden: no part ' + String(part) + ' (the parts: body, arm1, arm2, arm3, arm4)');
+    const A = rig.arms[key], hint = rig.fwdT, hd = hdOf(A), p = part + '_', broken = st >= 4 && key === (q.mw < 0.5 ? 'LL' : 'LR');
+    F[p + 'upper'] = seg(A.s, A.e, hint, 20);
+    F[p + 'elbow'] = joint(A.e, hd, hint);
+    F[p + 'fore'] = broken ? null : seg(A.e, A.h, hint, 20);
+    if (key[0] === 'U') {
+      const open = q.open > 0.5;
+      F[p + 'handFist'] = open ? null : joint(A.h, hd, hint);
+      F[p + 'handOpen'] = open ? joint(A.h, hd, hint) : null;
+      return F;
+    }
+    F[p + 'hand'] = broken ? null : joint(A.h, hd, hint);
+    const Lf = Math.hypot(A.h[0] - A.e[0], A.h[1] - A.e[1], A.h[2] - A.e[2]);
+    F[p + 'stump'] = broken ? seg(A.e, [A.e[0] + hd[0] * Lf * 0.42, A.e[1] + hd[1] * Lf * 0.42, A.e[2] + hd[2] * Lf * 0.42], hint, 8) : null;
+    F[p + 'chakram'] = (key === 'LL' ? suit.chakL : suit.chakR) ? rigid(tRot(handT(A, hint), mZ(q.t * 5.5 * q.mo))) : null;
+    return F;
+  }
+  function qaPose(ctx, s, mega) {
+    const { H, q } = qFor(s, mega), k = H / 100, x = num(s.x, 0), gy = num(s.groundY, 0);
+    if (!(H > 2) || !isFinite(x) || !isFinite(gy)) throw new RangeError('warden qa: no figure to draw (H ' + H + ', x ' + x + ', groundY ' + gy + ')');
+    q.altU = q.alt / k;
+    const Pal = palette(mega ? 0.5 : q.phase === 3 ? 1 : 0, q.hit, q.dim, q.phase === 3 ? 'violet' : 'sun');
+    wardenMeshes();
+    const rig = wardenRig(q), prevK = K, prevCur = CUR;
+    K = k;
+    try {
+      rBegin(ctx, x, gy, k, undefined, Pal);
+      CUR = { q, P: Pal };
+      QB = { cur: null };
+      addWarden(rig, q, Pal, {});
+      if (mega) { addSuit(rig, q, Pal, q.suit); addTiers(rig, q, q.tiers, undefined); }
+      QB = null;
+      const F = {}, items = {};
+      for (const p of QA_PARTS) Object.assign(F, wdFrames(rig, q, mega, k, p));
+      for (const it of R.items) {
+        if (it.bone == null) continue;
+        if (!F[it.bone]) throw new Error('warden qa: a piece of ' + it.bone + ', which has no frame');
+        (items[it.bone] = items[it.bone] || []).push(it);
+      }
+      for (const id of Object.keys(F)) if (F[id] && !items[id]) throw new Error('warden qa: ' + id + ' has a frame and nothing drawn');
+      const near = q.mw < 0.5 ? 1 : -1;
+      if (s.qaPart !== undefined) {
+        if (QA_PARTS.indexOf(s.qaPart) < 0) throw new RangeError('warden qaPart: body, arm1, arm2, arm3 or arm4, not ' + String(s.qaPart));
+        const A = s.qaPart === 'body' ? null : rig.arms[WD_ARMS[s.qaPart]];
+        const j = A ? A.s : tP(rig.hips, 0, -50, 0), b = A ? A.h : tP(rig.hips, 0, -100, 0);
+        const p = figPt(x, gy, k, j), e = figPt(x, gy, k, b), cz = mv(CAM0, j[0], j[1], j[2])[2];
+        const fr = { x: p.x, y: p.y, rot: Math.atan2(e.y - p.y, e.x - p.x), scale: F3 / Math.max(F3 * 0.25, F3 - cz) };
+        ctx.save();
+        if (!s.qaWorld) { ctx.scale(1 / fr.scale, 1 / fr.scale); ctx.rotate(-fr.rot); ctx.translate(-fr.x, -fr.y); }
+        for (const id of Object.keys(items)) if (id.split('_')[0] === s.qaPart) qaPaint(ctx, items[id]);
+        ctx.restore();
+        return { qa: fr, near };
+      }
+      const qb = s.qaBone, one = typeof qb === 'string', layers = one ? { [qb]: ctx } : qb;
+      if (!layers || typeof layers !== 'object') throw new TypeError('warden qaBone: a bone id, or {boneId: ctx2d}');
+      const out = {};
+      for (const id of Object.keys(F)) {
+        const Fb = F[id];
+        if (!Fb) continue;
+        const m = boneM(Fb, k), cols = [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]], o = [m[3], m[7], m[11]];
+        const l2 = cols.map((c) => c[0] * c[0] + c[1] * c[1] + c[2] * c[2]), box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+        // a camera-space point (design units), padded by r world units
+        const add = (c, r) => {
+          const d = [c[0] * k - o[0], c[1] * k - o[1], c[2] * k - o[2]];
+          for (let i = 0; i < 3; i++) {
+            const l = (cols[i][0] * d[0] + cols[i][1] * d[1] + cols[i][2] * d[2]) / l2[i], e = r / Math.sqrt(l2[i]) + 2;
+            if (l - e < box[i]) box[i] = l - e;
+            if (l + e > box[i + 3]) box[i + 3] = l + e;
+          }
+        };
+        for (const it of items[id]) {
+          if (it.vine) { for (const w of it.vine) add(mv(CAM0, w[0], w[1], w[2]), 5 * k); continue; }
+          const cv = it.cv;
+          for (let i = 0; i < cv.length; i += 3) add([cv[i], cv[i + 1], cv[i + 2]], 0);
+          if (it.chak) for (let i = 0; i < 16; i++) for (const z of [-1.3, 1.3]) add(qaLocal(it, Math.cos((i / 16) * TAU) * 12, Math.sin((i / 16) * TAU) * 12, z), 0);
+        }
+        out[id] = { m, w: null, box };
+        if (layers[id]) qaPaint(layers[id], items[id]);
+      }
+      return { qa: one ? out[qb] || null : out, cam: { ox: x, oy: gy, D: F3, mn: 0.25, kz: 1 / k }, near };
+    } finally { QB = null; R = null; CUR = prevCur; K = prevK; }
+  }
+  // a mesh item's local point in camera space (design units)
+  const qaLocal = (it, x, y, z) => { const c = mv(it.m, x, y, z); return [c[0] + it.p[0], c[1] + it.p[1], c[2] + it.p[2]]; };
+  // a bone's pieces, flat and opaque: a mesh's faces toward the camera (drawMeshItem's), each wound one way so one
+  // nonzero fill joins them, and a chakram's blades on its visible face; a vine as it is drawn
+  function qaPaint(g, list) {
+    g.save();
+    g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.fillStyle = '#000';
+    const poly = (pts) => {
+      let ar = 0;
+      for (let j = 0; j < pts.length; j++) { const a = pts[j], b = pts[(j + 1) % pts.length]; ar += a[0] * b[1] - b[0] * a[1]; }
+      const n = pts.length;
+      for (let j = 0; j < n; j++) { const p = pts[ar >= 0 ? j : n - 1 - j]; if (j) g.lineTo(p[0], p[1]); else g.moveTo(p[0], p[1]); }
+      g.closePath();
+    };
+    for (const it of list) {
+      if (it.vine) { g.save(); it.fn(g); g.restore(); continue; }
+      const { M, cv, sv, cc, o } = it;
+      if ((o.alpha == null ? 1 : o.alpha) < 0.01) continue;
+      g.beginPath();
+      for (const fc of M.f) {
+        const I = fc.i, m = I.length;
+        let nx = 0, ny = 0, nz = 0, fx = 0, fy = 0, fz = 0;
+        for (let j = 0; j < m; j++) {
+          const a = I[j] * 3, b = I[(j + 1) % m] * 3;
+          nx += (cv[a + 1] - cv[b + 1]) * (cv[a + 2] + cv[b + 2]); ny += (cv[a + 2] - cv[b + 2]) * (cv[a] + cv[b]); nz += (cv[a] - cv[b]) * (cv[a + 1] + cv[b + 1]);
+          fx += cv[a]; fy += cv[a + 1]; fz += cv[a + 2];
+        }
+        fx /= m; fy /= m; fz /= m;
+        const nl = Math.hypot(nx, ny, nz); if (nl < 1e-6) continue;
+        nx /= nl; ny /= nl; nz /= nl;
+        if (nx * (fx - cc[0]) + ny * (fy - cc[1]) + nz * (fz - cc[2]) < 0) { nx = -nx; ny = -ny; nz = -nz; }
+        if (nx * -fx + ny * -fy + nz * (F3 - fz) <= 0) continue;          // faces away from the camera
+        poly(I.map((v) => [sv[v * 2], sv[v * 2 + 1]]));
+        if (it.chak && (fc.nm === 'F' || fc.nm === 'B')) {
+          const z = M.v[I[0] * 3 + 2];
+          for (let i = 0; i < 8; i++) {
+            const a = (i / 8) * TAU;
+            poly([[a - 0.2, 7.4], [a + 0.08, 12], [a + 0.22, 7.4]].map(([an, r]) => scr(qaLocal(it, Math.cos(an) * r, Math.sin(an) * r, z))));
+          }
+        }
+      }
+      g.fill();
+    }
+    g.restore();
+  }
+
+  // ======================================================================================
+  // THE ATTACKS (Plan C task C10, edit c; ruling C10-N1): attacks[weaponId].draw(ctx, a, k, P) draws the AttackRecord
+  // a, k seconds after a.t0, through P = { x(x01), y(y01), u, ground(x01) -> y01, from, layer: 'back' | 'front',
+  // reduced, quality }: x01 / y01 fractions of the fight's frame (WB_FX .. WB_FX + WB_FW by WB_H world units,
+  // public/wb/wb-const.js), u one tank height in px, from the boss's module-shaped pose (artPoseAt) at a.t0 + release
+  // x (impactAt - t0) (attacks[id].release), 'back' drawn before the boss (the fires and scorch marks on the ground)
+  // and 'front' after it. Optional: P.at(kk), the boss's module-shaped pose kk s after t0, which places what leaves
+  // the boss when it lets go (without it, P.from). minion_sentinel's P.from is the Sentinel's {x01, face} (and y01,
+  // its ground, else the ground under x01). The boss's hands and halo are placed as draw / drawMega place the body
+  // through the same P (gameS), so what leaves it lines up with the body drawn. Markers, damage numbers, callouts,
+  // shake and flash requests are not drawn here: C12 draws its own. P.quality 2 | 1 | 0 (default 2; ruling C10-N11)
+  // thins each burst of particles to nq(n, quality) (aq): a blast's sparks and smoke puffs, a burst's rays, a fire's
+  // embers, a meteor's rock chips, the stone wave's dust, the stomp's puffs, the Black Sun's debris and rays. The
+  // orbs, flares, meteors, the Black Sun, the chakrams, the dart, the stone pillars, fires, rings and glows are the
+  // attacks themselves, never thinned. The approved scene() draws its weapons through these same pieces (sunOrbFlight,
+  // flamePatch, groundBurst, stoneWave, flareArt, meteorArt, meteorBlast, blackSunArt, blackSunWell, blackSunBurst,
+  // sunDartArt, shellBlast) with its own placements and times, so its frames are the frames it drew before. Here the
+  // placements are DERIVED from the record (each rule marked below) and the art's own times are scaled into
+  // [t0, impactAt] as the boss script scales the body's (ruling C9-F2): Tk = (impactAt - t0) / 1000, the boss lets
+  // go kr s after t0 and the art's flight of F s from its release lands at the impact, so the art's time since the
+  // release is rel = (k - kr) F / (Tk - kr) up to the impact, then at the art's own speed. kr is where the boss's own
+  // pose (P.at, the script's) lets go: its charge falling to 0 (the orbs, the Black Sun), its halo's spread leaving
+  // 1 (the Corona Flare) (relK); without P.at, or where the pose never does, release x Tk.
+  // ======================================================================================
+  const WFX = 18900, WFW = 12000;                      // public/wb/wb-const.js WB_FX, WB_FW
+  const mx01 = (wx) => (wx - WFX) / WFW;
+  // the effects' stage S for one frame of an attack: L.u, L.G (the ground under a px x), L.w and L.h (the frame's px),
+  // reduced, tl (k: the effects' own flicker) and atkQ (P.quality, for aq); gx a world x in px
+  function atkS(a, k, P, boss) {
+    if (!a || typeof a !== 'object') throw new TypeError('warden attacks: a is an AttackRecord');
+    if (!P || typeof P.x !== 'function' || typeof P.y !== 'function' || !(P.u > 0) || typeof P.ground !== 'function') throw new TypeError('warden attacks: P = {x(x01), y(y01), u, ground(x01), from, layer}');
+    if (P.layer !== 'back' && P.layer !== 'front') throw new TypeError('warden attacks: P.layer is \'back\' or \'front\', not ' + String(P.layer));
+    if (boss && (!P.from || typeof P.from !== 'object' || typeof P.from.x01 !== 'number')) throw new TypeError(`warden ${a.weapon}: P.from, the boss's artPoseAt pose at release`);
+    const x0 = P.x(0), fw = P.x(1) - x0;
+    return {
+      L: { u: P.u, G: (x) => P.y(P.ground((x - x0) / fw)), w: fw, h: P.y(1) - P.y(0) },
+      reduced: !!P.reduced, tl: k, atkQ: P.quality === 0 || P.quality === 1 ? P.quality : 2,
+      Tk: (a.impactAt - a.t0) / 1000, gx: (wx) => P.x(mx01(wx)),
+    };
+  }
+  const circlesOf = (a, id) => {
+    const cs = (a.markers || []).filter((m) => m && m.k === 'circle');
+    if (!cs.length) throw new RangeError(`warden ${id}: record ${a.id} has no circle marker`);
+    return cs;
+  };
+  const stripsOf = (a, id) => {
+    const ss = (a.markers || []).filter((m) => m && m.k === 'strip');
+    if (!ss.length) throw new RangeError(`warden ${id}: record ${a.id} has no strip marker`);
+    return ss;
+  };
+  // the boss's pose kk s after t0 (P.at), else the release pose (P.from)
+  const poseAtK = (P, kk) => (typeof P.at === 'function' ? P.at(kk) : P.from);
+  // the boss's figure at a module-shaped pose, placed through P as draw / drawMega place it (gameS): its ground point,
+  // H, k, q, rig and a figure-frame point's px
+  function figOf(pose, P) {
+    const s = gameS({ game: true, pose, P, u: P.u, reduced: !!P.reduced }), mega = !!pose.mega, { H, q } = qFor(s, mega), k = H / 100;
+    q.altU = q.alt / k;
+    return { x: s.x, gy: s.groundY, H, k, q, rig: wardenRig(q), pt: (p) => figPt(s.x, s.groundY, k, p) };
+  }
+  // where the boss lets go, k s after t0 (the header): the first moment its weight w leaves its hold, read from P.at
+  // on 32 steps over [0, Tk] and bisected; once per record (KR)
+  const RELW = { sunfire_orbs: 'charge', corona_flare: 'spread', black_sun: 'charge' };
+  const KR = new WeakMap();
+  function relK(a, P, id, Tk) {
+    const w = RELW[id], fb = ATTACKS[id].release * Tk;
+    if (!w || typeof P.at !== 'function' || !(Tk > 0)) return fb;
+    if (KR.has(a)) return KR.get(a);
+    // the hold: the charge above 0, or the halo's spread (the Titan's reach, the spread its arms take) at 1
+    const held = (kk) => {
+      const p = P.at(kk), q = (p && p.pose) || {};
+      return w === 'spread' ? (q.spread !== undefined ? q.spread : q.reach || 0) >= 1 : (q.charge || 0) > 0;
+    };
+    let lo = -1, hi = -1;
+    for (let i = 0; i <= 32; i++) { const kk = (Tk * i) / 32; if (held(kk)) lo = kk; else if (lo >= 0) { hi = kk; break; } }
+    let kr = fb;
+    if (hi >= 0) { for (let n = 0; n < 30; n++) { const m = (lo + hi) / 2; if (held(m)) lo = m; else hi = m; } kr = hi; }
+    KR.set(a, kr);
+    return kr;
+  }
+  // the art's time since the release (the header)
+  const relOf = (k, kr, Tk, F) => (k <= Tk && Tk - kr > 1e-6 ? ((k - kr) * F) / (Tk - kr) : F + (k - Tk));
+
+  // ---- sunfire_orbs (viewP1 :orbVolley 3.05, 9.95; viewP3 4.95): the orbs leave the front hand at the release and
+  // the first lands 1.5 s later (Totality's 1.2 s), each next one 0.12 s behind; each lights a fire ----
+  const ORB = { release: 1.1 / 2.6, F: 1.5, F3: 1.2, burn: 6 };
+  function drawOrbs(ctx, a, k, P) {
+    const S = atkS(a, k, P, true), cs = circlesOf(a, 'sunfire_orbs'), u = S.L.u, Tk = S.Tk, kr = relK(a, P, 'sunfire_orbs', Tk), fr = poseAtK(P, kr);
+    const F = fr.phase === 3 && !fr.mega ? ORB.F3 : ORB.F, rel = relOf(k, kr, Tk, F), g = S.L.h * 0.85;
+    let h = null;
+    cs.forEach((c, j) => {
+      // DERIVED: orb j from the front hand at the release (frontHand: the upper hand on the facing side) to circle j's
+      // centre on the ground, j x 0.12 s behind the first (orbVolley); its fire burns the 6 s the server's patch
+      // hurts (WEAPONS.sunfire_orbs.patch.forMs; the scene's 2.6 s)
+      const tx = S.gx(c.x), ty = S.L.G(tx), T1 = F + j * 0.12, ag = rel - T1;
+      if (P.layer === 'back') { if (ag >= 0 && ag <= ORB.burn) flamePatch(ctx, S, tx, ag, ORB.burn, a.seed * 10 + j); return; }
+      if (rel >= 0 && rel < T1) {
+        if (!h) { const f = figOf(fr, P); h = f.pt(f.rig.arms[f.q.mw < 0.5 ? 'UR' : 'UL'].h); }
+        const p = lob(h, { x: tx, y: ty }, T1, g)(rel);
+        ctx.save(); ctx.translate(p.x, p.y); sunOrbFlight(ctx, u * 0.32, k * 3 + j, S.reduced ? 0.45 : 1, p.ang); ctx.restore();
+      }
+      if (ag >= 0 && ag <= 0.6) groundBurst(ctx, S, tx, ty, ag, u * 0.95, '255,170,70');
+    });
+  }
+  // ---- temple_stomp (viewP1 5.6): the slam at the impact; a wave of stone pillars runs along each strip for 1.1 s
+  // and dust puffs round the feet for 0.8 s ----
+  function drawStomp(ctx, a, k, P) {
+    const S = atkS(a, k, P, true), ss = stripsOf(a, 'temple_stomp'), u = S.L.u, ag = k - S.Tk;
+    if (P.layer !== 'front' || ag < 0 || ag > 1.1) return;
+    // DERIVED: the boss where it stands at the slam; each wave from its strip's end nearer the boss to the far end
+    // (the scene's zones run from beside the boss outward)
+    const x = P.x(poseAtK(P, S.Tk).x01);
+    for (const m of ss) {
+      const e0 = S.gx(m.x0), e1 = S.gx(m.x1), near = Math.abs(e0 - x) <= Math.abs(e1 - x) ? e0 : e1, far = near === e0 ? e1 : e0;
+      stoneWave(ctx, S, near, far >= near ? 1 : -1, far, ag, palette(0, 0, 0, 'sun'));
+    }
+    if (ag <= 0.8) for (let i = 0, n = aq(S, 6); i < n; i++) puff(ctx, x + (i - 2.5) * u * 0.6, S.L.G(x) - u * 0.2 - ag * u * 0.6, u * (0.3 + ag * 0.5), i, '130,120,104', (1 - ag / 0.8) * 0.8);
+  }
+  // ---- corona_flare (viewP2 :coronaAt 2.6, 9.6): the halo blazes and its flares leave it at the release; the first
+  // lands 38 / 90 s later (coronaFirst) ----
+  const CORONA = { release: 1.3 / (1.3 + 38 / 90), F: 38 / 90, n: 5 };
+  function drawCorona(ctx, a, k, P) {
+    const S = atkS(a, k, P, true), ss = stripsOf(a, 'corona_flare'), u = S.L.u, Tk = S.Tk, kr = relK(a, P, 'corona_flare', Tk), rel = relOf(k, kr, Tk, CORONA.F);
+    let c = null;
+    if (P.layer === 'front' && rel >= 0 && rel < Math.max(0.5, CORONA.F)) {
+      // DERIVED: the flares leave the halo's centre (wardenPoint 0, -88, coronaAt's) at the release
+      const f = figOf(poseAtK(P, kr), P);
+      c = wardenPoint(f.x, f.gy, f.H, f.q, 0, -88);
+      if (rel <= 0.5) glow(ctx, c.x, c.y, u * 3.4, '255,200,110', (S.reduced ? 0.2 : 0.38) * (1 - rel / 0.5));
+    }
+    ss.forEach((m, si) => {
+      for (let i = 0; i < CORONA.n; i++) {
+        // DERIVED: five flares a strip, at its fifths' middles, all landing at the impact on coronaAt's arc (g 1.25 of
+        // the frame's height); each lights a short fire (0.8 s) and bursts (0.7 s)
+        const lx = S.gx(m.x0 + ((m.x1 - m.x0) * (i + 0.5)) / CORONA.n), ly = S.L.G(lx), ag = rel - CORONA.F;
+        if (P.layer === 'back') { if (ag >= 0 && ag <= 0.8) flamePatch(ctx, S, lx, ag * 0.9, 0.8, a.seed + (si * CORONA.n + i) * 3); continue; }
+        if (c && rel < CORONA.F) {
+          const p = lob(c, { x: lx, y: ly }, CORONA.F, S.L.h * 1.25)(rel);
+          ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.ang); flareArt(ctx, u * 0.26); ctx.restore();
+        }
+        if (ag >= 0 && ag <= 0.7) groundBurst(ctx, S, lx, ly, ag, u * 0.55, '255,200,110');
+      }
+    });
+  }
+  // ---- shadow_meteors (viewP3: one every 1.1 s): each meteor falls 0.8 s out of the eclipse onto its circle ----
+  function drawMeteors(ctx, a, k, P) {
+    const S = atkS(a, k, P, true), cs = circlesOf(a, 'shadow_meteors'), u = S.L.u, top = P.y(0) - S.L.h * 0.12;
+    cs.forEach((c, i) => {
+      // DERIVED: circle i's meteor lands at its own m.at (the server's, apartMs apart), else at the impact; it falls
+      // from 0.32 of the frame's height to one side (hash(seed)) and 0.12 of it above the frame (the scene's), its
+      // blast the scene's 1.35 tank heights, its scorch 2.4 s
+      const tI = typeof c.at === 'number' ? (c.at - a.t0) / 1000 : S.Tk, x = S.gx(c.x), gy = S.L.G(x), seed = a.seed + i * 9, R = u * 1.35, ag = k - tI;
+      if (P.layer === 'back') {
+        if (ag >= 0 && ag <= 2.4) {
+          const e = 1 - ag / 2.4;
+          glow(ctx, x, gy, R * 1.2, '160,100,255', 0.45 * e, 0.3);
+          ctx.save(); ctx.fillStyle = 'rgba(14,8,20,' + (0.5 * e).toFixed(3) + ')'; ctx.beginPath(); ctx.ellipse(x, gy + 1, R * 0.8, u * 0.12, 0, 0, TAU); ctx.fill(); ctx.restore();
+        }
+        return;
+      }
+      const side = hash(seed) > 0.5 ? 1 : -1, sx = x + side * S.L.h * 0.32, fall = 0.8;
+      if (ag >= -fall && ag < 0) {
+        const k2 = Math.pow((ag + fall) / fall, 1.5);
+        ctx.save(); ctx.translate(lerp(sx, x, k2), lerp(top, gy, k2)); meteorArt(ctx, u * 0.38 * lerp(0.42, 1, k2), k + i, S.reduced ? 0.45 : 1, Math.atan2(gy - top, x - sx)); ctx.restore();
+      }
+      if (ag >= 0 && ag <= 1.6) meteorBlast(ctx, S, x, gy, ag, R, seed);
+    });
+  }
+  // ---- black_sun (viewMega: the charge from 0.6, the launch at 2.25, the burst at 6.0): it flies 0.8 s, pulls until
+  // the impact and bursts there ----
+  const BSUN = { release: 1.65 / 5.4, F: 3.75, fly: 0.8 };
+  function drawBlackSun(ctx, a, k, P) {
+    const S = atkS(a, k, P, true), c = circlesOf(a, 'black_sun')[0], u = S.L.u, Tk = S.Tk, kr = relK(a, P, 'black_sun', Tk), rel = relOf(k, kr, Tk, BSUN.F);
+    if (P.layer !== 'front' || rel < 0) return;
+    // DERIVED: it leaves the point over the upper hands (titanOrb) at the release and flies on buildMega's lob to 2.3
+    // tank heights over the circle's centre, its size the Titan's (R0)
+    const tx = S.gx(c.x), Pc = { x: tx, y: S.L.G(tx) - u * 2.3 }, R0 = ((13 * titanRigH(u)) / 100) * 0.6;
+    if (rel < BSUN.fly) {
+      const f = figOf(poseAtK(P, kr), P), r = f.rig, h1 = r.arms.UL.h, h3 = r.arms.UR.h;
+      const p = lob(f.pt([(h1[0] + h3[0]) / 2, Math.min(h1[1], h3[1]) - 9 * r.s3, (h1[2] + h3[2]) / 2 + 4]), Pc, BSUN.fly, -S.L.h * 0.15)(rel);
+      ctx.save(); ctx.translate(p.x, p.y); blackSunArt(ctx, R0 * (1 - 0.15 * rel), k, S.reduced ? 0.45 : 1, 1); ctx.restore();
+    } else if (rel < BSUN.F) blackSunWell(ctx, S, Pc, rel - BSUN.fly, BSUN.F - BSUN.fly, R0);
+    else if (rel - BSUN.F <= 1.3) blackSunBurst(ctx, S, Pc, rel - BSUN.F);
+  }
+  // a Sun Chakram in flight, R its blades' reach (RDEC.chakram's eight blades, gold ring and dark hub on the relic's
+  // gold disc, turned by ph)
+  function chakramArt(ctx, x, y, R, ph) {
+    const Pl = palette(0.5, 0, 0, 'violet'), s = R / 12;
+    glow(ctx, x, y, R * 1.5, '255,200,110', 0.35);
+    ctx.save(); ctx.translate(x, y); ctx.rotate(ph); ctx.scale(s, s);
+    for (let i = 0; i < 8; i++) { const an = (i / 8) * TAU; fp(ctx, Pl.goldHi, [Math.cos(an - 0.2) * 7.4, Math.sin(an - 0.2) * 7.4, Math.cos(an + 0.08) * 12, Math.sin(an + 0.08) * 12, Math.cos(an + 0.22) * 7.4, Math.sin(an + 0.22) * 7.4]); }
+    ngon(ctx, Pl.gold, 0, 0, 7.6, 16, 0);
+    ring(ctx, Pl.goldDk, 0, 0, 4.4, 5.6, 16, 0);
+    ngon(ctx, Pl.bDeep, 0, 0, 4.4, 16, 0);
+    ctx.restore();
+  }
+  // ---- sun_chakrams (no approved choreography; the script's beat flares the arms over the throw's 1.6 s) ----
+  const CHAK = { F: 1.6 };
+  function drawChakrams(ctx, a, k, P) {
+    const S = atkS(a, k, P, true), cs = circlesOf(a, 'sun_chakrams'), u = S.L.u, rel = relOf(k, 0, S.Tk, CHAK.F);
+    if (P.layer !== 'front' || rel < 0) return;
+    let f = null, hs = null;
+    cs.forEach((c, i) => {
+      // DERIVED: each chakram leaves the lower hand nearer its circle (where the worn one spins, handT) at t0, at the
+      // worn one's size (12 design units), and arcs over to half a tank height above the circle's centre (a quadratic
+      // through a point over the middle, raised by 0.35 of the run), spinning; a gold burst (0.5 s) and a blast (1 s)
+      const tx = S.gx(c.x), ty = S.L.G(tx) - u * 0.5, ag = rel - CHAK.F;
+      if (rel < CHAK.F) {
+        if (!f) { f = figOf(poseAtK(P, 0), P); hs = ['LL', 'LR'].map((key) => f.pt(handT(f.rig.arms[key], f.rig.fwdT).p)); }
+        const h = Math.abs(hs[0].x - tx) <= Math.abs(hs[1].x - tx) ? hs[0] : hs[1], e = rel / CHAK.F;
+        const mx = (h.x + tx) / 2, my = Math.min(h.y, ty) - Math.abs(tx - h.x) * 0.35;
+        const x = (1 - e) * (1 - e) * h.x + 2 * (1 - e) * e * mx + e * e * tx, y = (1 - e) * (1 - e) * h.y + 2 * (1 - e) * e * my + e * e * ty;
+        chakramArt(ctx, x, y, 12 * f.k, rel * 14 * (S.reduced ? 0.45 : 1) * (tx < h.x ? -1 : 1));
+        return;
+      }
+      if (ag <= 0.5) goldBurst(ctx, S, tx, ty, ag, u * 0.6);
+      if (ag <= 1) shellBlast(ctx, S, tx, ty, ag, a.seed + i * 7, false);
+    });
+  }
+  // ---- minion_sentinel (viewP2's and the minion view's darts): a sun dart off the spear's tip, 0.5 s in flight ----
+  const DART = { flight: 0.5, blast: 0.7 };
+  function drawDart(ctx, a, k, P) {
+    const S = atkS(a, k, P, false), m = P.from, rel = relOf(k, 0, S.Tk, DART.flight);
+    if (P.layer !== 'front' || rel < 0) return;
+    if (!m || typeof m.x01 !== 'number') throw new TypeError('warden minion_sentinel: P.from is the Sentinel\'s {x01, face}');
+    // DERIVED: the Sentinel where P.from puts it (on y01, else on the ground), its spear raised to throw
+    // (sentinelSpear's tip with spearUp and spearThrow 1), at the strip's middle, else 3 tank heights ahead, 0.3 of a
+    // tank height over the ground, on viewP2's lob (g 0.4 of the frame's height)
+    const u = S.L.u, face = m.face === -1 ? -1 : 1, x = P.x(m.x01), gy = typeof m.y01 === 'number' ? P.y(m.y01) : S.L.G(x);
+    const q = sentinelQ({ t: a.t0 / 1000, face, act: 'idle', reduced: S.reduced });
+    q.spearUp = 1; q.spearThrow = 1; q.altU = 0;
+    const p0 = figPt(x, gy, (MINION_X * u) / 100, spearTip(sentinelRig(q)));
+    const st = (a.markers || []).find((q2) => q2 && q2.k === 'strip'), tx = st ? S.gx((st.x0 + st.x1) / 2) : x + face * 3 * u, ty = S.L.G(tx) - u * 0.3;
+    if (rel < DART.flight) {
+      const p = lob(p0, { x: tx, y: ty }, DART.flight, S.L.h * 0.4)(rel);
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.ang); sunDartArt(ctx, u * 0.22); ctx.restore();
+    } else if (rel - DART.flight <= DART.blast) shellBlast(ctx, S, tx, ty, rel - DART.flight, 3, false);
+  }
+  const ATTACKS = {
+    sunfire_orbs: { release: ORB.release, draw: drawOrbs },
+    temple_stomp: { release: 1, draw: drawStomp },
+    corona_flare: { release: CORONA.release, draw: drawCorona },
+    shadow_meteors: { release: 0, draw: drawMeteors },
+    black_sun: { release: BSUN.release, draw: drawBlackSun },
+    sun_chakrams: { release: 0, draw: drawChakrams },
+    minion_sentinel: { release: 0, draw: drawDart },
+  };
+
   // ---------------------------------------------------------------------- public API
   const PORTRAIT = { face: 0.42 };
   function draw(ctx, s) {
     s = s || {};
-    // QA pose probe (Plan P task P2): off unless a QA page sets WB_POSE_PROBE to an array; it records the
-    // pose of each call, which draw(ctx, s) replays exactly.
-    if (Array.isArray(globalThis.WB_POSE_PROBE)) globalThis.WB_POSE_PROBE.push({ id: 'warden', mega: false, s: Object.assign({}, s) });
+    // (Plan C task C10, edit e) the bone pass (qaPose); edit f: the preview's pose probe is gone
+    if (s.qaPart !== undefined || s.qaBone !== undefined) return qaPose(ctx, s, false);
     const u = num(s.u, 30), size = SIZE_MUL[s.size] ? s.size : 'S', H = BOSS_S * u * SIZE_MUL[size];
     const q = makeQ(s, H);
     // QA pass-through (Plan P task P2): s.oz, the depth swing of the scenes' p2/p3 figure-eight, as the
@@ -3764,9 +4355,8 @@
   }
   function drawMega(ctx, s) {
     s = s || {};
-    // QA pose probe (Plan P task P2): off unless a QA page sets WB_POSE_PROBE to an array; it records the
-    // pose of each call, which drawMega(ctx, s) replays exactly.
-    if (Array.isArray(globalThis.WB_POSE_PROBE)) globalThis.WB_POSE_PROBE.push({ id: 'warden', mega: true, s: Object.assign({}, s) });
+    // (Plan C task C10, edit e) the bone pass (qaPose); edit f: the preview's pose probe is gone
+    if (s.qaPart !== undefined || s.qaBone !== undefined) return qaPose(ctx, s, true);
     const u = num(s.u, 30), H = titanRigH(u), q = titanQ(s, H);
     drawTitanFigure(ctx, num(s.x, 0), num(s.groundY, 0), H, q);
   }
@@ -3825,8 +4415,12 @@
   let AFX = true, AFREE = true;
   const afxRead = () => { const m = globalThis.WB_ANIM_FX; AFX = m !== false; AFREE = AFX && m !== 'nofree'; };
   const kOf = (k) => (k > 0 ? (k < 1 ? +k : 1) : 0);
-  const AQ = [0.35, 0.6, 1];
-  const qOf = (s) => (s.quality === 0 || s.quality === 1 ? s.quality : 2);
+  // (Plan C task C10, edit d; ruling C10-N5) s.cine, the cinema's detail level, wins over s.quality: 0.35 or less draws
+  // quality 0, 0.6 or less quality 1, more quality 2
+  const qOf = (s) => (typeof s.cine === 'number' ? (s.cine <= 0.35 ? 0 : s.cine <= 0.6 ? 1 : 2) : s.quality === 0 || s.quality === 1 ? s.quality : 2);
+  // (ruling C10-N5) QA tally, inert unless a QA page sets globalThis.WB_ANIM_TALLY to an array: each burst's drawn
+  // count is pushed as [count, 1]. Changes no pixel.
+  const tal = (r) => { const T = globalThis.WB_ANIM_TALLY; if (Array.isArray(T)) T.push([r, 1]); return r; };
   const win = (T, a, b) => c01((T - a) / (b - a));                 // 0 before a, 1 after b
   const h2 = (a, b) => hash(a * 7.31 + b * 19.17);
   const BLAST = 2.8, HALO_OFF = 1.3;                               // seconds into the finale
@@ -3863,7 +4457,7 @@
     if (!AFX || !(age >= 0) || age > life || !isFinite(x) || !isFinite(y)) return 0;
     const live = [];
     for (let i = 0; i < n; i++) { const L = life * (0.55 + 0.45 * h2(seed, i + 0.5)); if (age <= L) live.push(i, L); }
-    const m = Math.floor((live.length / 2) * AQ[ql]), ga = ctx.globalAlpha, C = cols || A_CHIPS;
+    const m = nq(live.length / 2, ql), ga = ctx.globalAlpha, C = cols || A_CHIPS;
     ctx.save(); ctx.lineCap = 'round';
     for (let j = 0; j < m; j++) {
       const i = live[j * 2], L = live[j * 2 + 1];
@@ -3877,13 +4471,13 @@
       } else { ctx.fillStyle = C[i % 4]; ctx.fillRect(px - s2 / 2, py - s2 / 2, s2, s2); }
     }
     ctx.restore();
-    return m;
+    return tal(m);
   }
   // dust: [x, y, r, a, seed] (screen px), soft lobed blobs in one constant colour
   function dustBlobs(ctx, list, col, ql) {
     if (!AFX || !list.length) return 0;
-    const live = list.filter((p) => p[3] > 0.004 && p[2] > 0.3 && isFinite(p[0]) && isFinite(p[1])), m = Math.floor(live.length * AQ[ql]);
-    if (!m) return 0;
+    const live = list.filter((p) => p[3] > 0.004 && p[2] > 0.3 && isFinite(p[0]) && isFinite(p[1])), m = nq(live.length, ql);
+    if (!m) return tal(0);
     const ga = ctx.globalAlpha;
     ctx.save(); ctx.fillStyle = col;
     for (let j = 0; j < m; j++) {
@@ -3898,7 +4492,7 @@
       ctx.closePath(); ctx.fill();
     }
     ctx.restore();
-    return m;
+    return tal(m);
   }
   // the particles a renderer queued while it built the figure (screen points are known only then), drawn over it:
   // ['chips', x, y, age, n, seed, sp, life, g, sz, a0, spread, cols] and ['dust', x, y, r, a, seed]
@@ -4447,7 +5041,7 @@
         // gold motes rising round it, and the eclipse's light taking it
         const pc = figPt(x, gy, Kf, rig.core), ft = figPt(x, gy, Kf, [0, -(q.altU || 0), 0]), s3 = rig.s3, live = [];
         for (let i = 0; i < 16; i++) { const b = T - 0.3 - i * 0.13; if (b >= 0 && b <= 1.3) live.push(i, b); }
-        const m = Math.floor((live.length / 2) * AQ[ql]), ga = ctx.globalAlpha;
+        const m = nq(live.length / 2, ql), ga = ctx.globalAlpha;
         ctx.fillStyle = A_C.mote;
         for (let j = 0; j < m; j++) {
           const i = live[j * 2], b = live[j * 2 + 1], sz = (1.6 + 1.2 * h2(i, 2)) * Kf;
@@ -4455,7 +5049,7 @@
           ctx.fillRect(ft.x + (h2(i, 1) - 0.5) * 70 * Kf * s3 - sz / 2, ft.y - b * 90 * Kf * s3 - sz / 2, sz, sz);
         }
         ctx.globalAlpha = ga;
-        parts += m;
+        parts += tal(m);
         glowU(ctx, pc.x, pc.y, (24 + 50 * win(T, 1.6, 3.0)) * Kf, 'gold', 0.45 * sm(win(T, 1.5, 2.3)) * (1 - sm(win(T, 2.4, 3.0))));
       }
     } finally { ctx.restore(); }
@@ -4570,9 +5164,12 @@
     fusionLength: FUSION_T,
     portrait: PORTRAIT,
     heights: { S: 4.0, M: 4.6, L: 5.2, mega: 8.0 },   // tank heights (REVISION 2), the same scale rule for all five bosses
-    draw, drawMinion, drawMega, scene, fusion, fusionLetterbox,
+    // (Plan C task C10, edit a) with s.game, s.pose and s.P: the boss script's pose, converted by gameS
+    draw: (ctx, s) => draw(ctx, gameS(s)), drawMinion, drawMega: (ctx, s) => drawMega(ctx, gameS(s)), scene, fusion, fusionLetterbox,
+    coreAt: (s) => coreAt(gameS(s), false), coreAtMega: (s) => coreAt(gameS(s), true),
     // Plan P task P16: the entrance, the Victory finale and the escape (see the block above the registry)
-    entrance, finale, escape, animBounds, entranceLength: 3, finaleLength: 4, escapeLength: 3,
+    entrance: (ctx, s, k) => entrance(ctx, gameS(s), k), finale: (ctx, s, k) => finale(ctx, gameS(s), k), escape: (ctx, s, k) => escape(ctx, gameS(s), k), animBounds,
+    attacks: ATTACKS, entranceLength: 3, finaleLength: 4, escapeLength: 3,
     entranceBeats, finaleBeats, finaleBeatsMega, escapeBeats, escapeBeatsMega,
   };
 })();

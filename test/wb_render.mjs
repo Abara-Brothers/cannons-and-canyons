@@ -228,7 +228,7 @@ if (want('c8')) {
 // Bosses join C10_PORTED as their port lands (C10a Cratermaw; C10b-e the other four); until
 // then their game copy must be the hand-off's bytes.
 const C10_ALL = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
-const C10_PORTED = ['cratermaw', 'scorpion', 'hydra', 'stormwing'];
+const C10_PORTED = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
 // the bosses this run checks, and whether it runs the c10-file cases (WB_RENDER_ONLY above): one run of every
 // c10 case, three bosses, took 629 s of the 900 s watchdog (C10c), over two-thirds, so the block is split per
 // boss (ruling C10-N20 (6); the watchdog is never raised)
@@ -367,6 +367,24 @@ if (C10_FILE || C10_RUN.length) {
         assert.equal(typeof B.attacks[w].draw, 'function', `${id} attacks.${w}.draw`);
         assert.ok(B.attacks[w].release >= 0 && B.attacks[w].release <= 1, `${id} attacks.${w}.release is ${B.attacks[w].release}, a fraction of the lead`);
       }
+    }
+  });
+
+  if (C10_RUN.includes('warden')) await t('c10 the Warden lets go where its pose does', () => {
+    // a weapon the Warden throws at the end of a hold lets go where the script's pose leaves the hold: the Corona
+    // Flare as the halo's spread leaves 1, the Black Sun as the charge falls to 0. The module finds that moment in
+    // P.at; its release (a fraction of the lead) is the fallback, and must be the same moment in c10Fight's fight
+    const B = classic(['public/wb/art/boss-warden.js']).WB_BOSSES.warden;
+    const HOLD = { corona_flare: (p) => (p.spread !== undefined ? p.spread : p.reach || 0) >= 1, black_sun: (p) => (p.charge || 0) > 0 };
+    for (const [w, held] of Object.entries(HOLD)) {
+      const { recs, a } = c10Fight('warden', w), s = createScript({ bossId: 'warden', seed: 7, openAt: C10_OPEN });
+      for (const r of recs) applyRecord(s, r);
+      const Tk = (a.impactAt - a.t0) / 1000, at = (kk) => held(artPoseAt(s, a.t0 + kk * 1000).pose || {});
+      let lo = -1, hi = -1;
+      for (let i = 0; i <= 3000; i++) { const kk = (Tk * i) / 3000; if (at(kk)) lo = kk; else if (lo >= 0) { hi = kk; break; } }
+      assert.ok(lo >= 0 && hi > lo, `warden ${w}: the pose never leaves its hold in the lead`);
+      for (let n = 0; n < 50; n++) { const m = (lo + hi) / 2; if (at(m)) lo = m; else hi = m; }
+      assert.ok(Math.abs(hi - B.attacks[w].release * Tk) <= 1e-6 * Tk, `warden ${w}: the pose lets go at ${hi} s, the release ${B.attacks[w].release} x ${Tk} s`);
     }
   });
 
@@ -1759,7 +1777,7 @@ if (C10_FILE || C10_RUN.length) {
       // glinting shards, at most a cap) is tallied with its basis, [count, times, basis], and its count is the
       // rule on that basis at its own detail level (ruling C10-N8: the basis no more than at detail 1)
       const QRULE = (n, cine) => Math.floor(n * (cine <= 0.35 ? 0.35 : cine <= 0.6 ? 0.6 : 1) + 1e-9);
-      const RULE = { cratermaw: QRULE, scorpion: QRULE, hydra: QRULE, stormwing: QRULE };
+      const RULE = { cratermaw: QRULE, scorpion: QRULE, hydra: QRULE, stormwing: QRULE, warden: QRULE };
       for (const id of C10_RUN) {
         let checked = 0;
         for (const a of [probeList(id, 'probe p1', 'M', 1)[0], probeList(id, 'probe mega', null, 1)[0]]) {

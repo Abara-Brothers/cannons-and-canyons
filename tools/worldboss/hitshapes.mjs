@@ -116,19 +116,20 @@ const ACTS = ['idle', 'move', 'attack', 'fly', 'special', 'burrow'], SIDES = ['-
 // Scorpion's acts are idle, move, attack and fly (no special, no burrow), its surface the floor (''), a wall or
 // the roof from its root's up vector, none in flight; the Hydra's act is always idle, its shape the coil (''),
 // the cable run (blend 0.5 or more), the swarm (a head off its neck) or both, or the Overlord's; Stormwing's
-// (mega-)act-side, its acts idle, move, attack, fly and special (no burrow)
+// (mega-)act-side, its acts idle, move, attack, fly and special (no burrow); the Warden's the same as Stormwing's
 const DOMAIN = {
   cratermaw: () => ['', 'mega-'].flatMap((m) => ACTS.flatMap((a) => SIDES.map((s) => m + a + s))),
   scorpion: () => ['', 'mega-'].flatMap((m) => ['', 'wall-', 'roof-'].flatMap((sf) => ['idle', 'move', 'attack'].map((a) => sf + a)).concat(['fly']).flatMap((a) => SIDES.map((s) => m + a + s))),
   hydra: () => ['', 'cable-', 'swarm-', 'cable-swarm-', 'mega-'].flatMap((m) => SIDES.map((s) => m + 'idle' + s)),
   stormwing: () => ['', 'mega-'].flatMap((m) => ['idle', 'move', 'attack', 'fly', 'special'].flatMap((a) => SIDES.map((s) => m + a + s))),
+  warden: () => ['', 'mega-'].flatMap((m) => ['idle', 'move', 'attack', 'fly', 'special'].flatMap((a) => SIDES.map((s) => m + a + s))),
 };
 export function keyDomain(boss) {
   if (!DOMAIN[boss]) throw new RangeError(`hitshapes: no key domain for ${boss}`);
   return DOMAIN[boss]();
 }
 // the key the module drew a pose with: the pose's own fields and the facing it drew (near < 0: '-l'), as derive
-// names it
+// names it (the Warden's act from its pose's weights and turn, as derive's actOf reads them)
 const KEY_DRAWN = {
   cratermaw: (a, near) => (a.mega ? 'mega-' : '') + ((a.burrow || 0) > 0 ? 'burrow' : a.act || 'idle') + (near < 0 ? '-l' : '-r'),
   scorpion: (a, near) => {
@@ -137,14 +138,23 @@ const KEY_DRAWN = {
   },
   hydra: (a, near) => (a.mega ? 'mega-' : (a.pose.blend >= 0.5 ? 'cable-' : '') + (a.pose.heads.some((h) => h.off) ? 'swarm-' : '')) + (a.act || 'idle') + (near < 0 ? '-l' : '-r'),
   stormwing: (a, near) => (a.mega ? 'mega-' : '') + (a.act || 'idle') + (near < 0 ? '-l' : '-r'),
+  warden: (a, near) => {
+    const w = a.pose || {};
+    const act = ['charge', 'orb', 'throw', 'launch', 'stomp', 'slam'].some((k) => w[k] > 0) ? 'attack'
+      : ['spread', 'raise', 'reach'].some((k) => w[k] > 0) ? 'special' : w.walk > 0 || a.turnStep !== undefined ? 'move' : w.hover >= 0.5 ? 'fly' : 'idle';
+    return (a.mega ? 'mega-' : '') + act + (near < 0 ? '-l' : '-r');
+  },
 };
 // the weak spot's circle against the module's core: the glow the art draws grows with Cratermaw's vents and the
-// Scorpion's open plate (derive's weak); the Hydra's core and Stormwing's chest turbine glow as they are
+// Scorpion's open plate (derive's weak); the Hydra's core and Stormwing's chest turbine glow as they are; the
+// Warden's core blazes as it is exposed (Totality's 1, the Titan's 0.6: its inner glow's 0.16 x expose over
+// the glow at the pulse's mean, 0.30 + 0.16 x 0.5)
 const WEAK_GROW = {
   cratermaw: (a) => (7.2 + 1.8 * Math.min(1, Math.max(0, a.vent || 0))) / 7.2,
   scorpion: (a) => (2.2 + 1.6 * Math.min(1, Math.max(0, a.plateOpen || 0))) / 2.2,
   hydra: () => 1,
   stormwing: () => 1,
+  warden: (a) => 1 + (0.16 * (a.mega ? 0.6 : a.phase === 3 ? 1 : 0)) / (0.30 + 0.16 * 0.5),
 };
 export const FUZZ_SEEDS = [11, 23, 37, 41];
 // the hp each stage is drawn at (A1): a stage's middle, and the critical stage under 10%
@@ -1197,6 +1207,25 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
   info.frames = { n: fc.n, err: fc.err, gap: fc.gap };
   if (fc.bad.length) throw new Error(`the module's bone frames are not poseAt's:\n  ${fc.bad.slice(0, 8).join('\n  ')}`);
   log(`${boss}: ${fc.n} samples checked, frames within ${fc.err.toExponential(2)}; ${groups.size} groups (${Math.round((Date.now() - t0) / 1000)} s)`);
+  // (task C10e) a bone drawn only from a later damage stage (the Warden's stump from stage 4, its mega form's snapped
+  // fin from stage 3) is in no sample's first stage, so the check above gives it no box and it would get no volume
+  // although it is drawn and the groups at its stage hold it (spec 5.8: a drawn piece is hittable; ruling C10-N22
+  // (1)). Such a bone's box comes from the groups' frames at their own stages, checked the same way. A bone the
+  // check above boxed keeps that box, so a boss with no such bone is unchanged
+  if (FORMS.some((form) => bonesOf(boss, form).some(([, id]) => !(fc.boxes[form] || {})[id]))) {
+    const late = [], had = new Map();
+    for (const f of all.values()) had.set(f.sm, new Set([f.stage]));
+    for (const list of groups.values()) for (const f of list) { const st = had.get(f.sm); if (!st.has(f.stage)) { st.add(f.stage); late.push(f); } }
+    const fl = await checkFrames(cdp, boss, late);
+    if (fl.bad.length) throw new Error(`the module's bone frames are not poseAt's (at their later stages):\n  ${fl.bad.slice(0, 8).join('\n  ')}`);
+    const got = [];
+    for (const [form, bx] of Object.entries(fl.boxes)) for (const [id, b] of Object.entries(bx)) {
+      const o = fc.boxes[form] = fc.boxes[form] || {};
+      if (!o[id]) { o[id] = b; got.push(`${form} ${id}`); }
+    }
+    info.frames.late = { n: fl.n, err: fl.err, boxed: got };
+    log(`${boss}: ${fl.n} frames at their later stages checked, within ${fl.err.toExponential(2)}; boxed from them: ${got.join(', ') || 'none'}`);
+  }
   deadline();
   const vols = {}, fits = {};
   for (const form of FORMS) {
@@ -1488,6 +1517,7 @@ function reportBoss(boss, vols, info, tm, bytes) {
   const L = (s) => console.log('  ' + s);
   L(`${boss}: generated in ${(info.ms / 1000).toFixed(1)} s; ${info.groups} groups, ${info.carve} carve frames, ${info.evals} measuring frames`);
   L(`${boss}: frame check on ${info.frames.n} samples, within ${info.frames.err.toExponential(2)} of poseAt's; weak spot: ${info.weak.n} checks`);
+  if (info.frames.late) L(`${boss}: frame check on ${info.frames.late.n} frames at their later stages, within ${info.frames.late.err.toExponential(2)}; boxed from them: ${info.frames.late.boxed.join(', ') || 'none'}`);
   for (const u of info.unreached) L(`${boss} unreached: ${u}`);
   for (const b of info.bones) L(`${boss} ${b.form} ${b.id}: ${b.groups} voting groups; ${b.kept} cells kept, ${b.thick} thick; ${b.balls} of ${b.of} balls${b.recall === null ? '' : `, projected recall ${pct(b.recall)}% over ${b.frames} frames`}${b.cover3 === null ? '' : ` (all ${b.of} cover ${pct(b.cover3)}% of the thick cells)`}`);
   for (const t of info.thin) L('thin: ' + t);
