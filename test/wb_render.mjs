@@ -35,7 +35,9 @@
 // per boss (ruling C10-N20 (6)): c10-<boss> is that boss's cases, c10-file the
 // whole tree's (the frozen bosses' bytes, run-all.sh's blocks, hitshapes --check,
 // Z_MIN), c10 all of them; test/run-all.sh runs c8 and each c10 block in a
-// process of its own. Exit 3 = SKIP
+// process of its own, the supported way to run them all: a plain run with
+// WB_RENDER_ONLY unset runs every block in one process and will overrun RUN_MS
+// (it says so as it starts; ruling C10-N23 (5)). Exit 3 = SKIP
 // when Chrome is absent (the node checks have run by then; a failure among
 // them still exits 1).
 import assert from 'node:assert/strict';
@@ -56,6 +58,7 @@ import { TANK_HW } from '../public/game-core.js';
 const RUN_MS = 900000;
 const watchdog = setTimeout(() => { console.error(`FAIL wb_render overran ${RUN_MS} ms -- a CDP peer stopped answering`); process.exit(1); }, RUN_MS);
 const ONLY = (process.env.WB_RENDER_ONLY || '').split(',').map((x) => x.trim()).filter(Boolean);
+if (!ONLY.length) console.log(`  warn -- WB_RENDER_ONLY is unset: every block runs in this one process and will overrun RUN_MS (${RUN_MS / 1000} s); test/run-all.sh's per-block loop is the supported way to run them all (ruling C10-N23 (5))`);
 const want = (k) => !ONLY.length || ONLY.includes(k);
 const CASE = process.env.WB_RENDER_CASE || '';
 let failed = 0;
@@ -225,7 +228,7 @@ if (want('c8')) {
 // Bosses join C10_PORTED as their port lands (C10a Cratermaw; C10b-e the other four); until
 // then their game copy must be the hand-off's bytes.
 const C10_ALL = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
-const C10_PORTED = ['cratermaw', 'scorpion', 'hydra'];
+const C10_PORTED = ['cratermaw', 'scorpion', 'hydra', 'stormwing'];
 // the bosses this run checks, and whether it runs the c10-file cases (WB_RENDER_ONLY above): one run of every
 // c10 case, three bosses, took 629 s of the 900 s watchdog (C10c), over two-thirds, so the block is split per
 // boss (ruling C10-N20 (6); the watchdog is never raised)
@@ -284,7 +287,9 @@ const weaponIds = (b) => [...new Set([1, 2, 3].flatMap((p) => SB[b].phases[p].ma
 const C10_OPEN = 1000000, C10_START = C10_OPEN + ENTRANCE_MS;
 // One fight that reaches a weapon: size M, the weapon's phase (or the merge, for a mega weapon), one
 // attack at x01 0.3 with its markers laid as the server lays them (attacks.js markersFor), and a
-// tracked weapon's lock. A minion's attack has no record of the script's: its P.from is the minion.
+// tracked weapon's lock. A minion's attack has no record of the script's: its P.from is the minion. A
+// chain's marker names its tank ('aa'), which stands at x01 0.3 on the ground (tanks: P.tanks, ruling C10-N1's
+// optional living tanks)
 function c10Fight(boss, weapon) {
   const recs = [{ kind: 'size', size: 'M', at: C10_OPEN }];
   let t = C10_START + 1000;
@@ -296,12 +301,14 @@ function c10Fight(boss, weapon) {
   // apart by 0.24 of the length, inside its jitter of +-0.25)
   const line = (c, dir) => { const x0 = c - (dir * W.len) / 2, x1 = c + (dir * W.len) / 2; return { k: 'line', x0, y0: groundY01(BOSSES[boss].arena, x01Of(x0)) * WB_H, x1, y1: groundY01(BOSSES[boss].arena, x01Of(x1)) * WB_H, w: 0 }; };
   const markers = W.marker === 'strip' ? [{ k: 'strip', x0: x - W.len / 2, x1: x + W.len / 2 }]
+    : W.marker === 'chain' ? [{ k: 'chain', h: 'aa' }]
     : W.marker === 'beam' ? [{ k: 'beam', x, w: W.w }]
       : W.marker === 'line' ? Array.from({ length: W.count ? W.count[0] : 1 }, (_, i) => line(!W.count || W.count[0] === 1 ? x : x + (i % 2 ? -0.12 : 0.12) * W.len, i % 2 ? -1 : 1))
         : W.landX ? [{ k: 'circle', x: W.landX.reduce((p, q) => (Math.abs(q - x) < Math.abs(p - x) ? q : p)), r: W.r }]
           : Array.from({ length: W.count ? W.count[0] : 1 }, (_, i) => ({ k: 'circle', x: x + [0, -1.2, 1.2][i % 3] * W.r, r: W.r }));
   const a = { id: 1, weapon, t0: t, markerAt: t, impactAt: t + W.leadMs, markers, seed: 5, targets: ['aa'] };
   recs.push({ kind: 'atk', a });
+  if (W.marker === 'chain') return { recs, a, tanks: [{ h: 'aa', x01: 0.3, y01: groundY01(BOSSES[boss].arena, 0.3) }] };
   if (!W.track) return { recs, a };
   const lockAt = t + W.track.followMs, locked = { ...a, track: [{ h: 'aa', lockAt }], lockAt };
   a.track = locked.track;
@@ -324,6 +331,24 @@ if (C10_FILE || C10_RUN.length) {
     assert.ok(m, 'test/run-all.sh has no per-block wb_render loop');
     assert.deepEqual(m[1].trim().split(/ +/), ['c8', 'c10-file', ...C10_PORTED.map((id) => 'c10-' + id)], 'test/run-all.sh: the wb_render blocks');
     assert.equal((sh.match(/test\/wb_render\.mjs/g) || []).length, 1, 'test/run-all.sh runs test/wb_render.mjs outside its per-block loop');
+  });
+
+  if (C10_FILE) await t('c10 the near-miss fallback band is named, never silent', async () => {
+    // rulings C10-N19 (2) and C10-N22 (3): the Hydra's, Stormwing's and the Warden's near miss may take over 25 us
+    // and at most 35; when it does, hitshapes prints a line naming the boss, the number and S23's obligation
+    const HS = await import('../tools/worldboss/hitshapes.mjs');
+    assert.deepEqual(HS.NEAR_US_FALLBACK, { hydra: 35, stormwing: 35, warden: 35 }, 'the fallback band\'s bosses');
+    for (const boss of ['hydra', 'stormwing', 'warden']) {
+      const line = HS.nearLine(boss, 26.5);
+      assert.ok(line && line.includes(boss) && line.includes('26.50 us') && line.includes('C10-N19 (2) fallback: S23 owes the re-test and p99 proof'), `${boss} at 26.5 us: ${line}`);
+      assert.equal(HS.nearLine(boss, 24.9), null, `${boss} at 24.9 us: no fallback`);
+      assert.equal(HS.nearLine(boss, 35.1), null, `${boss} at 35.1 us: over the band (costFails fails it)`);
+    }
+    assert.equal(HS.nearLine('cratermaw', 26.5), null, 'Cratermaw has no fallback band');
+    const tm = (near) => ({ near, big: { max: 10, fresh: { p99: 10 } } });
+    assert.deepEqual(HS.costFails('stormwing', tm(34)), [], 'Stormwing at 34 us: inside the band');
+    assert.equal(HS.costFails('stormwing', tm(35.5)).length, 1, 'Stormwing at 35.5 us fails');
+    assert.equal(HS.costFails('cratermaw', tm(25.5)).length, 1, 'Cratermaw at 25.5 us fails');
   });
 
   if (C10_RUN.length) await t('c10 the ported bosses record no poses (WB_POSE_PROBE removed)', () => {
@@ -571,6 +596,66 @@ if (C10_FILE || C10_RUN.length) {
       }
       const lo = Object.entries(min).sort((p, q) => p[1] - q[1])[0];
       console.log(`    c10 hydra ${vw}x${vh}: ${n} samples, the smallest H.hs ${lo[1].toFixed(3)} (${lo[0]})`);
+    }
+  });
+
+  if (C10_RUN.includes('stormwing')) await t('c10 a plate is fitted in its plane', async () => {
+    // ruling C10-N13 3 and 4 (Stormwing's jet vanes, the first plates): a plate's frames vote only where its plane
+    // faces the view at an in-plane aspect b / a of 0.5 or more (plateAspect: face on 1, turned 60 degrees 0.5,
+    // edge on 0); its cells are one layer at z 0 (the middle of three, the outer two never kept), fitted by a 2D
+    // transform, so its balls lie at z 0 with their radius in the plane; the denser tier's lattice is the plane's
+    const HS = await import('../tools/worldboss/hitshapes.mjs');
+    const c60 = Math.cos(Math.PI / 3), s60 = Math.sin(Math.PI / 3);
+    assert.ok(Math.abs(HS.plateAspect([1, 0, 0, 5, 0, 1, 0, 7, 0, 0, 0, 0]) - 1) < 1e-12, 'a plate face on: aspect 1');
+    assert.ok(Math.abs(HS.plateAspect([0.8, 0, 0, 0, 0, 0.8 * c60, 0, 0, 0, 0.8 * s60, 0, 0]) - 0.5) < 1e-12, 'a plate turned 60 degrees: aspect 0.5');
+    assert.ok(Math.abs(HS.plateAspect([c60, -s60 * 0.3, 0, 0, s60, c60 * 0.3, 0, 0, 0, 0, 0, 0]) - 0.3) < 1e-12, 'a plate squashed to 0.3 across, turned in the screen: aspect 0.3');
+    assert.equal(HS.plateAspect([1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]), 0, 'a plate edge on: aspect 0');
+    // a 20 x 12 cell plate (320 x 192 world units) on its grid, 2 cells out, three layers across
+    const nx = 24, ny = 16, G = { o: [-32, -32, -24], n: [nx, ny, 3] }, kept = new Uint8Array(nx * ny * 3);
+    for (let y = 2; y < 14; y++) for (let x = 2; x < 22; x++) kept[(ny + y) * nx + x] = 1;
+    const fit = HS.fitBalls(kept, G, 64, 'plate');
+    assert.ok(fit.balls.length >= 8 && fit.kept === 240, `the plate's fit: ${fit.balls.length / 4} balls over ${fit.kept} cells`);
+    for (let i = 0; i < fit.balls.length; i += 4) assert.equal(fit.balls[i + 2], 0, `ball ${i / 4} lies at z ${fit.balls[i + 2]}, off the plate's plane`);
+    assert.ok(fit.balls[3] >= 80 && fit.balls[3] <= 96, `the widest ball's radius ${fit.balls[3]} is the plane's (6 cells to the short edge)`);
+    const dense = HS.denseBalls(kept, G, fit.balls, 64, 'plate');
+    assert.ok(dense.length > 0, 'the plate\'s denser tier offers no ball');
+    for (let i = 0; i < dense.length; i += 4) assert.equal(dense[i + 2], 0, `dense ball ${i / 4} lies at z ${dense[i + 2]}`);
+  });
+
+  if (C10_RUN.includes('stormwing')) await t('c10 Stormwing draws every ball joint in the fight', async () => {
+    // ruling C10-N19 (3): ballIt (boss-stormwing.js) skips a ball joint whose radius on screen R is under
+    // 0.4 px, and the hit volumes keep every ball at least R_MIN (0.075 tank heights) in radius (the shoulder
+    // ball is 0.4 across). The fight draws the boss script's pose (s.game) at the screen's own u, so R is
+    // measured as the module computes it: the module's own source, run in a vm with the line that cuts also
+    // recording [r C.K, R], every sample drawn as the fight draws it (the c10 page's P) at each of the spec's
+    // views and at 568 x 320. Every ball the volumes keep is drawn at 0.4 px or more.
+    const LOD = 'if (R < 0.4) return;                                     // the ball cut';
+    const src = read('public/wb/art/boss-stormwing.js');
+    assert.equal(src.split(LOD).length, 2, `boss-stormwing.js cuts its ball joints once, as '${LOD}'`);
+    const g = new Proxy(function () {}, { get: (o, k) => (k === Symbol.toPrimitive ? () => 0 : k === 'data' ? new Uint8ClampedArray(4) : g), set: () => true, apply: () => g });
+    const ctx = classic(['public/wb/art/wb-kit.js'], { document: { createElement: () => ({ getContext: () => g }) }, __BR: [] });
+    vm.runInContext(src.replace(LOD, 'if ((__BR.push([r * C.K, R]), R < 0.4)) return;   //'), ctx, { filename: 'boss-stormwing.js (R recorded)' });
+    const HS = await import('../tools/worldboss/hitshapes.mjs');
+    const B = ctx.WB_BOSSES.stormwing, { out } = HS.samples('stormwing');
+    for (const [vw, vh] of [...VIEWS, [568, 320]]) {
+      const P = { x: (x01) => x01 * vw, y: (y01) => y01 * vh, u: Math.min(0.08 * vh, 0.0368 * vw), ground: (x01) => groundY01(B.arena, x01) };
+      let n = 0, kept = 0, lo = null;
+      for (const sm of out) {
+        if (sm.hidden) continue;
+        ctx.__BR.length = 0;
+        (sm.mega ? B.drawMega : B.draw)(g, { game: true, pose: sm.a, P });
+        // the neck's 4, the tail's 5, each wing's 3 and each leg's 3
+        assert.equal(ctx.__BR.length, 21, `${vw}x${vh} ${sm.src} t ${sm.t}: ${ctx.__BR.length} ball joints drawn`);
+        for (const [rk, R] of ctx.__BR) {
+          if (!((2 * rk) / P.u >= 0.15)) continue;          // thinner than R_MIN: no sphere of the volumes
+          kept++;
+          if (!lo || R < lo.R) lo = { R, at: `${sm.mega ? 'mega' : sm.size} ${sm.src} t ${sm.t}` };
+        }
+        n++;
+      }
+      assert.ok(kept > n, `${vw}x${vh}: ${kept} balls the volumes keep over ${n} samples`);
+      assert.ok(lo.R >= 0.4, `${vw}x${vh}: a ball joint the volumes keep draws at radius ${lo.R} px, under the cut's 0.4 (${lo.at})`);
+      console.log(`    c10 stormwing ${vw}x${vh}: ${n} samples, ${kept} balls the volumes keep, the smallest R ${lo.R.toFixed(3)} px (${lo.at})`);
     }
   });
 }
@@ -1110,9 +1195,17 @@ function pageLib10(cfg) {
   // Cratermaw-shaped pose: x = x01 w, groundY = groundY01 h, u, alt x u, hp 1, reduced. The Scorpion's: its
   // root in boss units of the world camera, on the ground at the frame's middle; the camera is the module's
   // own camFor of x = that point's x, groundY = its y, u (the header's cam), hp 1, reduced. The Hydra's: a
-  // Cratermaw-shaped pose whose body pose (pose) carries hp 1 and reduced on a copy (drawPose reads them there)
+  // Cratermaw-shaped pose whose body pose (pose) carries hp 1 and reduced on a copy (drawPose reads them there).
+  // Stormwing's: x = x01 w, groundY = groundY01 h, u, vx x u, alt as it is (hover units), hp 1, reduced
   const conv = (id, a, P, red) => {
     const s = {};
+    if (id === 'stormwing') {
+      for (const k of Object.keys(a)) if (k !== 'x01' && k !== 'groundY01') s[k] = a[k];
+      s.x = P.x(a.x01); s.groundY = P.y(a.groundY01); s.u = P.u;
+      if (a.vx !== undefined) s.vx = a.vx * P.u;
+      s.hp = 1; s.reduced = !!red;
+      return s;
+    }
     if (id === 'hydra') {
       for (const k of Object.keys(a)) if (k !== 'x01' && k !== 'groundY01' && k !== 'pose') s[k] = a[k];
       s.x = P.x(a.x01); s.groundY = P.y(a.groundY01); s.u = P.u;
@@ -1223,13 +1316,13 @@ function pageLib10(cfg) {
   };
 
   // ---- the attacks, DERIVED from a record the script also reads ----
-  L.attack = (id, recs, a, from, arena) => {
+  L.attack = (id, recs, a, from, arena, tanks) => {
     const w = 874, h = 402, B = Bof('game', id), A = B.attacks[a.weapon];
     const s = L.SCRIPT.createScript({ bossId: id, seed: 7, openAt: OPEN });
     for (const r of recs) L.SCRIPT.applyRecord(s, r);
     const Tk = (a.impactAt - a.t0) / 1000, F = PF(w, h, id);
     const fr = from || L.SCRIPT.artPoseAt(s, a.t0 + A.release * (a.impactAt - a.t0));
-    const P = (layer) => ({ x: F.x, y: F.y, u: F.u, ground: (x01) => L.GROUND.groundY01(arena, x01), from: fr, layer, reduced: false, quality: 2, at: (kk) => L.SCRIPT.artPoseAt(s, a.t0 + kk * 1000) });
+    const P = (layer) => ({ x: F.x, y: F.y, u: F.u, ground: (x01) => L.GROUND.groundY01(arena, x01), from: fr, layer, reduced: false, quality: 2, at: (kk) => L.SCRIPT.artPoseAt(s, a.t0 + kk * 1000), ...(tanks ? { tanks } : {}) });
     const cols = new Uint8Array(w);
     let frames = 0;
     for (let i = 0, k = 0; k <= Tk + 2.5; i++, k = i * 0.05) {
@@ -1398,7 +1491,7 @@ function pageLib10(cfg) {
   // One weapon's attack, drawn as L.attack draws it, at P.quality 2, 1 and 0 and with no P.quality, frame by
   // frame: each burst's particle count after its thinning (the module's WB_ATK_TALLY, one entry a burst), and
   // the frames where no P.quality draws other pixels than P.quality 2
-  L.atkTally = (id, recs, a, from, arena) => {
+  L.atkTally = (id, recs, a, from, arena, tanks) => {
     const w = 874, h = 402, B = Bof('game', id), A = B.attacks[a.weapon];
     const s = L.SCRIPT.createScript({ bossId: id, seed: 7, openAt: OPEN });
     for (const r of recs) L.SCRIPT.applyRecord(s, r);
@@ -1412,7 +1505,7 @@ function pageLib10(cfg) {
         window.WB_ATK_TALLY = [];
         try {
           for (const layer of ['back', 'front']) {
-            const P = { x: F.x, y: F.y, u: F.u, ground: (x01) => L.GROUND.groundY01(arena, x01), from: fr, layer, reduced: false, at: (kk) => L.SCRIPT.artPoseAt(s, a.t0 + kk * 1000) };
+            const P = { x: F.x, y: F.y, u: F.u, ground: (x01) => L.GROUND.groundY01(arena, x01), from: fr, layer, reduced: false, at: (kk) => L.SCRIPT.artPoseAt(s, a.t0 + kk * 1000), ...(tanks ? { tanks } : {}) };
             if (q !== 'none') P.quality = q;
             A.draw(g, a, k, P);
           }
@@ -1537,10 +1630,11 @@ if (C10_FILE || C10_RUN.length) {
         let spied;
         try {
           for (const w of weaponIds(id)) {
-            const f = c10Fight(id, w), r = await ev(`C10.attack(${J(id)}, ${J(f.recs)}, ${J(f.a)}, ${J(f.from || null)}, ${J(BOSSES[id].arena)})`);
+            const f = c10Fight(id, w), r = await ev(`C10.attack(${J(id)}, ${J(f.recs)}, ${J(f.a)}, ${J(f.from || null)}, ${J(BOSSES[id].arena)}, ${J(f.tanks || null)})`);
             assert.ok(r.frames > 0, `${id} ${w}: drew nothing`);
             const px = (wx) => x01Of(wx) * 874;
-            const want = f.a.markers.length ? f.a.markers.map((m) => (m.k === 'strip' || m.k === 'line' ? [px(Math.min(m.x0, m.x1)), px(Math.max(m.x0, m.x1))] : m.k === 'beam' ? [px(m.x - m.w / 2), px(m.x + m.w / 2)] : [px(m.x - m.r), px(m.x + m.r)]))
+            // a chain's marker is its tank's: where that tank stands
+            const want = f.a.markers.length ? f.a.markers.map((m) => (m.k === 'strip' || m.k === 'line' ? [px(Math.min(m.x0, m.x1)), px(Math.max(m.x0, m.x1))] : m.k === 'beam' ? [px(m.x - m.w / 2), px(m.x + m.w / 2)] : m.k === 'chain' ? ((q) => [q.x01 * 874, q.x01 * 874])(f.tanks.find((q) => q.h === m.h)) : [px(m.x - m.r), px(m.x + m.r)]))
               : [[f.from.x01 * 874 - 3 * r.u, f.from.x01 * 874 + 3 * r.u]];
             for (const [lo, hi] of want) assert.ok(r.runs.some(([a, b]) => b >= lo - r.u && a <= hi + r.u), `${id} ${w}: nothing drawn near its marker (${lo.toFixed(0)}-${hi.toFixed(0)} px; drawn ${J(r.runs)})`);
           }
@@ -1665,7 +1759,7 @@ if (C10_FILE || C10_RUN.length) {
       // glinting shards, at most a cap) is tallied with its basis, [count, times, basis], and its count is the
       // rule on that basis at its own detail level (ruling C10-N8: the basis no more than at detail 1)
       const QRULE = (n, cine) => Math.floor(n * (cine <= 0.35 ? 0.35 : cine <= 0.6 ? 0.6 : 1) + 1e-9);
-      const RULE = { cratermaw: QRULE, scorpion: QRULE, hydra: QRULE };
+      const RULE = { cratermaw: QRULE, scorpion: QRULE, hydra: QRULE, stormwing: QRULE };
       for (const id of C10_RUN) {
         let checked = 0;
         for (const a of [probeList(id, 'probe p1', 'M', 1)[0], probeList(id, 'probe mega', null, 1)[0]]) {
@@ -1711,7 +1805,7 @@ if (C10_FILE || C10_RUN.length) {
       const MUL = { 1: 0.6, 0: 0.35 }, NONE = { scorpion: ['twin_stinger_beams', 'minion_scorpling'], hydra: ['minion_spark_snake'] };
       for (const id of C10_RUN) {
         for (const w of weaponIds(id)) {
-          const f = c10Fight(id, w), r = await ev(`C10.atkTally(${J(id)}, ${J(f.recs)}, ${J(f.a)}, ${J(f.from || null)}, ${J(BOSSES[id].arena)})`);
+          const f = c10Fight(id, w), r = await ev(`C10.atkTally(${J(id)}, ${J(f.recs)}, ${J(f.a)}, ${J(f.from || null)}, ${J(BOSSES[id].arena)}, ${J(f.tanks || null)})`);
           assert.deepEqual(r.bad.slice(0, 3), [], `${id} ${w}: ${r.bad.length} frames without P.quality differ from P.quality 2's (at k)`);
           let bursts = 0, thin = 0;
           r.by[2].forEach((b2, i) => {

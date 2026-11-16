@@ -517,6 +517,11 @@
   }
 
   // ---- projecting parts and painting them ---------------------------------------------
+  // (Plan C task C10, edit e) the bone pass's tags (qaPose): while QB is set, every part, ball and fan face built is
+  // tagged with the bone it rides (QB.cur, set by qaTag), and a part keeps its frame matrix; QB is null the rest of
+  // the time, when nothing is tagged and no pixel changes
+  let QB = null;
+  const qaTag = (id) => { if (QB) QB.cur = id; };
   function proj(C, T, M, bias, fx) {
     const F = mm(C.R, M), n = T.nv, V = T.V, b = new Float32Array(n * 5);
     const D = C.D, Dm = D * 0.12, K = C.K;
@@ -527,7 +532,9 @@
       b[i * 5] = X; b[i * 5 + 1] = Y; b[i * 5 + 2] = Z; b[i * 5 + 3] = C.ox + X * p * K; b[i * 5 + 4] = C.oy + Y * p * K;
     }
     const c = T.c, zc = F[8] * c[0] + F[9] * c[1] + F[10] * c[2] + F[11];
-    return { z: zc + (bias || 0), T, b, C, fx: fx || null };
+    const it = { z: zc + (bias || 0), T, b, C, fx: fx || null };
+    if (QB) { it.bone = QB.cur; it.M = M; }
+    return it;
   }
   // Faces are painted in template order; a run of faces that come out the same colour is
   // batched into one path (one fill + one seam stroke), every sub-polygon wound the same way
@@ -1046,17 +1053,19 @@
   // ---- building the parts into a render list --------------------------------------
   function ballIt(C, q, r, m, bias) {
     const P = C.P(q), dimQ = C.dimQ, mi = MI[m || 'deep'];
-    return {
+    const it = {
       z: P.z + (bias || 0),
       fn: (ctx) => {
         const R = r * C.K * P.s;
-        if (R < 0.4) return;
+        if (R < 0.4) return;                                     // the ball cut (never in the fight: wb_render pins it)
         const lx = C.L[0], ly = C.L[1];
         ctx.fillStyle = colOf(mi, 1, 0, 0, dimQ, 0); ctx.beginPath(); ctx.arc(P.x, P.y, R, 0, TAU); ctx.fill();
         ctx.fillStyle = colOf(mi, 3, 0, 0, dimQ, 0); ctx.beginPath(); ctx.arc(P.x + lx * R * 0.2, P.y + ly * R * 0.2, R * 0.74, 0, TAU); ctx.fill();
         ctx.fillStyle = colOf(mi, 5, 0, 0, dimQ, 0); ctx.beginPath(); ctx.arc(P.x + lx * R * 0.4, P.y + ly * R * 0.4, R * 0.3, 0, TAU); ctx.fill();
       },
     };
+    if (QB) { it.bone = QB.cur; it.ball = [q, r]; }
+    return it;
   }
   // jet plume from frame point q along unit frame direction d (len, half-width in frame units)
   function plumeIt(C, q, d, len, hw, strength, far, t, red, bias) {
@@ -1080,7 +1089,9 @@
   function fanIt(C, q, e1, e2, r, o) {
     const A = discAff(C, q, e1, e2, r);
     if (o.twoSided ? Math.abs(A.facing) < 0.04 : A.facing < 0.04) return null;
-    return { z: A.z + (o.bias || 0), fn: (ctx) => { ctx.save(); ctx.transform(A.a, A.b, A.c, A.d, A.x, A.y); paintFan(ctx, o); ctx.restore(); } };
+    const it = { z: A.z + (o.bias || 0), fn: (ctx) => { ctx.save(); ctx.transform(A.a, A.b, A.c, A.d, A.x, A.y); paintFan(ctx, o); ctx.restore(); } };
+    if (QB) { it.bone = QB.cur; it.disc = [q, e1, e2, r]; }
+    return it;
   }
   // the turbine face in unit-disc space (the transform makes it an ellipse in 3D)
   function paintFan(ctx, o) {
@@ -1176,6 +1187,7 @@
     const lit = li < 1 ? { lightQ } : null;
     const towardZ = C.dir(dr3(Mb3, [0, 0, 1]))[2];       // > 0: the +z flank faces us
     // hull, shoulder armour, spine fins, turbine housing
+    qaTag('body_hull');
     addP(Ls, Lb.hull[st].near, Mb3, 1.5, lit);
     addP(Ls, Lb.hull[st].far, Mb3, -1.5, lit);
     addP(Ls, Lb.fins[st], Mb3, 12, lit);
@@ -1204,13 +1216,16 @@
     // bomb bay (Carpet Bomb): doors swing down on hinges either side of the keel
     if (R.bay > 0.01) {
       addP(Ls, Lb.bayHole, mmm(Mb3, mT3(-14, 18.2, 0), mRx(Math.PI / 2)), 0.5);
-      for (const sgn of [1, -1]) addP(Ls, Lb.bayDoor, mmm(Mb3, mT3(-14, 17.6, sgn * 5.2), mRx(-sgn * (Math.PI / 2) + sgn * R.bay * 1.25)), sgn * 4);
+      for (const sgn of [1, -1]) { qaTag(sgn > 0 ? 'body_bayDoorL' : 'body_bayDoorR'); addP(Ls, Lb.bayDoor, mmm(Mb3, mT3(-14, 17.6, sgn * 5.2), mRx(-sgn * (Math.PI / 2) + sgn * R.bay * 1.25)), sgn * 4); }
+      qaTag('body_hull');
       Ls.items.push({ z: C.P(B3(-5, 19, 0)).z + 1, fn: (ctx) => { const P = C.P(B3(-5, 21, 0)); glow(ctx, P.x, P.y, u * 0.6, '#ffd23f', 0.35 * R.bay); } });
     }
     // collar battery + its five barrels
+    qaTag('body_hull');
     addP(Ls, Lb.collar, Mb3, 10, lit);
     for (let i = 0; i < 5; i++) {
       const b = R.barrels[i], p0 = ap3(mT3(0, 0, 0), b.p0), p1 = b.p1;
+      qaTag('body_barrel' + i);
       addP(Ls, Lb.barrel, mBone(p0, p1, [0, 0, 1]), 10.5);
       addP(Ls, Lb.muzzle, mBone(sub3(p1, scl3(b.d, 2.2)), add3(p1, scl3(b.d, 0.4)), [0, 0, 1]), 10.6);
       if (R.charge > 0.02) {
@@ -1239,6 +1254,7 @@
     // neck: segments with dorsal spikes, ball joints, the glowing throat conduit
     for (let i = 0; i < 4; i++) {
       const A = R.neck[i], Bp = R.neck[i + 1], M = mBone(A, Bp, [0, 0, 1]);
+      qaTag('body_neck' + i);
       addP(Ls, Lb.neck[i], M, 0, lit);
       addP(Ls, Lb.spike, mmm(M, mRx(Math.PI), mT3(0, NECKW[i] * 0.72, 0)), 0.2);
       Ls.items.push(ballIt(C, Bp, NECKW[i + 1] * 0.7, 'deep', -0.3));
@@ -1254,6 +1270,7 @@
     // tail
     for (let i = 0; i < 6; i++) {
       const M = mBone(R.tail[i], R.tail[i + 1], [0, 0, 1]);
+      qaTag('body_tail' + i);
       addP(Ls, Lb.tail[i], M, -0.5, lit);
       addP(Ls, Lb.spike, mmm(M, mT3(0, TAILW[i] * 0.7, 0), mS3(1, 0.85, 1)), -0.3);
       if (i < 5) Ls.items.push(ballIt(C, R.tail[i + 1], TAILW[i + 1] * 0.66, 'deep', -0.7));
@@ -1263,8 +1280,10 @@
       let ey = nrm3(crs3([0, 0, 1], ux)); const ez = crs3(ux, ey);
       let M = mCols(b, ux, ey, ez);
       if (st >= 2) M = mm(M, mRx(0.55));                // bent stabiliser
+      qaTag('body_tailFin');
       addP(Ls, Lb.tailFin, M, -0.4, lit);
     }
+    qaTag(null);
     // storm arcs (horn to horn, vane tip to vane tip), the horn charge
     arcsFx(R, Ls);
     // damage emitters
@@ -1273,9 +1292,12 @@
 
   function buildHead(R, Ls, Mh, o) {
     const C = Ls.C, Lb = lib(), t = R.t, u = R.u, lit = o.lit;
+    qaTag('body_head');
     addP(Ls, Lb.head, Mh, 0, lit);
     const Mj = mmm(Mh, mT3(2, 5, 0), mRz(R.jaw));
+    qaTag('body_jaw');
     addP(Ls, Lb.jaw, Mj, -0.2, lit);
+    qaTag('body_head');
     const eyeL = o.eyeLight ? { lightQ: o.eyeLight } : null;
     addP(Ls, Lb.eye, mm(Mh, mT3(0, 0, 5.95)), 0.6, eyeL);
     addP(Ls, Lb.eyeF, mm(Mh, mT3(0, 0, -5.95)), -0.6, eyeL);
@@ -1303,12 +1325,16 @@
           glow(ctx, gx, gy, 12 * C.K * sn0.s, '#ffd23f', 0.7 * ga);
         },
       });
+      // the bone pass: the open throat is its own bone (a plate on three of its corners), its four corners in
+      // frame space
+      if (QB) Object.assign(Ls.items[Ls.items.length - 1], { bone: 'body_throat', quad: [ap3(Mh, [3, 4, 0]), ap3(Mh, [36, 2.6, 0]), ap3(Mj, [30, -1, 0]), ap3(Mj, [6, 1, 0])] });
     }
   }
 
   // a wing: two bones, five jet vanes (layered like feathers), an elbow nacelle on a gimbal
   function buildWing(R, Ls, W, sgn, mw) {
     const C = Ls.C, Lb = lib(), t = R.t, st = R.stage, red = R.red;
+    const pfx = sgn > 0 ? 'wingL' : 'wingR';                // the bone pass's part (qaTag)
     const WP = wingPlane(W, sgn), Mw = WP.Mw, S3 = WP.S3, inP = WP.inP;
     const nOut = dr3(Mw, [0, 0, sgn]);
     const E3 = WP.E3, Wr3 = WP.Wr3;
@@ -1319,19 +1345,22 @@
       const v = W.vanes[i], broke = (st >= 1 && sgn > 0 && i === 2) || (st >= 3 && sgn > 0 && i === 4);
       const L = v.len * (broke ? 0.64 : 1);
       const Mv = mmm(Mw, mT3(v.root[0] - W.S[0], v.root[1] - W.S[1], -sgn * (0.9 + i * 0.85)), mRz(v.ang), mS3(L, 1, 1));
+      qaTag(pfx + '_vane' + i);
       vanes.push(proj(C, Lb.vane[i % 2], Mv, 0), proj(C, broke ? Lb.vaneBroke : Lb.vaneTip, Mv, 0));
     }
-    const bones = [proj(C, Lb.upper, mBone(S3, E3, nOut), 0), proj(C, Lb.fore, mBone(E3, Wr3, nOut), 0)];
+    const bones = [(qaTag(pfx + '_upper'), proj(C, Lb.upper, mBone(S3, E3, nOut), 0)), (qaTag(pfx + '_fore'), proj(C, Lb.fore, mBone(E3, Wr3, nOut), 0))];
     const cl = inP(pt(W.Wr, W.a2 - 1.2, 7), sgn * 0.5);
     bones.push(proj(C, Lb.claw, mBone(Wr3, cl, nOut), 0));
-    bones.push(ballIt(C, S3, 5.4, 'deep'), ballIt(C, E3, 4.0, 'deep'), ballIt(C, Wr3, 2.9, 'deep'));
+    bones.push((qaTag(pfx + '_upper'), ballIt(C, S3, 5.4, 'deep')), (qaTag(pfx + '_fore'), ballIt(C, E3, 4.0, 'deep')), ballIt(C, Wr3, 2.9, 'deep'));
     // mega add-ons riding in this wing: the outer section (+ its fan) inside the vane stack,
     // the armour sleeves over the bones
     const ext = [], sleeves = [];
     for (const e of mw || []) { if (e.id === 'wingx' || e.id === 'fan') ext.push(e.item); else sleeves.push(e.item); }
     const Ec = add3(E3, scl3(nOut, 4.2)), dN = [Math.cos(W.nacA), Math.sin(W.nacA), 0];
     const Mn = mm(mT3(Ec[0], Ec[1], Ec[2]), mRz(W.nacA));
+    qaTag(pfx + '_nacelle');
     const nac = [proj(C, Lb.nacelle, Mn, 0)];
+    qaTag(null);
     let pl = (R.mode === 'fly' ? 38 : R.mode === 'special' ? 14 : R.mode === 'rest' ? 5 : 28) * W.thrust;
     if (st >= 3 && sgn > 0 && !red) pl *= 0.55 + 0.45 * Math.max(0, Math.sin(t * 2.2));   // sputtering
     const plume = plumeIt(C, add3(Ec, scl3(dN, 15.5)), dN, pl, 5.4, W.thrust, sgn < 0, t + (sgn < 0 ? 0.3 : 0), red, 0);
@@ -1346,12 +1375,16 @@
     const C = Ls.C, Lb = lib();
     const z0 = sgn * 9, zk = sgn * 10.5;
     const H = [Lg.H[0], Lg.H[1], z0], Kn = [Lg.Kn[0], Lg.Kn[1], zk], Hk = [Lg.Hk[0], Lg.Hk[1], zk], Bl = [Lg.Bl[0], Lg.Bl[1], zk];
-    const parts = [];
+    const parts = [], lg = sgn > 0 ? 'body_legL' : 'body_legR';   // the bone pass's ids (qaTag)
+    qaTag(lg + 'thigh');
     parts.push(proj(C, Lb.thigh, mBone(H, Kn, [0, 0, 1]), 0));
+    qaTag(lg + 'shin');
     parts.push(proj(C, Lb.shin, mBone(Kn, Hk, [0, 0, 1]), 0));
     const ra = Math.atan2(Hk[1] - Kn[1], Hk[0] - Kn[0]) - 1.57;
     parts.push(proj(C, Lb.ram, mBone([Kn[0] + Math.cos(ra) * 3.2, Kn[1] + Math.sin(ra) * 3.2, zk + sgn * 1.5], [Hk[0], Hk[1], zk + sgn * 1.2], [0, 0, 1]), 0));
+    qaTag(lg + 'foot');
     parts.push(proj(C, Lb.foot, mBone(Hk, Bl, [0, 0, 1]), 0));
+    qaTag(lg + 'toes');
     for (const [da, ln, dz] of [[0.32, 9, -2.6], [-0.02, 11, 0], [-0.36, 9.5, 2.6]]) {
       const a = Lg.toe + da, tip = [Bl[0] + Math.cos(a) * ln, Bl[1] + Math.sin(a) * ln, Bl[2] + dz * 1.2];
       parts.push(proj(C, Lb.talon, mBone(Bl, tip, [0, 0, 1]), 0));
@@ -1360,7 +1393,8 @@
     }
     const sp = [Bl[0] + Math.cos(Lg.toe + Math.PI + 0.5) * 6, Bl[1] + Math.sin(Lg.toe + Math.PI + 0.5) * 6, Bl[2]];
     parts.push(proj(C, Lb.claw, mBone(Bl, sp, [0, 0, 1]), 0));
-    parts.push(ballIt(C, Kn, 4.2, 'deep'), ballIt(C, Hk, 2.9, 'deep'), ballIt(C, Bl, 2.2, 'deep'));
+    parts.push((qaTag(lg + 'shin'), ballIt(C, Kn, 4.2, 'deep')), (qaTag(lg + 'foot'), ballIt(C, Hk, 2.9, 'deep')), (qaTag(lg + 'toes'), ballIt(C, Bl, 2.2, 'deep')));
+    qaTag(null);
     addG(Ls, parts, sgn * 2.5);
   }
 
@@ -1475,10 +1509,235 @@
       head: P(ap3(Mh, [14, -6, 0])), top: P(ap3(Mh, [4, -12, 0])), ground: { x: R.s.x || 0, y: R.s.groundY || 0 },
     };
   }
+  // ======================================================================================
+  // THE BONE PASS (Plan C task C10, edit e; rulings C9-F4, C10-N4, C10-N13 1.8, A4, A5, A10, C10-N16). draw and
+  // drawMega answer a bone pass instead of drawing the body when s.qaPart or s.qaBone is set (the game's s.game
+  // pose, gameS, or a bare s); without them they draw as before.
+  //   s.qaPart 'body' | 'wingL' | 'wingR': only that part's bones (the part a bone id starts with:
+  //     public/wb/boss-script.js BONES.stormwing) under the inverse of the part's C9-F4 frame (boss-script.js
+  //     derive: translate by -joint, rotate by -rot, scale by 1 / scale), or where it stands with s.qaWorld (the
+  //     c10 coverage case); answers { qa: the frame {x, y, rot, scale}, near }.
+  //   s.qaBone: a bone id, drawn alone on ctx, or {boneId: ctx2d}, each bone named drawn on its own context from
+  //     one evaluation of the rig (the others drawn nowhere), in the world; answers { qa: {boneId: {m, w: null,
+  //     box}} (one id: its frame, or null when nothing of it is drawn), cam: {ox, oy, D, mn: 0.12, kz: 1 / K},
+  //     near (the flank toward the viewer: 1 for +z, the boss's left) }.
+  // The rig is built by the approved builders (buildBoss, and addMega for the mega form) with each part, ball,
+  // fan face and the open throat tagged with the bone it rides (QB.cur, qaTag; the tags are read only here). A
+  // bone's pixels are its pieces' silhouettes, flat and opaque (a hit volume is what a shell can strike): a part
+  // its faces as paintPart keeps them (the faces toward the viewer, and the two-sided ones), a ball joint its
+  // disc, a turbine face its dark disc (paintFan's radius 1.04), the throat its quad; a jet vane or the tail fin,
+  // a plate, its front faces in its own plane (the template's z 0: the 1.8 and 1.9 frame units of a vane's
+  // thickness and the fin's 1.4-2.5 are left out). The bones (BONES.stormwing): body_hull (the hull, the shoulder plates, the spine fins, the turbine
+  // housing and its two faces, the collar battery's block, the bomb bay's well; the mega form's jet engines,
+  // their hatches and intake fans, the core shields and their leaves), body_neck0-3 (each with its spike and
+  // the ball at its far end), body_head (the eyes, brows, frills, horns, their tips and the broken horn's stub
+  // ride it), body_jaw, body_throat (the open throat, a plate on three of its corners: the snout's two and the
+  // jaw's tip, where they stand at the special's jaw, 0.62; null while the mouth is shut, the jaw 0.05 or
+  // less; ruling C10-N22 (1)), body_tail0-5 (each with its spike and the ball at its far end; the mega form's
+  // stabiliser rides body_tail5), body_tailFin (the tail fin, a plate in its own frame at the tail's tip, bent
+  // from stage 2; ruling C10-N22 (1)), body_legL / body_legR (the rig's legN /
+  // legF: +z is the boss's left) thigh, shin (the ram and the knee ball ride it), foot (the hock ball) and toes
+  // (the talons, their claws, the spur and the ball at the toes), body_barrel0-4 (each with its muzzle),
+  // body_bayDoorL / body_bayDoorR (while the bay is open), body_podL / body_podR (the mega form's cannon pods
+  // and their hatches); per wing (wingL the rig's wingN, +z; wingR wingF) upper (its ball at the shoulder and
+  // the mega form's sleeve ride it), fore (the claw, the balls at the elbow and the wrist and the mega form's
+  // sleeve), the mega form's outer section wingx (with its fan), vane0-4 (the plates; the far wing's vane 3 torn
+  // off from stage 2) and the nacelle. Never a bone's: the shadow, glows, plumes, storm arcs, smoke, fires,
+  // sparks, the damage glows, the battery's charge lights, the bay's glow and the mouth's. Every ball is drawn
+  // at every size (the ball's cut, R < 0.4 px, never applies in the fight: wb_render pins it). m is the
+  // row-major 3 x 4 matrix from the bone's local frame (world units at w = 1) to the camera's (X, Y, Z), K (C.R
+  // Fb): Fb the bone's frame (qaFrames), C.R the camera's turn, K the px a frame unit; w = D / max(0.12 D, D -
+  // Z / K) (cam3's p). box [x0, y0, z0, x1, y1, z1] is the bone-local bounds of its parts' template vertices (a
+  // plate's front faces'), its balls' centres +- their radius and its discs' rims and the throat's corners,
+  // with 2 world units of slack (none across a plate: its z is [0, 0]), and of nothing else (ruling C10-N16
+  // (3)).
+  // ======================================================================================
+  const QA_PARTS = ['body', 'wingL', 'wingR'];
+  const qaPlate = (id) => /_vane\d$/.test(id) || id === 'body_tailFin' || id === 'body_throat';
+  // The bone frames, public/wb/boss-script.js swFrames's (the same rig, so the same numbers)
+  const sc3 = (M, kx, ky, kz) => mm(M, mS3(kx, ky, kz));
+  // The open throat's frame (ruling C10-N22 (1)): a plate on three of its corners, the snout's two (head template
+  // [3, 4] and [36, 2.6]) and the jaw's tip ([30, -1] on the jaw, which turns by the jaw about [2, 5]), each held
+  // where it stands at the special's jaw (THROAT_JAW): A, an affine map of the head's plane with A(r_i) = c_i,
+  // then the head's frame Mh, x and y by kh and z by 0. The fourth corner (the jaw's root, [6, 1] on the jaw)
+  // moves in it. Its two columns are not orthogonal (qaPose's box solves for its local coordinates)
+  const THROAT_JAW = 0.62;
+  function throatFrame(Mh, jaw, kh) {
+    const tip = (J) => [2 + 30 * Math.cos(J) + Math.sin(J), 5 + 30 * Math.sin(J) - Math.cos(J)];
+    const r0 = [3, 4], r1 = [36, 2.6], r2 = tip(THROAT_JAW), c2 = tip(jaw);
+    // A's linear part [r1 - r0, c2 - r0] inv([r1 - r0, r2 - r0]); A(r0) = r0
+    const ax = r1[0] - r0[0], ay = r1[1] - r0[1], bx = r2[0] - r0[0], by = r2[1] - r0[1], cx = c2[0] - r0[0], cy = c2[1] - r0[1];
+    const det = ax * by - bx * ay, i00 = by / det, i01 = -bx / det, i10 = -ay / det, i11 = ax / det;
+    const L00 = ax * i00 + cx * i10, L01 = ax * i01 + cx * i11, L10 = ay * i00 + cy * i10, L11 = ay * i01 + cy * i11;
+    const A = [L00, L01, 0, r0[0] - L00 * r0[0] - L01 * r0[1], L10, L11, 0, r0[1] - L10 * r0[0] - L11 * r0[1], 0, 0, 1, 0];
+    return sc3(mm(Mh, A), kh, kh, 0);
+  }
+  function qaFrames(R, mega, stage, K0) {
+    const k = 1 / K0, F = {}, Mb3 = R.Mb3, kh = k / 0.92;
+    const rigid = (M) => sc3(M, k, k, k), str = (M, L0) => sc3(M, k / L0, k, k);
+    F.body_hull = rigid(Mb3);
+    for (let i = 0; i < 4; i++) F['body_neck' + i] = str(mBone(R.neck[i], R.neck[i + 1], [0, 0, 1]), 9.5);
+    F.body_head = sc3(R.Mh, kh, kh, kh);
+    F.body_jaw = sc3(mmm(R.Mh, mT3(2, 5, 0), mRz(R.jaw)), kh, kh, kh);
+    F.body_throat = R.jaw > 0.05 ? throatFrame(R.Mh, R.jaw, kh) : null;
+    for (let i = 0; i < 6; i++) F['body_tail' + i] = str(mBone(R.tail[i], R.tail[i + 1], [0, 0, 1]), TAILL[i]);
+    {
+      // the tail fin (buildBoss): its plates' frame at the tail's tip, bent from stage 2
+      const a = R.tail[5], b = R.tail[6], ux = nrm3(sub3(b, a)), ey = nrm3(crs3([0, 0, 1], ux));
+      let M = mCols(b, ux, ey, crs3(ux, ey));
+      if (stage >= 2) M = mm(M, mRx(0.55));
+      F.body_tailFin = sc3(M, k, k, 0);
+    }
+    for (const [Lg, sgn, id] of [[R.legN, 1, 'body_legL'], [R.legF, -1, 'body_legR']]) {
+      const z0 = sgn * 9, zk = sgn * 10.5;
+      const H = [Lg.H[0], Lg.H[1], z0], Kn = [Lg.Kn[0], Lg.Kn[1], zk], Hk = [Lg.Hk[0], Lg.Hk[1], zk], Bl = [Lg.Bl[0], Lg.Bl[1], zk];
+      F[id + 'thigh'] = str(mBone(H, Kn, [0, 0, 1]), 20);
+      F[id + 'shin'] = str(mBone(Kn, Hk, [0, 0, 1]), 19);
+      F[id + 'foot'] = str(mBone(Hk, Bl, [0, 0, 1]), 12);
+      F[id + 'toes'] = rigid(mm(mT3(Bl[0], Bl[1], Bl[2]), mRz(Lg.toe)));
+    }
+    for (let i = 0; i < 5; i++) { const b = R.barrels[i]; F['body_barrel' + i] = str(mBone(b.p0, b.p1, [0, 0, 1]), 15.5); }
+    for (const [sgn, id] of [[1, 'body_bayDoorL'], [-1, 'body_bayDoorR']]) F[id] = R.bay > 0.01 ? rigid(mmm(Mb3, mT3(-14, 17.6, sgn * 5.2), mRx(-sgn * (Math.PI / 2) + sgn * R.bay * 1.25))) : null;
+    const pa = R.s.podAim == null ? 0.32 : R.s.podAim;
+    for (const [sgn, id] of [[1, 'body_podL'], [-1, 'body_podR']]) F[id] = mega ? rigid(mmm(Mb3, mT3(24, 11, sgn * 22.5), mRz(pa))) : null;
+    for (const [W, sgn, p] of [[R.wingN, 1, 'wingL'], [R.wingF, -1, 'wingR']]) {
+      const P = wingPlane(W, sgn), Mw = P.Mw, nOut = dr3(Mw, [0, 0, sgn]);
+      F[p + '_upper'] = str(mBone(P.S3, P.E3, nOut), Math.sqrt(576.25));
+      F[p + '_fore'] = str(mBone(P.E3, P.Wr3, nOut), 30);
+      F[p + '_wingx'] = mega ? rigid(mmm(Mw, mT3(W.Wr[0] - W.S[0], W.Wr[1] - W.S[1], sgn * 0.5), mRz(W.a2))) : null;
+      for (let i = 0; i < 5; i++) {
+        const v = W.vanes[i], broke = (stage >= 1 && sgn > 0 && i === 2) || (stage >= 3 && sgn > 0 && i === 4);
+        F[p + '_vane' + i] = stage >= 2 && sgn < 0 && i === 3 ? null
+          : sc3(mmm(Mw, mT3(v.root[0] - W.S[0], v.root[1] - W.S[1], -sgn * (0.9 + i * 0.85)), mRz(v.ang), mS3(v.len * (broke ? 0.64 : 1), 1, 1)), k / v.len, k, 0);
+      }
+      const Ec = add3(P.E3, scl3(nOut, 4.2));
+      F[p + '_nacelle'] = rigid(mm(mT3(Ec[0], Ec[1], Ec[2]), mRz(W.nacA)));
+    }
+    return F;
+  }
+  // a plate's front faces (each face whose vertices all stand at one z above 0: a vane's face 0, and one for each
+  // of the tail fin's merged plates), their points in the plate's own plane (template z 0), in frame space
+  const qaFaces = (it) => {
+    const V = it.T.V, out = [];
+    for (const f of it.T.f) {
+      const z = V[f.ix[0] * 3 + 2];
+      if (z > 0 && f.ix.every((i) => V[i * 3 + 2] === z)) out.push(f.ix.map((i) => ap3(it.M, [V[i * 3], V[i * 3 + 1], 0])));
+    }
+    return out;
+  };
+  // a fan face's rim (paintFan's dark disc, radius 1.04 of the fan's), 24 points in frame space
+  const qaRim = (d) => { const out = []; for (let q = 0; q < 24; q++) { const an = (q / 24) * TAU; out.push(add3(d[0], add3(scl3(d[1], Math.cos(an) * d[3] * 1.04), scl3(d[2], Math.sin(an) * d[3] * 1.04)))); } return out; };
+  function qaPose(ctx, s, mega) {
+    const ms = mega ? megaS(s) : s, R = rig(ms);
+    if (mega) R.podAim = s.podAim;
+    const C = bossCam(R, ms), Ls = List(C), K = R.K, depth = ms.scale || 1;
+    QB = { cur: null };
+    try {
+      if (mega) {
+        const wing = {};
+        addMega(R, Ls, () => 1, null, { wingSlot: (sgn, id, item) => { (wing[sgn] = wing[sgn] || []).push({ id, item }); }, thrust: 1 });
+        buildBoss(R, Ls, { megaWing: wing });
+      } else buildBoss(R, Ls);
+    } finally { QB = null; }
+    const F = qaFrames(R, mega, R.stage, K / depth), items = {};
+    const take = (it) => {
+      if (it.g) { for (const p of it.g) take(p); return; }
+      if (it.bone == null) return;
+      if (!F[it.bone]) throw new Error('stormwing qa: a piece of ' + it.bone + ', which has no frame');
+      (items[it.bone] = items[it.bone] || []).push(it);
+    };
+    for (const it of Ls.items) take(it);
+    for (const id of Object.keys(F)) if (F[id] && !items[id]) throw new Error('stormwing qa: ' + id + ' has a frame and nothing drawn');
+    const near = C.dir(dr3(R.Mb3, [0, 0, 1]))[2] >= 0 ? 1 : -1;
+    if (s.qaPart !== undefined) {
+      if (QA_PARTS.indexOf(s.qaPart) < 0) throw new RangeError('stormwing qaPart: body, wingL or wingR, not ' + String(s.qaPart));
+      let j, b;
+      if (s.qaPart === 'body') { j = [0, R.hipY, 0]; b = ap3(R.Mb3, [0, -1, 0]); } else { const g = s.qaPart === 'wingL' ? 1 : -1, P = wingPlane(g > 0 ? R.wingN : R.wingF, g); j = P.S3; b = P.Wr3; }
+      const p = C.P(j), q = C.P(b), fr = { x: p.x, y: p.y, rot: Math.atan2(q.y - p.y, q.x - p.x), scale: p.s * depth };
+      ctx.save();
+      if (!s.qaWorld) { ctx.scale(1 / fr.scale, 1 / fr.scale); ctx.rotate(-fr.rot); ctx.translate(-fr.x, -fr.y); }
+      for (const id of Object.keys(items)) if (id.split('_')[0] === s.qaPart) qaPaint(ctx, C, items[id], qaPlate(id));
+      ctx.restore();
+      return { qa: fr, near };
+    }
+    const qb = s.qaBone, one = typeof qb === 'string', layers = one ? { [qb]: ctx } : qb;
+    if (!layers || typeof layers !== 'object') throw new TypeError('stormwing qaBone: a bone id, or {boneId: ctx2d}');
+    const out = {};
+    for (const id of Object.keys(F)) {
+      const Fb = F[id];
+      if (!Fb) continue;
+      const cols = [[Fb[0], Fb[4], Fb[8]], [Fb[1], Fb[5], Fb[9]], [Fb[2], Fb[6], Fb[10]]], o = [Fb[3], Fb[7], Fb[11]];
+      const l2 = cols.map((c) => dot3(c, c)), box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      // the throat's two columns are not orthogonal (throatFrame): its local coordinates solve the plane's 2 x 2
+      const skew = id === 'body_throat', g01 = dot3(cols[0], cols[1]), gd = l2[0] * l2[1] - g01 * g01;
+      // a frame point, padded by r frame units
+      const add = (w, r) => {
+        const d = sub3(w, o), p0 = dot3(cols[0], d), p1 = dot3(cols[1], d);
+        for (let i = 0; i < 3; i++) {
+          if (!(l2[i] > 0)) { box[i] = 0; box[i + 3] = 0; continue; }      // across a plate
+          const l = skew ? (i ? (l2[0] * p1 - g01 * p0) / gd : (l2[1] * p0 - g01 * p1) / gd) : dot3(cols[i], d) / l2[i], e = (r || 0) / Math.sqrt(l2[i]) + 2;
+          if (l - e < box[i]) box[i] = l - e;
+          if (l + e > box[i + 3]) box[i + 3] = l + e;
+        }
+      };
+      const plate = qaPlate(id);
+      for (const it of items[id]) {
+        if (it.ball) add(it.ball[0], it.ball[1]);
+        else if (it.disc) for (const w of qaRim(it.disc)) add(w, 0);
+        else if (it.quad) for (const w of it.quad) add(w, 0);
+        else if (plate) for (const f of qaFaces(it)) for (const w of f) add(w, 0);
+        else { const V = it.T.V; for (let i = 0; i < it.T.nv; i++) add(ap3(it.M, [V[i * 3], V[i * 3 + 1], V[i * 3 + 2]]), 0); }
+      }
+      const m = mm(C.R, Fb);
+      for (let i = 0; i < 12; i++) m[i] *= K;
+      out[id] = { m, w: null, box };
+      if (layers[id]) qaPaint(layers[id], C, items[id], plate);
+    }
+    return { qa: one ? out[qb] || null : out, cam: { ox: C.ox, oy: C.oy, D: C.D, mn: 0.12, kz: 1 / K }, near };
+  }
+  // a bone's pieces, flat and opaque: one filled path each
+  function qaPaint(g, C, list, plate) {
+    g.save();
+    g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.fillStyle = '#000';
+    const poly3 = (ws) => { ws.forEach((w, i) => { const P = C.P(w); if (i) g.lineTo(P.x, P.y); else g.moveTo(P.x, P.y); }); g.closePath(); };
+    for (const it of list) {
+      g.beginPath();
+      if (it.ball) { const P = C.P(it.ball[0]); g.arc(P.x, P.y, it.ball[1] * C.K * P.s, 0, TAU); }
+      else if (it.disc) poly3(qaRim(it.disc));
+      else if (it.quad) poly3(it.quad);
+      else if (plate) qaFaces(it).forEach((f, i) => { if (i) { g.fill(); g.beginPath(); } poly3(f); });
+      else {
+        // paintPart's faces: those toward the viewer and the two-sided ones (walked backwards from behind)
+        const T = it.T, b = it.b, D = C.D;
+        for (let fi = 0; fi < T.f.length; fi++) {
+          const f = T.f[fi], ix = f.ix, k = ix.length;
+          let nx = 0, ny = 0, nz = 0, cx = 0, cy = 0, cz = 0;
+          for (let i = 0; i < k; i++) {
+            const p = ix[i] * 5, q = ix[(i + 1) % k] * 5;
+            nx += (b[p + 1] - b[q + 1]) * (b[p + 2] + b[q + 2]);
+            ny += (b[p + 2] - b[q + 2]) * (b[p] + b[q]);
+            nz += (b[p] - b[q]) * (b[p + 1] + b[q + 1]);
+            cx += b[p]; cy += b[p + 1]; cz += b[p + 2];
+          }
+          cx /= k; cy /= k; cz /= k;
+          const nl = Math.hypot(nx, ny, nz);
+          if (nl < 1e-9) continue;
+          const vx = -cx, vy = -cy, vz = D - cz, back = (nx * vx + ny * vy + nz * vz) / nl <= 0;
+          if (back && !(f.fl & 1)) continue;
+          let p = ix[back ? k - 1 : 0] * 5;
+          g.moveTo(b[p + 3], b[p + 4]);
+          if (back) for (let i = k - 2; i >= 0; i--) { p = ix[i] * 5; g.lineTo(b[p + 3], b[p + 4]); }
+          else for (let i = 1; i < k; i++) { p = ix[i] * 5; g.lineTo(b[p + 3], b[p + 4]); }
+          g.closePath();
+        }
+      }
+      g.fill();
+    }
+    g.restore();
+  }
   function drawStormwing(ctx, s, extraBuild) {
-    // QA pose probe (Plan P task P2): off unless a QA page sets WB_POSE_PROBE to an array; it records
-    // the pose of each call that draw(ctx, s) replays exactly (one that passes extraBuild does not).
-    if (!extraBuild && Array.isArray(globalThis.WB_POSE_PROBE)) globalThis.WB_POSE_PROBE.push({ id: 'stormwing', mega: false, s: Object.assign({}, s) });
+    // (Plan C task C10, edit e) the bone pass (qaPose); edit f: the preview's pose probe is gone
+    if (s && (s.qaPart !== undefined || s.qaBone !== undefined)) return qaPose(ctx, s, false);
     const R = rig(s), C = bossCam(R, s);
     const Ls = List(C);
     buildBoss(R, Ls);
@@ -1783,6 +2042,10 @@
     const sock = {};
     for (const id of Object.keys(MEGA_PARTS)) for (const sgn of id === 'stab' ? [0] : [1, -1]) {
       const p = prog(id, sgn), D = MEGA_PARTS[id], s = sgn || 1, Ms = megaSocket(R, id, s);
+      // the bone pass (qaTag): the pods are their own bones, the stabiliser rides the tail's tip, the outer wing
+      // sections and the sleeves their wing's bones, the rest (engines, shields, their hatches and fans) the hull
+      qaTag(id === 'pod' ? (s > 0 ? 'body_podL' : 'body_podR') : id === 'stab' ? 'body_tail5'
+        : id === 'wingx' || id === 'armU' || id === 'armF' ? (s > 0 ? 'wingL' : 'wingR') + (id === 'wingx' ? '_wingx' : id === 'armU' ? '_upper' : '_fore') : 'body_hull');
       // the socket hatches: they open as the part is called, then clamp shut round it
       if (D.hatch) {
         const th = opt.hatch ? opt.hatch(id, sgn) : 0.62;
@@ -1826,6 +2089,7 @@
         if (f) { if (opt.wingSlot) opt.wingSlot(s, 'fan', f); else Ls.items.push(f); }
       }
     }
+    qaTag(null);
     return sock;
   }
   // the mega's pose extras (wings a little spread, legs tucked, pods level)
@@ -1833,12 +2097,11 @@
     return Object.assign({ sizeK: 2, legTuck: 1, spread: 0.32 }, s, { alt: s.alt != null ? s.alt : 0.55 });
   }
   function drawMega(ctx, s) {
-    // QA pose probe (Plan P task P2): off unless a QA page sets WB_POSE_PROBE to an array; it records
-    // the pose of each call, which drawMega(ctx, s) replays exactly.
-    if (Array.isArray(globalThis.WB_POSE_PROBE)) globalThis.WB_POSE_PROBE.push({ id: 'stormwing', mega: true, s: Object.assign({}, s) });
     s = Object.assign({}, s || {});
     const u = s.u > 0 ? s.u : 40;
     if (s.y != null && s.groundY == null) s.groundY = s.y + 50 * ((u * BOSS_S * 2) / 106.3) + (s.alt != null ? s.alt : 0.55) * u * UB;
+    // (Plan C task C10, edit e) the bone pass (qaPose); edit f: the preview's pose probe is gone
+    if (s.qaPart !== undefined || s.qaBone !== undefined) return qaPose(ctx, s, true);
     const ms = megaS(s), R = rig(ms);
     R.podAim = s.podAim;
     const C = bossCam(R, ms), Ls = List(C), wing = {};
@@ -2012,6 +2275,13 @@
     ctx.restore();
   }
 
+  // (Plan C task C10, ruling C10-N11) an attack's burst of n particles at the detail level W.q (2 | 1 | 0, the
+  // attacks' P.quality; the approved scene's draws pass no W: n) is floor(n x 1 | 0.6 | 0.35 + 1e-9), the finale's
+  // rule (spec 6.10; nq). QA tally, inert unless a QA page sets globalThis.WB_ATK_TALLY to an array: each
+  // burst's count is pushed. Changes no pixel. opt.W (blast) and W (hitSpark) are the attack's (atkW).
+  const QMUL = [0.35, 0.6, 1];
+  const nq = (n, q) => Math.floor(n * QMUL[q] + 1e-9);
+  const aq = (W, n) => { const r = W && (W.q === 0 || W.q === 1) ? nq(n, W.q) : n; const T = globalThis.WB_ATK_TALLY; if (Array.isArray(T)) T.push(r); return r; };
   // a storm-flavoured detonation; a = seconds since impact
   function blast(ctx, x, y, a, R, seed, red, opt) {
     opt = opt || {};
@@ -2038,7 +2308,7 @@
       }
       ctx.globalAlpha = 1;
     }
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0, n = aq(opt.W, 4); i < n; i++) {
       const sa = a - 0.12 - i * 0.05, k = sa / 1.2;
       if (k <= 0 || k >= 1) continue;
       const sx = x + (h2(seed, i + 20) - 0.5) * R * 1.2, sy = y - R * (0.3 + 1.3 * eOut(k)) - (air ? -R * 0.4 : 0);
@@ -2046,7 +2316,7 @@
       blob(ctx, sx - R * 0.1, sy - R * 0.12, R * (0.16 + 0.24 * k), R * (0.12 + 0.18 * k), seed + i * 5, 'rgba(96,102,116,' + (0.45 * (1 - k)).toFixed(3) + ')');
     }
     const g = R * 9;
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0, n = aq(opt.W, 12); i < n; i++) {
       const an = air ? h2(seed, i + 40) * TAU : -Math.PI * (0.08 + 0.84 * h2(seed, i + 40)), sp = R * (3 + 5 * h2(i, seed + 3));
       const life = 0.45 + 0.35 * h2(seed, i + 70);
       if (a > life) continue;
@@ -2057,7 +2327,7 @@
       ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px - (dvx / dl) * len, py - (dvy / dl) * len); ctx.stroke();
     }
     if (!air) {
-      for (let i = 0; i < 9; i++) {
+      for (let i = 0, n = aq(opt.W, 9); i < n; i++) {
         const an = -Math.PI * (0.15 + 0.7 * h2(seed, i + 90)), sp = R * (2 + 3.5 * h2(i + 5, seed));
         const life = 0.8; if (a > life) continue;
         const px = x + Math.cos(an) * sp * a, py = y + Math.sin(an) * sp * a + 0.5 * g * 1.4 * a * a, s = Math.max(2, R * 0.13 * (1 - a / life * 0.4));
@@ -2081,11 +2351,11 @@
     ctx.beginPath(); ctx.ellipse(x, y + 1, R * 0.9, R * 0.22, 0, 0, TAU); ctx.fill();
     if (a < 1.2) { ctx.fillStyle = rgba('#ff9a3d', 0.4 * (1 - a / 1.2)); ctx.beginPath(); ctx.ellipse(x, y + 1, R * 0.5, R * 0.12, 0, 0, TAU); ctx.fill(); }
   }
-  function hitSpark(ctx, x, y, a, s, red, weak) {
+  function hitSpark(ctx, x, y, a, s, red, weak, W) {
     if (a < 0 || a > 0.7) return;
     const k = a / 0.7;
     glow(ctx, x, y, s * (1.2 + k), weak ? '#ffe98a' : '#ffd9a0', (red ? 0.4 : 0.85) * (1 - k));
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0, n = aq(W, 8); i < n; i++) {
       const an = (i / 8) * TAU + h2(i, x) * 0.5, l = s * (0.5 + 1.6 * eOut(k));
       ctx.strokeStyle = rgba(i % 2 ? '#ffd23f' : '#fff0b8', 1 - k); ctx.lineWidth = Math.max(1, s * 0.12);
       ctx.beginPath(); ctx.moveTo(x + Math.cos(an) * l * 0.55, y + Math.sin(an) * l * 0.55); ctx.lineTo(x + Math.cos(an) * l, y + Math.sin(an) * l); ctx.stroke();
@@ -2964,6 +3234,9 @@
     return fitK(samples, w, h, tagRect(w, h, view, o), kMin);
   }
   const scaleL = (L, k) => { L.u *= k; L.r = L.u / TI().heightPerR; return L; };
+  // (Plan C task C10, ruling C10-N12) the fusion's detail level (fusion sets it from o.cine / o.quality, qOf, and
+  // puts it back): the clamps' sparks and steam are nq(n, FQ) of each burst; 2 (every particle) outside the fusion
+  let FQ = 2;
   // lock effects: the socket glow while a part flies in, then clamps (bolts), sparks, heat, steam;
   // the surge lights every seam
   function fuseFx(R, Ls, ft, red) {
@@ -2998,7 +3271,7 @@
           glow(ctx, P.x, P.y, u * 0.7, '#ff8a3a', 0.6 * hk);
           glow(ctx, P.x, P.y, u * 0.3, '#ffe27a', 0.7 * hk * (a < 0.15 ? 1 : 0.5));
           // sparks off the clamp
-          if (a < 0.5) for (let i = 0; i < 12; i++) {
+          if (a < 0.5) for (let i = 0, n = nq(12, FQ); i < n; i++) {
             const an = h2(F.t1 * 10, i) * TAU, sp = u * (2 + 3 * h2(i, F.t1)) * (red ? 0.5 : 1), life = 0.3 + 0.2 * h2(F.t0, i);
             if (a > life) continue;
             const x = P.x + Math.cos(an) * sp * a, y = P.y + Math.sin(an) * sp * a + u * 3 * a * a, al = 1 - a / life;
@@ -3006,7 +3279,7 @@
             ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - Math.cos(an) * u * 0.18, y - Math.sin(an) * u * 0.18 - u * 0.1 * a); ctx.stroke();
           }
           // steam vents (thin)
-          for (let i = 0; i < 3; i++) {
+          for (let i = 0, n = nq(3, FQ); i < n; i++) {
             const sa = a - 0.12 - i * 0.08, k2 = sa / 1.0;
             if (k2 <= 0 || k2 >= 1) continue;
             const dx = (h2(i, F.t0) - 0.5) * u * 1.2 * k2, dy = -u * 1.3 * eOut(k2);
@@ -3110,12 +3383,16 @@
   function fusion(ctx, w, h, t, o) {
     if (!(w > 10) || !(h > 10)) return;
     o = o || {};
-    if (o.game !== true) return fusionFrame(ctx, w, h, clamp(+t || 0, 0, FUSE_T), o);
-    // (P9) game mode: an error from the game's drawPlay is held until this frame's state is restored, then re-thrown
-    const oo = Object.assign({}, o, { playErr: null });
-    const r = fusionFrame(ctx, w, h, clamp(+t || 0, 0, FUSE_T), oo);
-    if (oo.playErr) throw oo.playErr;
-    return r;
+    const fq0 = FQ;
+    FQ = qOf(o);
+    try {
+      if (o.game !== true) return fusionFrame(ctx, w, h, clamp(+t || 0, 0, FUSE_T), o);
+      // (P9) game mode: an error from the game's drawPlay is held until this frame's state is restored, then re-thrown
+      const oo = Object.assign({}, o, { playErr: null });
+      const r = fusionFrame(ctx, w, h, clamp(+t || 0, 0, FUSE_T), oo);
+      if (oo.playErr) throw oo.playErr;
+      return r;
+    } finally { FQ = fq0; }
   }
   // ---- P1: hovers over the citadel, Broadsides left then right ----------------
   const P1 = {
@@ -4040,7 +4317,12 @@
   const afxRead = () => { const m = globalThis.WB_ANIM_FX; AFX = m !== false; AFREE = AFX && m !== 'nofree'; };
   const kOf = (k) => (k > 0 ? (k < 1 ? +k : 1) : 0);
   const AQ = [0.35, 0.6, 1];
-  const qOf = (s) => (s.quality === 0 || s.quality === 1 ? s.quality : 2);
+  // (Plan C task C10, edit d; ruling C10-N5) s.cine, the cinema's detail level, wins over s.quality: 0.35 or less draws
+  // quality 0, 0.6 or less quality 1, more quality 2
+  const qOf = (s) => (typeof s.cine === 'number' ? (s.cine <= 0.35 ? 0 : s.cine <= 0.6 ? 1 : 2) : s.quality === 0 || s.quality === 1 ? s.quality : 2);
+  // (ruling C10-N5) QA tally, inert unless a QA page sets globalThis.WB_ANIM_TALLY to an array: each burst's drawn
+  // count is pushed as [count, 1]. Changes no pixel.
+  const tal = (r) => { const T = globalThis.WB_ANIM_TALLY; if (Array.isArray(T)) T.push([r, 1]); return r; };
   const win = (T, a, b) => c01((T - a) / (b - a));                 // 0 before a, 1 after b
   const BLAST = 2.8;                                               // the final explosion, seconds into the finale
 
@@ -4101,7 +4383,7 @@
     if (!AFX || !(age >= 0) || age > life || !isFinite(x) || !isFinite(y)) return 0;
     const live = [];
     for (let i = 0; i < n; i++) { const L = life * (0.55 + 0.45 * h2(seed, i + 0.5)); if (age <= L) live.push(i, L); }
-    const m = Math.floor((live.length / 2) * AQ[q]), ga = ctx.globalAlpha;
+    const m = nq(live.length / 2, q), ga = ctx.globalAlpha;
     for (let j = 0; j < m; j++) {
       const i = live[j * 2], L = live[j * 2 + 1];
       const an = a0 + (h2(i, seed) - 0.5) * 2 * spread, v = sp * (0.35 + 0.65 * h2(seed + 3, i));
@@ -4114,18 +4396,18 @@
       } else { ctx.fillStyle = A_CHIPS[i % 4]; ctx.fillRect(px - s2 / 2, py - s2 / 2, s2, s2); }
     }
     ctx.globalAlpha = ga;
-    return m;
+    return tal(m);
   }
   // puffs: list of [x, y, r, a, seed] (screen px), drawn as soft lobed blobs in one constant colour
   function puffs(ctx, list, col, q) {
     if (!AFX || !list.length) return 0;
-    const live = list.filter((p) => p[3] > 0.004 && isFinite(p[0]) && isFinite(p[1])), m = Math.floor(live.length * AQ[q]), ga = ctx.globalAlpha;
+    const live = list.filter((p) => p[3] > 0.004 && isFinite(p[0]) && isFinite(p[1])), m = nq(live.length, q), ga = ctx.globalAlpha;
     for (let j = 0; j < m; j++) {
       const p = live[j];
       ctx.globalAlpha = ga * Math.min(1, p[3]); blob(ctx, p[0], p[1], p[2], p[2] * 0.82, p[4], col);
     }
     ctx.globalAlpha = ga;
-    return m;
+    return tal(m);
   }
 
   // ---- fades: the body drawn once with every alpha it sets scaled (no layer canvas) --------------------------------------
@@ -4677,6 +4959,204 @@
     return { l: b[0], r: b[1], top: b[2] };
   }
 
+  // ======================================================================================
+  // THE GAME'S POSE (Plan C task C10, edit a; ruling C10-N2). With s.game the boss is drawn from the boss script:
+  // s.pose is public/wb/boss-script.js artPoseAt's module-shaped pose (t, x01, groundY01, the view fields yaw,
+  // headYaw, tailYaw, roll, spread, act, alt, charge, barrels, recoil, scale, dim, bay, vx, jaw, pitch, podAim,
+  // wing where the script sets them, phase, size (none in the mega form, which drawMega draws at twice size S)
+  // and mega) and s.P the projection ({x(x01), y(y01), u}). The drawing side adds what the script's header says
+  // it adds: x = P.x(x01), groundY = P.y(groundY01), u (s.u, else P.u), vx x u (alt stays in hover units), hp
+  // (s.hp, default 1; the damage stage follows from it) and reduced (s.reduced); s.qaPart, s.qaWorld, s.qaBone,
+  // s.cine and s.quality pass through. Without s.game, s is drawn exactly as before.
+  // ======================================================================================
+  function gameS(s) {
+    if (!s || !s.game) return s;
+    const a = s.pose, P = s.P;
+    if (!a || typeof a !== 'object' || typeof a.x01 !== 'number' || typeof a.groundY01 !== 'number') throw new TypeError('stormwing: s.game needs s.pose, the boss script\'s artPoseAt pose (with its x01 and groundY01)');
+    if (!P || typeof P.x !== 'function' || typeof P.y !== 'function') throw new TypeError('stormwing: s.game needs s.P = {x(x01), y(y01), u}');
+    const u = s.u > 0 ? s.u : P.u;
+    if (!(u > 0)) throw new TypeError('stormwing: s.game needs a tank height in px, s.u or s.P.u');
+    const o = {};
+    for (const k of Object.keys(a)) if (k !== 'x01' && k !== 'groundY01') o[k] = Array.isArray(a[k]) ? a[k].slice() : a[k];
+    o.x = P.x(a.x01); o.groundY = P.y(a.groundY01); o.u = u;
+    if (a.vx !== undefined) o.vx = a.vx * u;
+    o.hp = typeof s.hp === 'number' ? s.hp : 1;
+    o.reduced = !!s.reduced;
+    for (const k of ['qaPart', 'qaWorld', 'qaBone', 'cine', 'quality']) if (s[k] !== undefined) o[k] = s[k];
+    return o;
+  }
+  // the weak spot's core where draw / drawMega draw it (bossInfo's weak): {x, y, r} in px, r the circle round the
+  // chest turbine on the flank toward the viewer
+  function coreAt(s, mega) {
+    s = Object.assign({}, s || {});
+    const ms = mega ? megaS(s) : s, R = rig(ms);
+    return bossInfo(R, bossCam(R, ms)).weak;
+  }
+
+  // ======================================================================================
+  // THE ATTACKS (Plan C task C10, edit c; ruling C10-N1): attacks[weaponId].draw(ctx, a, k, P) draws the AttackRecord
+  // a, k seconds after a.t0, through P = { x(x01), y(y01), u, ground(x01) -> y01, from, layer: 'back' | 'front',
+  // reduced, quality }: x01 / y01 fractions of the fight's frame (WB_FX .. WB_FX + WB_FW by WB_H world units,
+  // public/wb/wb-const.js), u one tank height in px, from the boss's module-shaped pose (artPoseAt) at a.t0 + release
+  // x (impactAt - t0) (attacks[id].release), 'back' drawn before the boss (the scorch marks) and 'front' after it.
+  // Optional: P.at(kk), the boss's module-shaped pose kk s after t0, for what leaves the boss as it moves (without
+  // it, P.from); P.tanks, the living tanks [{h, x01, y01}] (their ground points) at the impact, which Chain
+  // Lightning strikes (without them its bolt strikes the ground 3 tank heights ahead of the boss). minion_wingling's
+  // P.from is the wingling's {x01, face} (and y01, else it hovers 3 tank heights over the ground). The boss's
+  // muzzles, bay, horns and pods are placed as draw / drawMega place the body through the same P (gameS), so
+  // what leaves it lines up with the body drawn. Markers, damage numbers, callouts, shake and flash requests are not
+  // drawn here: C12 draws its own. P.quality 2 | 1 | 0 (default 2; ruling C10-N11) thins each burst of particles to
+  // nq(n, quality) (aq): a blast's sparks, chips and smoke puffs and a hit's spark rays. The shells, bombs, darts,
+  // rails, bolts, the blasts' fireballs, rings and arcs are the attacks themselves, never thinned. The approved
+  // scene() draws every weapon through these same pieces (lance, ordStorm, ordBomb, ordDart, ordRail, zap,
+  // blast, hitSpark, scorch) with its own placements and times, so its frames are the frames it drew before. Here
+  // the placements are DERIVED from the record (each rule marked below) and the art's own times are scaled into
+  // [t0, impactAt] as the boss script scales the body's (ruling C9-F2): art time T = k off / Tk up to the impact
+  // (Tk = (impactAt - t0) / 1000, off the art's impact time from the beat's start), then at the art's own speed.
+  // ======================================================================================
+  const WFX = 18900, WFW = 12000;                      // public/wb/wb-const.js WB_FX, WB_FW
+  const mx01 = (wx) => (wx - WFX) / WFW;
+  // a module-shaped pose's anchors drawn through P (infoOf; the mega form's pods, megaInfo)
+  const infoAt = (a, P) => { const s = gameS({ game: true, pose: a, P, u: P.u, reduced: !!P.reduced }); return a.mega ? megaInfo(s) : infoOf(s); };
+  function atkW(a, k, P, off, boss) {
+    if (!a || typeof a !== 'object') throw new TypeError('stormwing attacks: a is an AttackRecord');
+    if (!P || typeof P.x !== 'function' || typeof P.y !== 'function' || !(P.u > 0) || typeof P.ground !== 'function') throw new TypeError('stormwing attacks: P = {x(x01), y(y01), u, ground(x01), from, layer}');
+    if (P.layer !== 'back' && P.layer !== 'front') throw new TypeError('stormwing attacks: P.layer is \'back\' or \'front\', not ' + String(P.layer));
+    if (boss && (!P.from || typeof P.from !== 'object' || typeof P.from.x01 !== 'number')) throw new TypeError(`stormwing ${a.weapon}: P.from, the boss's artPoseAt pose at release`);
+    const Tk = (a.impactAt - a.t0) / 1000, x0 = P.x(0), fw = P.x(1) - x0;
+    const W = { u: P.u, red: !!P.reduced, q: P.quality === 0 || P.quality === 1 ? P.quality : 2, h: P.y(1) - P.y(0) };
+    W.tl = !(Tk > 0) ? k : k <= Tk ? (k * off) / Tk : off + (k - Tk);
+    const kOf = (tt) => (!(Tk > 0) ? tt : tt <= off ? (tt * Tk) / off : Tk + (tt - off));
+    W.at = (tt) => (typeof P.at === 'function' ? P.at(kOf(tt)) : P.from);     // the boss's pose at art time tt
+    W.gx = (wx) => P.x(mx01(wx));                                              // a marker's world x in px
+    W.gy = (x) => P.y(P.ground((x - x0) / fw));                                // the ground under px x
+    return W;
+  }
+  const markerOf = (a, kind, id) => {
+    const m = (a.markers || []).find((q) => q && q.k === kind);
+    if (!m) throw new RangeError(`stormwing ${id}: record ${a.id} has no ${kind} marker`);
+    return m;
+  };
+  const circlesOf = (a, id) => {
+    const cs = (a.markers || []).filter((m) => m && m.k === 'circle');
+    if (!cs.length) throw new RangeError(`stormwing ${id}: record ${a.id} has no circle marker`);
+    return cs;
+  };
+  const FLASH = [[0, 'rgba(255,246,214,0.95)'], [0.4, 'rgba(255,214,63,0.8)'], [1, 'rgba(255,150,40,0)']];
+  // ---- broadside (P1): the shells leave the collar battery 1.5 s into the beat (its markers' 1.5 s), 0.07 s
+  // apart, each 0.95 + 0.03 i s in flight (the first lands 2.45 s in) ----
+  const BROAD = { fire: 1.5, off: 2.45 };
+  function drawBroadside(ctx, a, k, P) {
+    const W = atkW(a, k, P, BROAD.off, true), cs = circlesOf(a, 'broadside'), u = W.u, ub = u * UB, g = W.h * 1.7, tl = W.tl;
+    const info = P.layer === 'front' ? infoAt(P.from, P) : null;
+    cs.forEach((c, i) => {
+      // DERIVED: shell i from muzzle i mod 5 (at the release pose, the volley's) to circle i's centre on the ground
+      const tx = W.gx(c.x), ty = W.gy(tx), T = 0.95 + i * 0.03, t0 = BROAD.fire + i * 0.07;
+      if (P.layer === 'back') { scorch(ctx, tx, ty, tl - (t0 + T), u * 0.9); return; }
+      const m = info.muzzles[i % 5], v = [(tx - m.x) / T, (ty - m.y - 0.5 * g * T * T) / T], ag = tl - t0;
+      if (ag >= 0 && ag < 0.1) lance(ctx, m.x, m.y, Math.atan2(v[1], v[0]), ub * (0.9 - ag * 5), ub * 0.32, FLASH);
+      if (ag >= 0 && ag < T) ordStorm(ctx, m.x + v[0] * ag, m.y + v[1] * ag + 0.5 * g * ag * ag, Math.atan2(v[1] + g * ag, v[0]), Math.max(4, ub * 0.2), tl);
+      blast(ctx, tx, ty, tl - (t0 + T), u * 0.66, i * 7 + 2.1, W.red, { flash: i === 0 || i === 4, W });
+    });
+  }
+  // ---- carpet_bomb (P2): four bombs from the bay 0.88, 1.13, 1.38 and 1.63 s after the strip shows, each 0.62 s
+  // falling (the first lands 1.5 s in) ----
+  const BOMB = { drop: [0.88, 1.13, 1.38, 1.63], fall: 0.62, off: 1.5 };
+  function drawBombs(ctx, a, k, P) {
+    const W = atkW(a, k, P, BOMB.off, true), st = markerOf(a, 'strip', 'carpet_bomb'), u = W.u, tl = W.tl, T = BOMB.fall;
+    // DERIVED: they land evenly along the strip, 0.8 tank heights in from its ends (as the approved strip holds
+    // them), from the end nearer the boss's bay at the first drop; each from the bay at its own drop's pose
+    const lo = W.gx(Math.min(st.x0, st.x1)) + u * 0.8, hi = W.gx(Math.max(st.x0, st.x1)) - u * 0.8;
+    const bay0 = P.layer === 'front' ? infoAt(W.at(BOMB.drop[0]), P).bay : null, fwd = !bay0 || Math.abs(bay0.x - lo) <= Math.abs(bay0.x - hi);
+    BOMB.drop.forEach((rt, j) => {
+      const xl = lerp(fwd ? lo : hi, fwd ? hi : lo, j / 3), yl = W.gy(xl);
+      if (P.layer === 'back') { scorch(ctx, xl, yl, tl - (rt + T), u * 0.9); return; }
+      const ag = tl - rt;
+      if (ag >= 0 && ag < T) {
+        const bay = j ? infoAt(W.at(rt), P).bay : bay0, vx = (xl - bay.x) / T, gg = (2 * (yl - bay.y)) / (T * T);
+        ordBomb(ctx, bay.x + vx * ag, bay.y + 0.5 * gg * ag * ag, Math.atan2(gg * ag, vx) + (W.red ? 0 : 0.15 * Math.sin(ag * 20 + rt)), Math.max(4, u * UB * 0.24));
+      }
+      blast(ctx, xl, yl, tl - (rt + T), u * 0.78, (rt + 2.07) * 10, W.red, { W });
+    });
+  }
+  // ---- chain_lightning (P3): the horns charge 1.5 s (the boss's own charge), then the bolt strikes, jumping on
+  // 0.12 s a tank ----
+  const CHAIN = { off: 1.5, hop: 0.12, reach: 800 };
+  function drawChain(ctx, a, k, P) {
+    const W = atkW(a, k, P, CHAIN.off, true), mk = markerOf(a, 'chain', 'chain_lightning'), u = W.u, ag0 = W.tl - CHAIN.off;
+    if (P.layer !== 'front' || !(ag0 >= 0 && ag0 < 0.75)) return;
+    // DERIVED: the struck tanks as the server strikes them (attacks.js land): the marked tank, then every tank
+    // within 800 world units of a struck one, each at its middle (half a tank height over its ground point)
+    const all = Array.isArray(P.tanks) ? P.tanks.filter((q) => q && typeof q.x01 === 'number' && typeof q.y01 === 'number') : [];
+    const first = all.find((q) => q.h === mk.h);
+    let pts;
+    if (first) {
+      const struck = [first], rest = all.filter((q) => q !== first);
+      for (let i = 0; i < struck.length; i++) for (let j = rest.length - 1; j >= 0; j--) if (Math.abs(rest[j].x01 - struck[i].x01) * WFW <= CHAIN.reach) struck.push(rest.splice(j, 1)[0]);
+      pts = struck.map((q) => ({ x: P.x(q.x01), y: P.y(q.y01) - u * 0.5 }));
+    } else {
+      const x = P.x(P.from.x01) + (Math.cos(P.from.yaw || 0) >= 0 ? 1 : -1) * 3 * u;
+      pts = [{ x, y: W.gy(x) - u * 0.5 }];
+    }
+    const horn = infoAt(P.from, P).horns[1], hit = [];
+    pts.forEach((q, j) => {
+      const ak = ag0 - j * CHAIN.hop, from = hit.length ? hit.reduce((m, p) => (Math.abs(p.x - q.x) < Math.abs(m.x - q.x) ? p : m)) : horn;
+      if (ak >= 0 && ak < 0.6) {
+        const al = ak < 0.45 ? 1 : 1 - (ak - 0.45) / 0.15, seed = W.red ? j * 5 + 4.5 : Math.floor(W.tl * 11) * 3 + j;
+        zap(ctx, from.x, from.y, q.x, q.y, seed, Math.max(1.6, u * 0.085), al, 0.2, u * 0.9);
+        for (let bq = 0; bq < 2; bq++) {
+          const m = mid([from.x, from.y], [q.x, q.y], 0.3 + 0.3 * bq), an = Math.atan2(q.y - from.y, q.x - from.x) + (bq ? 0.7 : -0.7);
+          zap(ctx, m[0], m[1], m[0] + Math.cos(an) * u * 1.1, m[1] + Math.sin(an) * u * 1.1, seed + 9 + bq, Math.max(1, u * 0.045), al * 0.75, 0.4);
+        }
+        if (ak < 0.5) hitSpark(ctx, q.x, q.y, ak, Math.max(5, u * 0.35), W.red, false, W);
+      }
+      hit.push(q);
+    });
+  }
+  // ---- railstorm (mega): the pods lock on 1.2 s into the beat and fire 1.5 s later, a rail each 0.16 s from pod
+  // k mod 2, 0.3 + 0.03 k s in flight (the first lands 3.0 s in: the lock and the first impact fall on the
+  // record's lockAt and impactAt) ----
+  const RAIL = { fire: 2.7, gap: 0.16, off: 3.0 };
+  function drawRail(ctx, a, k, P) {
+    const W = atkW(a, k, P, RAIL.off, true), cs = circlesOf(a, 'railstorm'), u = W.u, ub = u * UB, tl = W.tl;
+    cs.forEach((c, j) => {
+      // DERIVED: rail j at circle j (half a tank height over its ground point's quarter), from the pods at its own
+      // firing pose (a base-form pose has no pods: the middle muzzle)
+      const tf = RAIL.fire + j * RAIL.gap, T = 0.3 + 0.03 * j, x = W.gx(c.x), y = W.gy(x) - u * 0.25;
+      if (P.layer === 'back') { scorch(ctx, x, W.gy(x), tl - (tf + T), u * 0.9); return; }
+      const ag = tl - tf;
+      if (ag >= 0 && ag < T) {
+        const mi = infoAt(W.at(tf), P), pd = mi.pods ? mi.pods[j % 2] : mi.muzzles[2], an = Math.atan2(y - pd.y, x - pd.x);
+        if (ag < 0.08) lance(ctx, pd.x, pd.y, an, ub * (1.2 - ag * 8), ub * 0.3, FLASH);
+        const kk = ag / T;
+        ordRail(ctx, lerp(pd.x, x, kk), lerp(pd.y, y, kk) - Math.sin(Math.PI * kk) * u * 0.3, an, Math.max(4, ub * 0.24), tl);
+      }
+      blast(ctx, x, y, tl - (tf + T), u * 0.7, tf * 10, W.red, { flash: j === 0, W });
+    });
+  }
+  // ---- minion_wingling (P2): its dart, 0.35 s in flight, then the hit's sparks ----
+  const DART = { flight: 0.35, spark: 0.55 };
+  function drawDart(ctx, a, k, P) {
+    const W = atkW(a, k, P, DART.flight, false), m = P.from;
+    if (P.layer !== 'front') return;
+    if (!m || typeof m.x01 !== 'number') throw new TypeError('stormwing minion_wingling: P.from is the wingling\'s {x01, face}');
+    // DERIVED: the wingling where P.from puts it (y01, else 3 tank heights over the ground), its chin gun 0.6 and
+    // 0.25 of its size ahead and below (P2's bolts), at the strip's middle, else 3 tank heights ahead, 0.3 of a
+    // tank height over the ground
+    const u = W.u, uw = u * WING_K, face = m.face === -1 ? -1 : 1, x = P.x(m.x01), y = typeof m.y01 === 'number' ? P.y(m.y01) : W.gy(x) - 3 * u;
+    const st = (a.markers || []).find((q) => q && q.k === 'strip'), tx = st ? W.gx((st.x0 + st.x1) / 2) : x + face * 3 * u, ty = W.gy(tx) - u * 0.3;
+    const sx = x + face * uw * 0.6, sy = y + uw * 0.25, ag = W.tl;
+    if (ag >= 0 && ag < DART.flight) { const kk = ag / DART.flight; ordDart(ctx, lerp(sx, tx, kk), lerp(sy, ty, kk), Math.atan2(ty - sy, tx - sx), Math.max(3, uw * 0.16)); }
+    else if (ag >= DART.flight && ag < DART.flight + DART.spark) hitSpark(ctx, tx, ty, ag - DART.flight, Math.max(4, u * 0.22), W.red, false, W);
+  }
+  const ATTACKS = {
+    broadside: { release: BROAD.fire / BROAD.off, draw: drawBroadside },
+    carpet_bomb: { release: BOMB.drop[0] / BOMB.off, draw: drawBombs },
+    chain_lightning: { release: 1, draw: drawChain },
+    railstorm: { release: RAIL.fire / RAIL.off, draw: drawRail },
+    minion_wingling: { release: 0, draw: drawDart },
+  };
+
   (window.WB_BOSSES = window.WB_BOSSES || {}).stormwing = {
     id: 'stormwing',
     name: 'STORMWING',
@@ -4730,13 +5210,16 @@
     fusionLetterbox,
     portrait: PORTRAIT,
     heights: { S: 4.0, M: 4.6, L: 5.2, mega: 8.0 },     // tank heights (REVISION 2 ladder), the same scale rule for all five bosses
-    draw: drawStormwing,
+    // (Plan C task C10, edit a) with s.game, s.pose and s.P: the boss script's pose, converted by gameS
+    draw: (ctx, s, extraBuild) => drawStormwing(ctx, gameS(s), extraBuild),
     drawMinion: drawWingling,
-    drawMega,
+    drawMega: (ctx, s) => drawMega(ctx, gameS(s)),
     fusion,
     scene,
+    coreAt: (s) => coreAt(gameS(s), false), coreAtMega: (s) => coreAt(gameS(s), true),
     // Plan P task P15: the entrance, the Victory finale and the escape (see the block above the registry)
-    entrance, finale, escape, animBounds, entranceLength: 3, finaleLength: 4, escapeLength: 3,
+    entrance: (ctx, s, k) => entrance(ctx, gameS(s), k), finale: (ctx, s, k) => finale(ctx, gameS(s), k), escape: (ctx, s, k) => escape(ctx, gameS(s), k), animBounds,
+    attacks: ATTACKS, entranceLength: 3, finaleLength: 4, escapeLength: 3,
     entranceBeats, finaleBeats, finaleBeatsMega, escapeBeats, escapeBeatsMega,
   };
 })();

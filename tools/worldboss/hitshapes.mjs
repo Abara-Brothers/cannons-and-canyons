@@ -22,9 +22,11 @@
 //   3. Keep rule, per bone and form: cells of 16 world units over the union of the module's boxes, 2
 //      cells out. A group votes on a bone when at least 6 of its carve frames draw it; a cell passes in a
 //      voting group when its centre projects onto a solid pixel (alpha >= 128) of the bone's own layer in
-//      at least 80% of those frames; kept = the cells that pass in every voting group.
-//   4. Fit: an exact 3D distance transform of the kept cells; inscribed balls, the widest uncovered
-//      centre first while it is at least R_MIN (0.075 U), then the fallback (the first uncovered thick
+//      at least 80% of those frames; kept = the cells that pass in every voting group. A plate bone (its
+//      frame's third column 0, its box's z [0, 0]) has one layer of plate cells at z 0, and of its frames
+//      only those whose in-plane aspect b / a on screen is at least 0.5 count (PLATE_ASPECT; voters).
+//   4. Fit: an exact 3D distance transform of the kept cells (2D for a plate, its balls at z 0); inscribed
+//      balls, the widest uncovered centre first while it is at least R_MIN (0.075 U), then the fallback (the first uncovered thick
 //      cell, reached by the widest centre whose ball holds it), up to CAND candidates a bone. The balls
 //      stay inscribed (no radius margin) and are taken in the order that adds the most projected recall
 //      over the bone's measuring frames next; the bone's fit stops when that recall reaches 92% or the
@@ -39,6 +41,12 @@
 //      still misses, a radius margin on that part's bones in that form, the smallest of 4, 8, 12 or 16 world
 //      units that clears it while every (group, part) it touches keeps 95% precision. Every sphere and
 //      margin it adds is listed in the report.
+//   4c. The per-part top-up (ruling C10-N22 (1)), only for a part still under A13's per-part recall floor
+//      (90% over all its groups) after 4b (so a boss whose parts pass, Cratermaw, the Scorpion and the
+//      Hydra, keeps its volumes): 4b's steps for that part, the gain measured on its measuring frames over
+//      all its groups (each form's best picks, merged by gain across the forms) until the part clears;
+//      step 3's margin form by form, the form with the most thick pixels first, only while every (group,
+//      part) of the part in that form keeps 95% precision. The caps stand. Listed in the report.
 //   5. Measure, per (group, part), on the measuring frames: the circles bossCirclesAt places on a pose
 //      view, against the part drawn alone (s.qaPart, in the world), both cut at the clip line (C).
 //      Floors (A13): precision >= 95% and recall >= 85% per (group, part) with thick pixels, 90-95%
@@ -47,8 +55,8 @@
 //      placement (ruling C10-N19 (1)) and a boss's volumes over 600 KB.
 //   6. The reach bounds (ruling C10-N19 (2)): how far any circle reaches from the body point and from each
 //      part's joint, over every sample and a wider fuzz, with a margin (REACH_* below; reachOf).
-//   7. The cost, a shell point tested from scratch (timing): a near miss over NEAR_US (the Hydra's over 35)
-//      or bossCirclesAt over PLACE_US at the largest placement fails the run: its slowest round mean in
+//   7. The cost, a shell point tested from scratch (timing): a near miss over NEAR_US (the Hydra's,
+//      Stormwing's and the Warden's over 35; between, nearLine names the fallback) or bossCirclesAt over PLACE_US at the largest placement fails the run: its slowest round mean in
 //      this tool, and the p99 of its single calls in a fresh node process (rulings C10-N20 (1), C10-N21 (1);
 //      costFails).
 // The file's header holds, per boss, the sha1 of its inputs (the boss module, wb-kit, wb-geom, the boss
@@ -76,9 +84,10 @@ export const KEEP = 0.8, VOTE = 6, CARVE_MAX = 48, GROUP_MIN = 6, EVAL_PER = 12,
 // MAX_PLACED: the circles one placement may give, raised from 2,048 for every boss by ruling C10-N19 (1) (the
 // Hydra's long thin tubes); its cost is judged instead: bossCirclesAt at the largest placement, at most PLACE_US
 export const STOP_REC = 0.92, STOP_GAIN = 0.002, MAX_BALLS = 128, MAX_FORM = 2048, MAX_PLACED = 8192, PLACE_US = 1000;
-// a near miss's hitBoss, at most NEAR_US microseconds (A2), the Hydra's at most 35 (ruling C10-N19 (2)'s
-// fallback: S23 then proves spec 5.8's re-test times with the Hydra's mega form in the worst case)
-export const NEAR_US = 25, NEAR_US_FALLBACK = { hydra: 35 };
+// a near miss's hitBoss, at most NEAR_US microseconds (A2), the Hydra's, Stormwing's and the Warden's at most 35
+// (ruling C10-N19 (2)'s fallback, extended by C10-N22 (3): S23 then proves spec 5.8's re-test times with that
+// boss's mega form in the worst case; nearLine says so whenever the band applies)
+export const NEAR_US = 25, NEAR_US_FALLBACK = { hydra: 35, stormwing: 35, warden: 35 };
 // The reach bounds (ruling C10-N19 (2); hit-volumes.js HIT[boss].reach[form] = {all, [part]}): how far any
 // circle reaches from the pose's body point (all) and from each part's joint, measured over every sample at
 // every stage it is seen at and REACH_SEEDS more fights sampled every REACH_STEP ms, then widened by
@@ -90,6 +99,8 @@ export const REACH_SEEDS = Array.from({ length: 24 }, (_, i) => 1001 + i), REACH
 // projected-recall order keeps at most MAX_BALLS of them as the bone's volumes (ruling C10-N14). The floor
 // top-up's denser tier stays within it (ruling C10-N15); its last resort is the smallest of MARGINS
 export const CAND = 512, MARGINS = [4, 8, 12, 16];
+// a plate bone's frames vote only where its plane faces the view this much (ruling C10-N13 3: b / a >= 0.5)
+export const PLATE_ASPECT = 0.5;
 export const CAP_BYTES = 600000;                            // a boss's volumes in the file, at most
 export const FLOOR = { prec: 0.95, rec: 0.85, low: 0.90, share: 0.05 }, FLOOR_PART = { prec: 0.95, rec: 0.90 };
 export const FRAME_TOL = 1e-9;
@@ -104,11 +115,13 @@ const ACTS = ['idle', 'move', 'attack', 'fly', 'special', 'burrow'], SIDES = ['-
 // every key a boss's poseAt can name (public/wb/boss-script.js derive): Cratermaw's (mega-)act-side; the
 // Scorpion's acts are idle, move, attack and fly (no special, no burrow), its surface the floor (''), a wall or
 // the roof from its root's up vector, none in flight; the Hydra's act is always idle, its shape the coil (''),
-// the cable run (blend 0.5 or more), the swarm (a head off its neck) or both, or the Overlord's
+// the cable run (blend 0.5 or more), the swarm (a head off its neck) or both, or the Overlord's; Stormwing's
+// (mega-)act-side, its acts idle, move, attack, fly and special (no burrow)
 const DOMAIN = {
   cratermaw: () => ['', 'mega-'].flatMap((m) => ACTS.flatMap((a) => SIDES.map((s) => m + a + s))),
   scorpion: () => ['', 'mega-'].flatMap((m) => ['', 'wall-', 'roof-'].flatMap((sf) => ['idle', 'move', 'attack'].map((a) => sf + a)).concat(['fly']).flatMap((a) => SIDES.map((s) => m + a + s))),
   hydra: () => ['', 'cable-', 'swarm-', 'cable-swarm-', 'mega-'].flatMap((m) => SIDES.map((s) => m + 'idle' + s)),
+  stormwing: () => ['', 'mega-'].flatMap((m) => ['idle', 'move', 'attack', 'fly', 'special'].flatMap((a) => SIDES.map((s) => m + a + s))),
 };
 export function keyDomain(boss) {
   if (!DOMAIN[boss]) throw new RangeError(`hitshapes: no key domain for ${boss}`);
@@ -123,13 +136,15 @@ const KEY_DRAWN = {
     return (a.mega ? 'mega-' : '') + (a.act === 'fly' || up >= 0.5 ? '' : up <= -0.5 ? 'roof-' : 'wall-') + (a.act || 'idle') + (near < 0 ? '-l' : '-r');
   },
   hydra: (a, near) => (a.mega ? 'mega-' : (a.pose.blend >= 0.5 ? 'cable-' : '') + (a.pose.heads.some((h) => h.off) ? 'swarm-' : '')) + (a.act || 'idle') + (near < 0 ? '-l' : '-r'),
+  stormwing: (a, near) => (a.mega ? 'mega-' : '') + (a.act || 'idle') + (near < 0 ? '-l' : '-r'),
 };
 // the weak spot's circle against the module's core: the glow the art draws grows with Cratermaw's vents and the
-// Scorpion's open plate (derive's weak); the Hydra's core glows as it is
+// Scorpion's open plate (derive's weak); the Hydra's core and Stormwing's chest turbine glow as they are
 const WEAK_GROW = {
   cratermaw: (a) => (7.2 + 1.8 * Math.min(1, Math.max(0, a.vent || 0))) / 7.2,
   scorpion: (a) => (2.2 + 1.6 * Math.min(1, Math.max(0, a.plateOpen || 0))) / 2.2,
   hydra: () => 1,
+  stormwing: () => 1,
 };
 export const FUZZ_SEEDS = [11, 23, 37, 41];
 // the hp each stage is drawn at (A1): a stage's middle, and the critical stage under 10%
@@ -779,9 +794,10 @@ export function edt3(kept, nx, ny, nz) {
 // The inscribed balls of a bone's kept cells, in the order they are taken (section 4 above): balls
 // [x, y, z, r, ...] in whole world units of the bone's frame (centre rounded, radius floored), the
 // thick cells and the share of them all the balls cover in 3D. The grid's outer layer is never kept;
-// the fit runs on the kept cells' box, 2 cells out (the crop: the distances and balls are the same).
-export function fitBalls(kept0, G0, cap = MAX_BALLS) {
-  const C = cropOf(kept0, G0);
+// the fit runs on the kept cells' box, 2 cells out (the crop: the distances and balls are the same). A plate
+// (kind 'plate') is fitted in its one layer of cells, in 2D, its balls at z 0.
+export function fitBalls(kept0, G0, cap = MAX_BALLS, kind = 'solid') {
+  const C = cropOf(kept0, G0, kind === 'plate');
   if (!C) return { balls: [], thick: 0, kept: 0 };
   const { kept, D, G, nx, ny, nz, n3, nKept } = C, RM = R_MIN / SCALE, R2 = (RM + 0.5) * (RM + 0.5);
   // the thick cells: within R_MIN of a centre whose inscribed ball is at least R_MIN
@@ -829,8 +845,10 @@ export function fitBalls(kept0, G0, cap = MAX_BALLS) {
   return { balls, thick: total, kept: nKept, cover3: covered / total };
 }
 // A bone's kept cells cropped to their box 2 cells out (the grid's outer layer is never kept) and their exact
-// distance transform: { kept, D, G (the crop's grid), nx, ny, nz, n3, nKept }, or null when none is kept.
-function cropOf(kept0, G0) {
+// distance transform: { kept, D, G (the crop's grid), nx, ny, nz, n3, nKept }, or null when none is kept. A
+// plate's crop is its one layer of cells (plateGrid's middle one, centred on z 0): no cell out across it, so the
+// transform is the plane's.
+function cropOf(kept0, G0, plate = false) {
   const [mx, my, mz] = G0.n;
   let x0 = mx, y0 = my, z0 = mz, x1 = -1, y1 = -1, z1 = -1;
   for (let iz = 1; iz < mz - 1; iz++) for (let iy = 1; iy < my - 1; iy++) for (let ix = 1; ix < mx - 1; ix++) {
@@ -838,7 +856,8 @@ function cropOf(kept0, G0) {
     if (ix < x0) x0 = ix; if (ix > x1) x1 = ix; if (iy < y0) y0 = iy; if (iy > y1) y1 = iy; if (iz < z0) z0 = iz; if (iz > z1) z1 = iz;
   }
   if (x1 < 0) return null;
-  x0 -= 2; y0 -= 2; z0 -= 2; x1 += 2; y1 += 2; z1 += 2;
+  x0 -= 2; y0 -= 2; x1 += 2; y1 += 2;
+  if (!plate) { z0 -= 2; z1 += 2; } else if (z0 !== 1 || z1 !== 1 || mz !== 3) throw new Error('hitshapes: a plate\'s cells are one layer, the middle of 3');
   const nx = x1 - x0 + 1, ny = y1 - y0 + 1, nz = z1 - z0 + 1, n3 = nx * ny * nz, kept = new Uint8Array(n3);
   const G = { o: [G0.o[0] + x0 * SCALE, G0.o[1] + y0 * SCALE, G0.o[2] + z0 * SCALE], n: [nx, ny, nz] };
   for (let iz = 0; iz < nz; iz++) for (let iy = 0; iy < ny; iy++) for (let ix = 0; ix < nx; ix++) {
@@ -853,9 +872,10 @@ function cropOf(kept0, G0) {
 // The floor top-up's denser tier for one bone (ruling C10-N15 step 2): an inscribed ball on every kept cell
 // whose own ball is at least R_MIN (so rows across a flat face, not only its medial line) that is not one of the
 // fit's balls (have), on the finest lattice of the bone's grid (every cell, then every 2nd, 3rd, ... in each
-// axis) that gives at most room of them; in the fit's units and rounding. Answers [x, y, z, r, ...].
-export function denseBalls(kept0, G0, have, room) {
-  const C = room > 0 ? cropOf(kept0, G0) : null;
+// axis) that gives at most room of them; in the fit's units and rounding (a plate's lattice is its plane's).
+// Answers [x, y, z, r, ...].
+export function denseBalls(kept0, G0, have, room, kind = 'solid') {
+  const plate = kind === 'plate', C = room > 0 ? cropOf(kept0, G0, plate) : null;
   if (!C) return [];
   const { kept, D, G, nx, ny, n3 } = C, RM = R_MIN / SCALE, R2 = (RM + 0.5) * (RM + 0.5), seen = new Set(), cells = [];
   for (let i = 0; i < have.length; i += 4) seen.add(have[i] + ',' + have[i + 1] + ',' + have[i + 2]);
@@ -868,7 +888,7 @@ export function denseBalls(kept0, G0, have, room) {
   }
   const on = (v, st) => ((v % st) + st) % st === 0;
   for (let st = 1; ; st++) {
-    const pick = cells.filter(([a, b, c]) => on(a, st) && on(b, st) && on(c, st));
+    const pick = cells.filter(([a, b, c]) => on(a, st) && on(b, st) && (plate || on(c, st)));
     if (pick.length <= room) return pick.flatMap((c) => c[3]);
   }
 }
@@ -877,6 +897,27 @@ const unbits = (b64, n3) => { const s = Buffer.from(b64, 'base64'), m = new Uint
 const gridOf = (b) => {
   const o = [0, 1, 2].map((k) => (Math.floor(b[k] / SCALE) - 2) * SCALE);
   return { o, n: [0, 1, 2].map((k) => Math.floor(b[k + 3] / SCALE) - o[k] / SCALE + 3) };
+};
+// a plate's: the same across its plane, and across it three cells centred on z 0 (the outer two never kept, as
+// every grid's outer layer; its frame's third column is 0, so a cell's z never moves its projection)
+const plateGrid = (b) => {
+  if (b[2] !== 0 || b[5] !== 0) throw new Error(`hitshapes: a plate's box spans z ${b[2]} to ${b[5]} (it is 0)`);
+  const G = gridOf(b);
+  return { o: [G.o[0], G.o[1], -1.5 * SCALE], n: [G.n[0], G.n[1], 3] };
+};
+// a plate's in-plane aspect b / a on screen: the singular values' ratio of its frame's screen rows on its plane
+export function plateAspect(m) {
+  const a = m[0], b = m[1], c = m[4], d = m[5], s = a * a + b * b + c * c + d * d, det = Math.abs(a * d - b * c);
+  const hi = Math.sqrt((s + Math.sqrt(Math.max(0, s * s - 4 * det * det))) / 2);
+  return hi > 0 ? det / hi / hi : 0;
+}
+// a frame's bones as a carve frame votes with them: a plate seen more edge-on than PLATE_ASPECT draws but does not
+// vote (null on the copy); every other bone as it is
+const voters = (bones, plates) => {
+  if (!plates.length) return bones;
+  const out = Object.assign({}, bones);
+  for (const id of plates) if (out[id] && plateAspect(out[id].m) < PLATE_ASPECT) out[id] = null;
+  return out;
 };
 
 // ---- the run -------------------------------------------------------------------------------------
@@ -963,9 +1004,9 @@ async function topUp(cdp, boss, groups, vols, fits, m, info, log, deadline) {
       for (const form of [...new Set(fail.map((c) => c.form))]) for (const [part, id] of bonesOf(boss, form)) {
         const F = fits[form][id];
         if (!F || !cells(form).includes(part) || F.picked.length >= MAX_BALLS) continue;
-        const add = denseBalls(unbits(F.b64, F.G.n[0] * F.G.n[1] * F.G.n[2]), F.G, F.cand, CAND - F.cand.length / 4);
+        const add = denseBalls(unbits(F.b64, F.G.n[0] * F.G.n[1] * F.G.n[2]), F.G, F.cand, CAND - F.cand.length / 4, F.kind);
         T.tiers.push({ form, id, had: F.cand.length / 4, added: add.length / 4 });
-        F.cand = F.cand.concat(add);
+        F.cand = F.cand.concat(add); F.dense = true;
       }
     }
     for (let round = 1; fail.length; round++) {
@@ -1022,6 +1063,116 @@ async function topUp(cdp, boss, groups, vols, fits, m, info, log, deadline) {
   return true;
 }
 
+// The per-part top-up (ruling C10-N22 (1); section 4c above) on the measure m after the floor top-up: false when
+// no part is under the per-part recall floor (it never runs; the volumes stay as they are), else true once it has
+// run. For each such part, in rounds: each form's best picks from the part's bones' candidates for the part's
+// whole shortfall (HSB.more over all that form's groups of the part), merged by gain across the forms (each
+// form's picks a prefix of its own), until they add up to the shortfall; then the forms touched measured again.
+// Step 2 gives each of the part's bones with room its denser tier (once; 4b's step 2 may have given it) and runs
+// the rounds again; step 3 the margins, form by form. vols and fits grow in place; info.partTopup lists every
+// sphere, tier and margin added; m.agg follows the groups it measures again.
+async function partTopUp(cdp, boss, groups, vols, fits, m, info, log, deadline) {
+  const J = JSON.stringify, PARTS = SCRIPT.PARTS[boss];
+  const total = (part, form = null) => {
+    let T = 0, Cv = 0;
+    for (const [gk, a] of m.agg) if (form === null || gk.startsWith(form + '|')) { T += a[part][4]; Cv += a[part][5]; }
+    return [T, Cv];
+  };
+  const need = (part) => { const [T, Cv] = total(part); return T ? Math.ceil(FLOOR_PART.rec * T) - Cv : 0; };
+  const rec = (part) => { const [T, Cv] = total(part); return T ? Cv / T : 1; };
+  const fail = PARTS.filter((p) => need(p) > 0);
+  if (!fail.length) return false;
+  const P = info.partTopup = { start: fail.map((p) => `${p} ${pct(rec(p))}%`), added: [], tiers: [], margins: [], left: [] };
+  const remeasure = async (gks) => {
+    const ms = await measure(cdp, boss, new Map(gks.map((gk) => [gk, groups.get(gk)])), { [boss]: vols });
+    for (const [gk, a] of ms.agg) m.agg.set(gk, a);
+    return ms;
+  };
+  const count = (form) => Object.values(vols[form]).reduce((s, bs) => s + Object.values(bs).reduce((q, l) => q + l.length / 4, 0), 0);
+  const formGks = (form) => [...groups.keys()].filter((gk) => gk.startsWith(form + '|'));
+  for (const part of fail) {
+    const forms = FORMS.filter((f) => total(part, f)[0] > 0);
+    for (const step of [1, 2]) {
+      if (need(part) <= 0) break;
+      if (step === 2) {
+        for (const form of forms) for (const [p, id] of bonesOf(boss, form)) {
+          const F = fits[form][id];
+          if (p !== part || !F || F.dense || F.picked.length >= MAX_BALLS) continue;
+          const add = denseBalls(unbits(F.b64, F.G.n[0] * F.G.n[1] * F.G.n[2]), F.G, F.cand, CAND - F.cand.length / 4, F.kind);
+          P.tiers.push({ form, id, had: F.cand.length / 4, added: add.length / 4 });
+          F.cand = F.cand.concat(add); F.dense = true;
+        }
+      }
+      for (let round = 1; need(part) > 0; round++) {
+        const want = need(part), picks = [];
+        for (const form of forms) {
+          const bones = bonesOf(boss, form).filter(([p, id]) => p === part && fits[form][id]), ids = bones.map(([, id]) => id);
+          const gks = formGks(form).filter((gk) => m.agg.get(gk)[part][4]);
+          if (!ids.length || !gks.length) continue;
+          await cdp.ev('HSB.measureBegin()');
+          try {
+            for (const gk of gks) {
+              const ev = evalFrames(groups.get(gk)).map((f) => { const p = poseOf(boss, f); return { gk, a: f.sm.a, hp: f.hp, bones: p.bones, cam: p.cam, key: p.key, clipY: p.clip === null ? null : p.clip * WB_H }; });
+              for (let i = 0; i < ev.length; i += 6) await cdp.ev(`HSB.measureBones(${J(boss)}, ${J(ev.slice(i, i + 6))}, ${J(ids)})`);
+            }
+            const arg = bones.map(([, id]) => ({ id, balls: fits[form][id].cand, taken: fits[form][id].picked, room: MAX_BALLS - fits[form][id].picked.length }));
+            const res = await cdp.ev(`HSB.more(${J(boss)}, ${J(form)}, ${J(part)}, ${J(arg)}, ${J(gks)}, ${J(want)})`);
+            picks.push(res.map((r) => Object.assign(r, { form })));
+          } finally { await cdp.ev('HSB.measureEnd()'); }
+          deadline();
+        }
+        // the greedy over all the part's groups: the best next pick of any form, until the shortfall is met
+        const at = picks.map(() => 0), take = [];
+        for (let sum = 0; sum < want;) {
+          let b = -1;
+          for (let q = 0; q < picks.length; q++) if (at[q] < picks[q].length && (b < 0 || picks[q][at[q]].gain > picks[b][at[b]].gain)) b = q;
+          if (b < 0) break;
+          const r = picks[b][at[b]++];
+          take.push(r); sum += r.gain;
+        }
+        if (!take.length) break;
+        for (const r of take) {
+          const F = fits[r.form][r.id], ball = F.cand.slice(4 * r.j, 4 * r.j + 4);
+          F.picked.push(r.j); vols[r.form][part][r.id].push(...ball);
+          P.added.push({ form: r.form, step, round, id: r.id, ball, gain: r.gain, tier: r.j >= F.of });
+        }
+        const touched = [...new Set(take.map((r) => r.form))];
+        for (const form of touched) {
+          info.spheres[form] = count(form);
+          if (info.spheres[form] > MAX_FORM) throw new Error(`${boss} form ${form}: ${info.spheres[form]} spheres after the per-part top-up (at most ${MAX_FORM}, ruling C10-N13 A2)`);
+        }
+        await remeasure(touched.flatMap(formGks));
+        log(`${boss}: per-part top-up ${part} step ${step} round ${round}: ${take.length} spheres (${touched.join(', ')}), ${pct(rec(part))}% covered over its groups`);
+        deadline();
+      }
+    }
+    // step 3: form by form, the most thick pixels first, the smallest margin on the part's bones there that clears
+    // the part while every (group, part) of it in that form keeps 95% precision; when none clears it, the widest
+    // that keeps that precision, and on to the next form
+    for (const form of forms.slice().sort((p, q) => total(part, q)[0] - total(part, p)[0])) {
+      if (need(part) <= 0) break;
+      const ids = Object.keys(vols[form][part]).filter((id) => vols[form][part][id].length), keep = Object.fromEntries(ids.map((id) => [id, vols[form][part][id]]));
+      const gks = formGks(form);
+      const grow = (mg) => { for (const id of ids) vols[form][part][id] = mg ? keep[id].map((v, i) => (i % 4 === 3 ? v + mg : v)) : keep[id]; };
+      let best = null, cur = 0;
+      for (const mg of MARGINS) {
+        grow(cur = mg);
+        const ms = await remeasure(gks), prec = gks.filter((gk) => ms.agg.get(gk)[part][0]).map((gk) => rates(ms.agg.get(gk)[part])[0]);
+        deadline();
+        if (!prec.every((q) => q >= FLOOR.prec)) continue;
+        best = { form, part, bones: ids, margin: mg, prec: Math.min(...prec), rec: rec(part) };
+        if (need(part) <= 0) break;
+      }
+      if (!best) { grow(0); await remeasure(gks); continue; }
+      if (cur !== best.margin) { grow(best.margin); await remeasure(gks); best.rec = rec(part); }
+      P.margins.push(best);
+      log(`${boss}: per-part top-up step 3: ${form} ${part} margin ${best.margin} world units, ${pct(best.rec)}% covered over its groups`);
+    }
+  }
+  P.left = PARTS.filter((p) => need(p) > 0).map((p) => `${p} ${pct(rec(p))}%`);
+  return true;
+}
+
 // One boss: { vols (HIT[boss]), info }.
 export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
   const J = JSON.stringify, t0 = Date.now(), PARTS = SCRIPT.PARTS[boss];
@@ -1053,16 +1204,15 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
     vols[form] = Object.fromEntries(PARTS.map((p) => [p, {}]));
     fits[form] = {};
     if (!gks.length) throw new Error(`${boss} form ${form}: no group reached`);
-    for (const [, , kind] of bones) if (kind !== 'solid') throw new Error(`${boss}: a ${kind} bone (this tool fits solid bones; plates come with the bosses that have them)`);
-    const grids = {};
-    for (const [, id] of bones) {
+    const grids = {}, plates = bones.filter(([, , kind]) => kind === 'plate').map(([, id]) => id);
+    for (const [, id, kind] of bones) {
       const b = (fc.boxes[form] || {})[id];
-      if (b) grids[id] = gridOf(b);
+      if (b) grids[id] = kind === 'plate' ? plateGrid(b) : gridOf(b);
     }
     // the carve, group by group (a group's frames go in chunks; its misses carry over until it ends)
     await cdp.ev(`HSB.carveBegin(${J(grids)})`);
     for (const gk of gks) {
-      const fr = carveFrames(groups.get(gk)).map((f) => { const p = poseOf(boss, f); return { a: f.sm.a, hp: f.hp, bones: p.bones, cam: p.cam }; });
+      const fr = carveFrames(groups.get(gk)).map((f) => { const p = poseOf(boss, f); return { a: f.sm.a, hp: f.hp, bones: voters(p.bones, plates), cam: p.cam }; });
       const allow = {};
       for (const id of Object.keys(grids)) {
         const n = fr.filter((f) => f.bones[id]).length;
@@ -1093,18 +1243,18 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
       deadline();
     }
     let nForm = 0;
-    for (const [part, id] of bones) {
+    for (const [part, id, kind] of bones) {
       const G = grids[id], c = carved[id];
       let balls = [], fit = null, cv = null, k = 0;
       if (G && c && c.voted) {
-        fit = fitBalls(unbits(c.b64, G.n[0] * G.n[1] * G.n[2]), G, CAND);
+        fit = fitBalls(unbits(c.b64, G.n[0] * G.n[1] * G.n[2]), G, CAND, kind);
         if (fit.balls.length) {
           const cand = fit.balls;
           cv = await cdp.ev(`HSB.pick(${J(boss)}, ${J(form)}, ${J(part)}, ${J(id)}, ${J(cand)}, ${J({ rec: STOP_REC, gain: STOP_GAIN, max: MAX_BALLS })})`);
           k = cv.picked.length;
           balls = cv.picked.flatMap((j) => cand.slice(4 * j, 4 * j + 4));
           // what the floor top-up picks on from (section 4b)
-          fits[form][id] = { cand, picked: cv.picked.slice(), of: cand.length / 4, G, b64: c.b64 };
+          fits[form][id] = { cand, picked: cv.picked.slice(), of: cand.length / 4, G, b64: c.b64, kind };
         }
       }
       if (!balls.length) info.thin.push(`${boss} ${form} ${id}: ${!G ? 'never drawn' : !c || !c.voted ? 'no group votes on it' : !fit.kept ? 'no cell kept' : 'no thick cell'} (no sphere: unhittable, ruling C10-N13 A8)`);
@@ -1120,10 +1270,12 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
     deadline();
   }
   for (const [id, [solid, inside]] of Object.entries(info.contain)) if (solid && inside / solid < CONTAIN) throw new Error(`${boss} ${id}: ${(100 * inside / solid).toFixed(2)}% of its solid pixels inside its box's projection (at least ${100 * CONTAIN}%, ruling C10-N13 A5)`);
-  // the floors, after the floor top-up when a (group, part) is under the recall floor (measured again in full)
+  // the floors, after the floor top-up when a (group, part) is under the recall floor and the per-part top-up
+  // when a part is under its floor over its groups (each measured again in full)
   const HIT = { [boss]: vols };
   let m = await measure(cdp, boss, groups, HIT, deadline);
   if (await topUp(cdp, boss, groups, vols, fits, m, info, log, deadline)) m = await measure(cdp, boss, groups, HIT, deadline);
+  if (await partTopUp(cdp, boss, groups, vols, fits, m, info, log, deadline)) m = await measure(cdp, boss, groups, HIT, deadline);
   info.measure = { maxPlaced: m.maxPlaced, meanPlaced: m.meanPlaced };
   info.floors = floors(boss, m);
   // the reach bounds over the volumes as they stand (ruling C10-N19 (2)); their samples also find the
@@ -1261,6 +1413,12 @@ function freshCalls(boss, largest, vols, circles) {
   if (f.n !== circles.length || f.sig !== sig) throw new Error(`hitshapes ${boss}: the fresh process placed ${f.n} circles (sha1 ${f.sig}), not the tool's ${circles.length} (${sig})`);
   return { us: f.us, p99: f.p99, p999: f.p999, one: f.one };
 }
+// the line hitshapes prints when a boss's near miss is in the fallback band (over NEAR_US, at most its
+// NEAR_US_FALLBACK; ruling C10-N22 (3)), else null
+export function nearLine(boss, near) {
+  const cap = NEAR_US_FALLBACK[boss];
+  return cap && near > NEAR_US && near <= cap ? `hitshapes: ${boss}: a near miss takes ${near.toFixed(2)} us, over ${NEAR_US} and at most ${cap}: C10-N19 (2) fallback: S23 owes the re-test and p99 proof` : null;
+}
 // the cost gates on timing's numbers (A2, C10-N19 (1) and (2), C10-N20 (1), C10-N21 (1)): what fails the run
 export function costFails(boss, tm) {
   const fails = [], nearCap = NEAR_US_FALLBACK[boss] || NEAR_US;
@@ -1342,6 +1500,15 @@ function reportBoss(boss, vols, info, tm, bytes) {
     for (const g of T.margins) L(`${boss} ${g.form} ${g.part}: margin ${g.margin} world units on ${g.bones.join(', ')}; cleared ${g.cells.join('; ')}; lowest precision in the form ${pct(g.prec)}%`);
     for (const c of T.left) L(`${boss} still under the recall floor after the top-up: ${c}`);
   }
+  const PT = info.partTopup;
+  if (!PT) L(`${boss}: no part under the per-part recall floor after the floor top-up: no per-part top-up (ruling C10-N22 (1))`);
+  else {
+    L(`${boss}: per-part top-up (ruling C10-N22 (1)) for ${PT.start.length} part(s) under ${100 * FLOOR_PART.rec}% over their groups: ${PT.start.join(', ')}`);
+    for (const r of PT.tiers) L(`${boss} ${r.form} ${r.id}: per-part denser tier, ${r.added} candidates added to its ${r.had}`);
+    for (const s of PT.added) L(`${boss} ${s.form} ${s.id}: per-part top-up step ${s.step} round ${s.round}${s.tier ? ' (denser tier)' : ''} sphere ${s.ball.join(', ')}, +${s.gain} thick px projected`);
+    for (const g of PT.margins) L(`${boss} ${g.form} ${g.part}: per-part margin ${g.margin} world units on ${g.bones.join(', ')}; the part ${pct(g.rec)}% covered over its groups after it; lowest precision in the form ${pct(g.prec)}%`);
+    for (const c of PT.left) L(`${boss} still under the per-part recall floor after the per-part top-up: ${c}`);
+  }
   for (const [id, [solid, inside]] of Object.entries(info.contain)) L(`${boss} ${id}: ${pct(solid ? inside / solid : 1)}% of ${solid} solid px inside its box's projection`);
   L(`${boss}: ${info.zeroPx} bone-frames drew no solid pixel (allowed, ruling C10-N13 A5)`);
   for (const r of info.floors.rows) L(`${boss} ${r.gk} ${r.part}: ${r.frames} frames; ${pct(r.prec)}% on the boss, ${pct(r.rec)}% covered (thick ${r.T} px)`);
@@ -1405,6 +1572,8 @@ const main = async (argv) => {
       const fails = info.floors.fails.slice();
       if (bytes > CAP_BYTES) fails.push(`${boss}: ${bytes} bytes of volumes (at most ${CAP_BYTES})`);
       fails.push(...costFails(boss, tm));
+      const nl = nearLine(boss, tm.near);
+      if (nl) console.log(nl);
       if (fails.length) throw new Error(`${boss} BLOCKED (ruling C10-N13 section 3):\n  ${fails.join('\n  ')}`);
     }
     if (cdp.errors.length) throw new Error('page errors: ' + cdp.errors.slice(0, 3).join(' | '));

@@ -946,6 +946,11 @@ t('the bone frames are built part by part, as they are asked for', () => {
       const q = poseAt(real, tm), mine = { body: null };
       q.bones = mine;
       assert.ok(q.bones === mine && q.boneFrames('body') === mine, `${boss}: bones set by hand win`);
+      // an unknown part throws however the frames stand, read whole or set by hand (ruling C10-N23 (2))
+      assert.throws(() => q.boneFrames('nobody'), RangeError, `${boss}: an unknown part once bones are set`);
+      const w = poseAt(real, tm);
+      void w.bones;
+      assert.throws(() => w.boneFrames('nobody'), RangeError, `${boss}: an unknown part once bones are read`);
     }
   }
 });

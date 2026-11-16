@@ -181,6 +181,36 @@
 //                 flies), and headR_finBroken (the base form's snapped fin,
 //                 from stage 2; the Overlord's rides body_h2skull). None is
 //                 null in its form but headR_finBroken before stage 2.
+//               Stormwing (cam: its pose's own camera, bossCam's: ox its x,
+//                 oy its ground, D = the camera's (520, or s.camD), mn 0.12,
+//                 kz = 1 / K, K the px a frame unit, R.K; every w null, m =
+//                 K x the camera's turn C.R on the bone's frame Fb, Fb the
+//                 rig's frame of the piece scaled to world units by 1 / K0,
+//                 K0 = K over the pose's depth scale s.scale, swFrames):
+//                 body has body_hull (the hull, the shoulder plates, the
+//                 spine fins, the turbine housing and faces, the collar
+//                 battery, the bay's well; the mega form's jet engines,
+//                 their fans and the core shields ride it), body_neck0-3 and
+//                 body_tail0-5 (stretched by their length over the rest
+//                 pose's; each spike and the ball at the far end ride them,
+//                 the mega form's stabiliser body_tail5), body_tailFin (the
+//                 tail fin, a plate: its plates' frame at the tail's tip,
+//                 bent from stage 2), body_head (eyes, brows, frills and
+//                 horns), body_jaw, body_throat (the open throat, a plate on
+//                 three of its corners, throatFrame; null while the jaw is
+//                 0.05 or less; ruling C10-N22 (1)), body_legL / body_legR (the rig's legN / legF,
+//                 +z the boss's left) thigh, shin, foot (stretched) and toes,
+//                 body_barrel0-4 (stretched; the muzzles ride them),
+//                 body_bayDoorL / body_bayDoorR (null unless the bay is
+//                 open), body_podL / body_podR (the mega form's cannon pods;
+//                 null outside it); per wing (wingL the rig's wingN, wingR
+//                 wingF) upper and fore (stretched; the shoulder, elbow and
+//                 wrist balls, the claw and the mega form's sleeves ride
+//                 them), wingx (the mega form's outer section and its fan;
+//                 null outside it), vane0-4 (plates: the vane's own plane,
+//                 its third column 0, x stretched by the drawn length over
+//                 the rest length, a snapped vane's 0.64; the far wing's
+//                 vane3 null from stage 2) and the nacelle.
 //   parts    one frame per part (PARTS), the C9/C10 contract C10's qaPart
 //             inverts: origin = the part's joint projected as drawn (x01,
 //             y01); rot = the canvas angle (y down, atan2(dy, dx)) of the
@@ -514,6 +544,12 @@ const tailBones = (p, b) => ({ [p + 'seg0']: b, [p + 'seg1']: b, [p + 'seg2']: b
 // the stump while the head flies); the coil's 42 stretched pieces (tube00 at the tail tip)
 const hydraHead = (p, b) => ({ [p + 'skull']: b, [p + 'jaw']: b, [p + 'n0']: b, [p + 'n1']: b, [p + 'n2']: b, [p + 'n3']: b });
 const hydraTubes = () => Object.fromEntries(Array.from({ length: 42 }, (_, j) => ['body_tube' + String(j).padStart(2, '0'), ALL]));
+// Stormwing's: a leg's four pieces; a wing's two arm bones, the mega form's outer section, its five jet
+// vanes (plates) and its elbow nacelle
+const PLATE = { kind: 'plate', forms: 'all' };
+const swLeg = (p) => ({ [p + 'thigh']: ALL, [p + 'shin']: ALL, [p + 'foot']: ALL, [p + 'toes']: ALL });
+const swRun = (p, n, b) => Object.fromEntries(Array.from({ length: n }, (_, i) => [p + i, b]));
+const swWing = (p) => ({ [p + '_upper']: ALL, [p + '_fore']: ALL, [p + '_wingx']: MEGA, ...swRun(p + '_vane', 5, PLATE), [p + '_nacelle']: ALL });
 export const BONES = deepFreeze({
   cratermaw: { body: { body: ALL, body_crown: MEGA, body_dish: MEGA }, armR: armBones('armR'), armL: armBones('armL') },
   scorpion: {
@@ -524,6 +560,14 @@ export const BONES = deepFreeze({
   hydra: {
     body: { body_collar: ALL, ...hydraTubes(), body_halo: MEGA, ...Object.assign({}, ...[0, 1, 2, 6, 7, 8].map((i) => hydraHead('body_h' + i, MEGA))) },
     headL: hydraHead('headL_', ALL), headM: hydraHead('headM_', ALL), headR: { ...hydraHead('headR_', ALL), headR_finBroken: BASE },
+  },
+  stormwing: {
+    body: {
+      body_hull: ALL, ...swRun('body_neck', 4, ALL), body_head: ALL, body_jaw: ALL, body_throat: PLATE, ...swRun('body_tail', 6, ALL), body_tailFin: PLATE,
+      ...swLeg('body_legL'), ...swLeg('body_legR'),
+      ...swRun('body_barrel', 5, ALL), body_bayDoorL: ALL, body_bayDoorR: ALL, body_podL: MEGA, body_podR: MEGA,
+    },
+    wingL: swWing('wingL'), wingR: swWing('wingR'),
   },
 });
 
@@ -713,13 +757,15 @@ export function poseOfArt(bossId, a, size, stage) {
 // part's reach bound (shot-state.js placeSpheres), so a shell far from a part, or from the whole boss,
 // never pays for that part's frames, and a server tests every shell point against a fresh pose.
 // derive's bones(part) answers that part's frames alone, in BONES order. pose.boneFrames(part) (not
-// enumerable: the pose's fields stay the header's) answers them; pose.bones, read whole, holds every
+// enumerable: the pose's fields stay the header's) answers them (a part the boss has not throws a RangeError); pose.bones, read whole, holds every
 // part's, built the first time it is read. Once bones has been read or set, boneFrames answers from
 // it, so a frame changed or replaced there is the frame placed, as before the frames were lazy.
 function lazyBones(pose, parts, build) {
   const memo = new Map();
   let all = null;
   const boneFrames = (part) => {
+    // an unknown part throws however the frames stand (ruling C10-N23 (2))
+    if (!parts.includes(part)) throw new RangeError(`boss-script: no part ${String(part)} (the parts: ${parts.join(', ')})`);
     if (all) return all;
     if (!memo.has(part)) memo.set(part, build(part));
     return memo.get(part);
@@ -3105,12 +3151,37 @@ IMPL.stormwing = (() => {
     return C;
   }
 
-  // ---- the rig (:883-1034): the body frame, the wings (without their vanes), the collar battery ----
+  // ---- the rig (:921-1043), whole but its light and its damage stage: the body frame, the wings with
+  // their vanes and nacelles, the legs, the tail, the neck and the head with its jaw, the collar
+  // battery, the bomb bay ----
   const SIZE = { S: 1, M: 1.15, L: 1.3 };
   const BOSS_S = 4.0, UB = BOSS_S / 2.6;
   const tankU = (w, h) => Math.min(h * 0.08, w * 0.0368);
+  const NECK = {
+    hover: [-1.25, -1.0, -0.7, -0.36], rest: [-1.2, -0.95, -0.62, -0.3], fly: [-0.62, -0.38, -0.18, -0.02],
+    attack: [-1.02, -0.74, -0.38, -0.04], special: [-1.5, -1.32, -1.08, -0.84], move: [-1.12, -0.86, -0.56, -0.24],
+  };
+  const HEADREL = { hover: 0.42, rest: 0.4, fly: 0.12, attack: 0.36, special: 0.04, move: 0.3 };
+  const TAILL = [12, 11, 10, 9, 8, 7.5];
+  const VLEN = [50, 52, 46, 38, 30], VAT = [1, 0.8, 0.58, 0.36, 0.14];
   const Y34 = 0.32;
   const yawOf = (s) => (s.yaw != null ? s.yaw : s.face === -1 ? Math.PI - Y34 : Y34);
+  const mid = (a, b, k) => [lerp(a[0], b[0], k), lerp(a[1], b[1], k)];
+  const add3 = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const scl3 = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+  const crs3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const len3 = (a) => Math.hypot(a[0], a[1], a[2]);
+  const mS3 = (x, y, z) => [x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0];
+  const mCols = (o, ex, ey, ez) => [ex[0], ey[0], ez[0], o[0], ex[1], ey[1], ez[1], o[1], ex[2], ey[2], ez[2], o[2]];
+  // (:303-309) a bone: template x in [0, 1] runs from A to B; template y, z are unit axes round it
+  function mBone(A, B, hint) {
+    const d = sub3(B, A), L = len3(d) || 1e-6, ux = scl3(d, 1 / L);
+    let ey = crs3(hint || [0, 0, 1], ux);
+    if (len3(ey) < 1e-4) ey = crs3([0, 1, 0], ux);
+    ey = nrm3(ey);
+    return mCols(A, d, ey, crs3(ux, ey));
+  }
   function rig(s) {
     const t = s.t || 0, red = !!s.reduced, act = s.act || 'idle', phase = s.phase || 1;
     const u = s.u > 0 ? s.u : 40;
@@ -3122,6 +3193,7 @@ IMPL.stormwing = (() => {
     if (s.legTuck != null) air = Math.max(air, c01(s.legTuck));
     const mo = red ? 0.5 : 1;
     const mode = act === 'special' ? 'special' : fly ? 'fly' : (alt < 2 ? 'rest' : 'hover');
+    const nkey = act === 'special' ? 'special' : fly ? 'fly' : act === 'attack' ? 'attack' : act === 'move' ? 'move' : (alt < 2 ? 'rest' : 'hover');
     const freq = (fly ? 1.05 : 1.35) * (red ? 0.6 : 1);
     const ph = s.wing != null ? ((s.wing % 1) + 1) % 1 : (((t * freq) % 1) + 1) % 1;
     const bob = alt > 1 ? Math.sin(TAU * (ph + 0.2)) * (fly ? 2 : 3) * mo * air : 0;
@@ -3138,22 +3210,79 @@ IMPL.stormwing = (() => {
     const wing = (sh, lag) => {
       const p = (((ph - lag) % 1) + 1) % 1;
       const st0 = p < 0.42 ? sm(p / 0.42) : 1 - sm((p - 0.42) / 0.58), st = 0.5 + (st0 - 0.5) * beatK;
-      let a1, b, phi;
-      if (mode === 'special') { a1 = -1.78 + (red ? 0 : 0.03 * Math.sin(t * 29 + lag * 9)); b = -0.38; phi = 0.52; }
-      else if (mode === 'rest') { a1 = -1.95 + 0.04 * Math.sin(t * 1.3 + lag * 5) * mo; b = -1.55; phi = 0.16; }
+      let a1, b, spr, nac, thrust, phi;
+      if (mode === 'special') { a1 = -1.78 + (red ? 0 : 0.03 * Math.sin(t * 29 + lag * 9)); b = -0.38; spr = 1.12; nac = 2.0; thrust = 0.5; phi = 0.52; }
+      else if (mode === 'rest') { a1 = -1.95 + 0.04 * Math.sin(t * 1.3 + lag * 5) * mo; b = -1.55; spr = 0.5; nac = 2.2; thrust = 0.14; phi = 0.16; }
       else {
         const amp = (fly ? 1 : 0.82) * (red ? 0.6 : 1), k = 0.5 + (st - 0.5) * amp;
         a1 = fly ? lerp(-1.62, -3.0, k) : lerp(-1.78, -2.88, k);
         b = -0.42 + 0.32 * Math.sin(TAU * p) * amp * beatK;
+        spr = lerp(0.6, 1.0, st);
+        nac = fly ? 3.02 : 1.72; thrust = fly ? 1 : 0.85;
         phi = fly ? 0.16 + 0.72 * k : 0.36 + 0.34 * k;
       }
-      if (spread > 0) { a1 = lerp(a1, -1.66, spread); b = lerp(b, 0.02, spread); phi = lerp(phi, 1.0, spread); }
+      if (spread > 0) { a1 = lerp(a1, -1.66, spread); b = lerp(b, 0.02, spread); spr = lerp(spr, 1.25, spread); phi = lerp(phi, 1.0, spread); }
       a1 -= pitch;
       const a2 = a1 + b, E = pt(sh, a1, 24), Wr = pt(E, a2, 30);
-      return { S: sh, E, Wr, a1, a2, phi };
+      const vanes = [];
+      for (let i = 0; i < 5; i++) vanes.push({ root: mid(E, Wr, VAT[i]), ang: a2 + 0.14 - spr * i * 0.36, len: VLEN[i] });
+      return { S: sh, E, Wr, a1, a2, vanes, nacA: nac - (fly ? pitch : 0), thrust, phi };
     };
     R.wingN = wing(B(5, -22), 0);
     R.wingF = wing(B(5, -22), 0.045);
+    // legs: hang in the air, IK-planted on the ground, blended in between
+    const leg = (hb, side) => {
+      const H = B(hb[0], hb[1]);
+      const sw = red ? 0 : 0.07 * Math.sin(t * 1.4 + side * 1.7);
+      const A = fly || air >= 1 ? [2.25, 2.78, 2.98, 2.5] : [1.0 + sw, 2.15 + sw, 1.3 + sw, 0.75];
+      const A2 = [2.25, 2.78, 2.98, 2.5];
+      const tk2 = c01(s.legTuck || 0);
+      const ap = A.map((a, i) => lerp(a, A2[i], tk2) - pitch * 0.6);
+      let Kn = pt(H, ap[0], 20), Hk = pt(Kn, ap[1], 19), Bl = pt(Hk, ap[2], 12), toe = ap[3];
+      if (air < 1) {
+        const hx = H[0] + (side ? -9 : 1);
+        const hockT = [hx - 2, -13], ballT = [hx + 3, -2.4];
+        const dx = hockT[0] - H[0], dy = hockT[1] - H[1];
+        const d = clamp(Math.hypot(dx, dy), 2, 38.9), a = Math.atan2(dy, dx);
+        const ca = clamp((400 + d * d - 361) / (40 * d), -1, 1);
+        const knP = pt(H, a - Math.acos(ca), 20);
+        const hkP = pt(knP, Math.atan2(hockT[1] - knP[1], hockT[0] - knP[0]), 19);
+        Kn = mid(knP, Kn, air); Hk = mid(hkP, Hk, air); Bl = mid(ballT, Bl, air); toe = lerp(0.02, toe, air);
+      }
+      return { H, Kn, Hk, Bl, toe };
+    };
+    R.legN = leg([4, 13], 0);
+    R.legF = leg([-4, 12], 1);
+    // tail: curls (tailCurl), sways through depth, never under the ground
+    {
+      const base = B(-34, 2);
+      let ang = (fly ? 3.04 : mode === 'rest' ? 2.42 : 2.6) - pitch, psi = 0;
+      const curl = fly ? [0.01, 0.01, 0, -0.01, -0.02, -0.02] : mode === 'rest' ? [0.1, 0.15, 0.2, 0.25, 0.25, 0.2] : [-0.04, 0.02, 0.1, 0.15, 0.2, 0.2];
+      const tc = s.tailCurl || 0, P = [[base[0], base[1], 0]];
+      for (let i = 0; i < 6; i++) {
+        ang += curl[i] + mo * (fly ? 0.07 : 0.09) * Math.sin(t * (fly ? 3 : 1.6) - i * 0.7) + tc * 0.2;
+        psi += (red ? 0.02 : 0.06 * Math.sin(t * 1.25 - i * 0.55)) + (s.tailYaw || 0) / 6;
+        const q = P[i], L = TAILL[i];
+        const n = [q[0] + Math.cos(ang) * Math.cos(psi) * L, q[1] + Math.sin(ang) * L, q[2] + Math.cos(ang) * Math.sin(psi) * L];
+        if (n[1] > -1.6) n[1] = -1.6;
+        P.push(n);
+      }
+      R.tail = P;
+    }
+    // neck + head (the head leads a turn: headYaw)
+    {
+      const NA = NECK[nkey].map((a, i) => a - pitch + mo * 0.05 * Math.sin(t * 1.3 + i * 0.5) + (s.neckBend || 0) * ((i + 1) / 4));
+      const hy = s.headYaw || 0, b0 = B(30, -18), N = [[b0[0], b0[1], 0]];
+      for (let i = 0; i < 4; i++) {
+        const ps = (hy * (i + 1)) / 6, q = N[i], a = NA[i];
+        N.push([q[0] + Math.cos(a) * Math.cos(ps) * 9.5, q[1] + Math.sin(a) * 9.5, q[2] + Math.cos(a) * Math.sin(ps) * 9.5]);
+      }
+      R.neck = N;
+      const ha = NA[3] + HEADREL[nkey] + (s.headAim || 0);
+      R.Mh = mmm(mT3(N[4][0], N[4][1], N[4][2]), mRy(hy), mRz(ha), mS3(0.92, 0.92, 0.92));
+      const jaw0 = { special: 0.62, attack: 0.46, fly: 0.12, move: 0.16 }[act] || 0.06;
+      R.jaw = s.jaw != null ? s.jaw : jaw0 + (red ? 0 : 0.03 * Math.sin(t * 0.9));
+    }
     // collar battery (Broadside): five barrels fanned from the chest, side by side in depth
     {
       const pv = B(36, -6);
@@ -3163,19 +3292,87 @@ IMPL.stormwing = (() => {
         const a = s.barrels && s.barrels[i] != null ? s.barrels[i] : base + (i - 2) * 0.21;
         const rc = s.recoil ? c01(s.recoil[i] != null ? s.recoil[i] : s.recoil) : 0;
         const p0 = pt(pv, a, 4), p1 = pt(pv, a, 19.5 - rc * 5), z = (i - 2) * 3;
-        R.barrels.push({ p0: [p0[0], p0[1], z], p1: [p1[0], p1[1], z] });
+        R.barrels.push({ a, p0: [p0[0], p0[1], z], p1: [p1[0], p1[1], z], rc, d: [Math.cos(a), Math.sin(a), 0] });
       }
     }
+    R.bay = c01(s.bay || 0);
     return R;
+  }
+  // The bone frames (the header; the module's qaFrames builds the same): Fb, bone-local world units to
+  // frame units, for every bone, null where the module draws none of it. A rigid bone's frame is the
+  // piece's own scaled by 1 / K0 (K0 = K / s.scale, frame units to world units at the form's size); a
+  // stretched one's (a neck, tail, leg or barrel piece, an arm bone: mBone from its first point to its
+  // last) scales x by 1 / (L0 K0) as well, L0 its rest length (the barrel's 15.5 with no recoil); a jet
+  // vane is a plate: its template's frame (Mv, with the broken vane's shorter length) with x by 1 / (len
+  // K0), y by 1 / K0 and z by 0
+  const sc3 = (M, kx, ky, kz) => mm(M, mS3(kx, ky, kz));
+  // the open throat's frame (ruling C10-N22 (1); the module's throatFrame): a plate on three of its corners,
+  // the snout's two (head template [3, 4] and [36, 2.6]) and the jaw's tip ([30, -1] on the jaw, which turns by
+  // the jaw about [2, 5]), each held where it stands at the special's jaw (THROAT_JAW): A, an affine map of the
+  // head's plane with A(r_i) = c_i, then the head's frame Mh, x and y by kh and z by 0; the fourth corner (the
+  // jaw's root) moves in it
+  const THROAT_JAW = 0.62;
+  function throatFrame(Mh, jaw, kh) {
+    const tip = (J) => [2 + 30 * Math.cos(J) + Math.sin(J), 5 + 30 * Math.sin(J) - Math.cos(J)];
+    const r0 = [3, 4], r1 = [36, 2.6], r2 = tip(THROAT_JAW), c2 = tip(jaw);
+    // A's linear part [r1 - r0, c2 - r0] inv([r1 - r0, r2 - r0]); A(r0) = r0
+    const ax = r1[0] - r0[0], ay = r1[1] - r0[1], bx = r2[0] - r0[0], by = r2[1] - r0[1], cx = c2[0] - r0[0], cy = c2[1] - r0[1];
+    const det = ax * by - bx * ay, i00 = by / det, i01 = -bx / det, i10 = -ay / det, i11 = ax / det;
+    const L00 = ax * i00 + cx * i10, L01 = ax * i01 + cx * i11, L10 = ay * i00 + cy * i10, L11 = ay * i01 + cy * i11;
+    const A = [L00, L01, 0, r0[0] - L00 * r0[0] - L01 * r0[1], L10, L11, 0, r0[1] - L10 * r0[0] - L11 * r0[1], 0, 0, 1, 0];
+    return sc3(mm(Mh, A), kh, kh, 0);
+  }
+  function swFrames(R, mega, stage, K0) {
+    const k = 1 / K0, F = {}, Mb3 = R.Mb3, kh = k / 0.92;
+    const rigid = (M) => sc3(M, k, k, k), str = (M, L0) => sc3(M, k / L0, k, k);
+    F.body_hull = rigid(Mb3);
+    for (let i = 0; i < 4; i++) F['body_neck' + i] = str(mBone(R.neck[i], R.neck[i + 1], [0, 0, 1]), 9.5);
+    F.body_head = sc3(R.Mh, kh, kh, kh);
+    F.body_jaw = sc3(mmm(R.Mh, mT3(2, 5, 0), mRz(R.jaw)), kh, kh, kh);
+    F.body_throat = R.jaw > 0.05 ? throatFrame(R.Mh, R.jaw, kh) : null;
+    for (let i = 0; i < 6; i++) F['body_tail' + i] = str(mBone(R.tail[i], R.tail[i + 1], [0, 0, 1]), TAILL[i]);
+    {
+      // the tail fin (the module's buildBoss): its plates' frame at the tail's tip, bent from stage 2
+      const a = R.tail[5], b = R.tail[6], ux = nrm3(sub3(b, a)), ey = nrm3(crs3([0, 0, 1], ux));
+      let M = mCols(b, ux, ey, crs3(ux, ey));
+      if (stage >= 2) M = mm(M, mRx(0.55));
+      F.body_tailFin = sc3(M, k, k, 0);
+    }
+    for (const [Lg, sgn, id] of [[R.legN, 1, 'body_legL'], [R.legF, -1, 'body_legR']]) {
+      const z0 = sgn * 9, zk = sgn * 10.5;
+      const H = [Lg.H[0], Lg.H[1], z0], Kn = [Lg.Kn[0], Lg.Kn[1], zk], Hk = [Lg.Hk[0], Lg.Hk[1], zk], Bl = [Lg.Bl[0], Lg.Bl[1], zk];
+      F[id + 'thigh'] = str(mBone(H, Kn, [0, 0, 1]), 20);
+      F[id + 'shin'] = str(mBone(Kn, Hk, [0, 0, 1]), 19);
+      F[id + 'foot'] = str(mBone(Hk, Bl, [0, 0, 1]), 12);
+      F[id + 'toes'] = rigid(mm(mT3(Bl[0], Bl[1], Bl[2]), mRz(Lg.toe)));
+    }
+    for (let i = 0; i < 5; i++) { const b = R.barrels[i]; F['body_barrel' + i] = str(mBone(b.p0, b.p1, [0, 0, 1]), 15.5); }
+    for (const [sgn, id] of [[1, 'body_bayDoorL'], [-1, 'body_bayDoorR']]) F[id] = R.bay > 0.01 ? rigid(mmm(Mb3, mT3(-14, 17.6, sgn * 5.2), mRx(-sgn * (Math.PI / 2) + sgn * R.bay * 1.25))) : null;
+    const pa = R.s.podAim == null ? 0.32 : R.s.podAim;
+    for (const [sgn, id] of [[1, 'body_podL'], [-1, 'body_podR']]) F[id] = mega ? rigid(mmm(Mb3, mT3(24, 11, sgn * 22.5), mRz(pa))) : null;
+    for (const [W, sgn, p] of [[R.wingN, 1, 'wingL'], [R.wingF, -1, 'wingR']]) {
+      const P = wingPlane(W, sgn), Mw = P.Mw, nOut = dr3(Mw, [0, 0, sgn]);
+      F[p + '_upper'] = str(mBone(P.S3, P.E3, nOut), Math.sqrt(576.25));
+      F[p + '_fore'] = str(mBone(P.E3, P.Wr3, nOut), 30);
+      F[p + '_wingx'] = mega ? rigid(mmm(Mw, mT3(W.Wr[0] - W.S[0], W.Wr[1] - W.S[1], sgn * 0.5), mRz(W.a2))) : null;
+      for (let i = 0; i < 5; i++) {
+        const v = W.vanes[i], broke = (stage >= 1 && sgn > 0 && i === 2) || (stage >= 3 && sgn > 0 && i === 4);
+        F[p + '_vane' + i] = stage >= 2 && sgn < 0 && i === 3 ? null
+          : sc3(mmm(Mw, mT3(v.root[0] - W.S[0], v.root[1] - W.S[1], -sgn * (0.9 + i * 0.85)), mRz(v.ang), mS3(v.len * (broke ? 0.64 : 1), 1, 1)), k / v.len, k, 0);
+      }
+      const Ec = add3(P.E3, scl3(nOut, 4.2));
+      F[p + '_nacelle'] = rigid(mm(mT3(Ec[0], Ec[1], Ec[2]), mRz(W.nacA)));
+    }
+    return F;
   }
   // bossCam (:1442-1450), its dim, light and seam left to the shading
   const bossCam = (R, s) => cam3({ ox: s.x || 0, oy: s.groundY || 0, K: R.K, D: s.camD, yaw: R.yaw, roll: s.roll || 0, pivot: [0, R.hipY, 0], elev: s.elev, camYaw: s.camYaw || 0 });
-  // the wing-plane frame (:1715-1721): the shoulder S3 and the wrist Wr3
+  // the wing-plane frame (:1726-1731): the shoulder S3, the elbow E3, the wrist Wr3, the plane's Mw
   function wingPlane(W, sgn) {
     const a = -sgn * W.phi, S3 = [W.S[0], W.S[1], sgn * 13];
     const Mw = mm(mT3(S3[0], S3[1], S3[2]), mRx(a));
     const inP = (p, dz) => ap3(Mw, [p[0] - W.S[0], p[1] - W.S[1], dz || 0]);
-    return { S3, Wr3: inP(W.Wr, sgn * 0.5) };
+    return { S3, Mw, E3: inP(W.E, sgn * 0.5), Wr3: inP(W.Wr, sgn * 0.5) };
   }
   // the mega's pose extras (:1821-1824): wings a little spread, legs tucked, twice size S
   const megaS = (s) => Object.assign({ sizeK: 2, legTuck: 1, spread: 0.32 }, s, { alt: s.alt != null ? s.alt : 0.55 });
@@ -3647,15 +3844,32 @@ IMPL.stormwing = (() => {
     const zf = C.dir(dr3(R.Mb3, [0, 0, 1]))[2];
     return { s, R, C, zf, sgn: zf >= 0 ? 1 : -1 };
   }
-  function derive(a) {
+  function derive(a, stage) {
     const { s, R, C, sgn } = placed(a), depth = s.scale || 1;
     const frame = (j, b) => { const p = C.P(j), q = C.P(b); return { x01: p.x / FW, y01: p.y / FH, rot: Math.atan2(q.y - p.y, q.x - p.x), scale: p.s * depth }; };
     const body = frame([0, R.hipY, 0], ap3(R.Mb3, [0, -1, 0]));
     const wing = (g) => { const P = wingPlane(g > 0 ? R.wingN : R.wingF, g); return frame(P.S3, P.Wr3); };
+    // the bones (the header): each part's frames, built when first asked for, m = K (C.R Fb)
+    const K = R.K, mega = !!a.mega;
+    let F = null;
+    const bones = (part) => {
+      if (!Object.prototype.hasOwnProperty.call(BONES.stormwing, part)) throw new RangeError(`boss-script: stormwing has no part ${String(part)}`);
+      if (!F) F = swFrames(R, mega, stage, K / depth);
+      const out = {};
+      for (const id of Object.keys(BONES.stormwing[part])) {
+        const Fb = F[id];
+        if (!Fb) { out[id] = null; continue; }
+        const m = mm(C.R, Fb);
+        for (let i = 0; i < 12; i++) m[i] *= K;
+        out[id] = { m, w: null };
+      }
+      return out;
+    };
     return {
       x01: body.x01, y01: body.y01, r01: (BOSS_S * (a.mega ? 2 : SIZE[a.size]) * U) / 2 / FH, facing: sgn, plane: 'play', hidden: false,
       parts: { body, wingL: wing(1), wingR: wing(-1) },
       key: (a.mega ? 'mega-' : '') + (a.act || 'idle') + (sgn < 0 ? '-l' : '-r'),
+      bones, cam: { ox: s.x, oy: s.groundY, D: C.D, mn: 0.12, kz: 1 / K }, clip: null,
     };
   }
   // The weak spot: the chest turbine on the flank toward the viewer (bossInfo :1454-1462), its circle

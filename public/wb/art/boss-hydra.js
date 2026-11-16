@@ -3105,7 +3105,7 @@
     sc.tanks = T;
     const grids = [[2.4, 3.9, 5.5, 1], [8.0, 9.5, 11.1, -1]];
     sc.calls = grids.map((gd) => ({ a: gd[0], b: gd[2], text: 'LASER GRID', sub: 'every beam shows a red line first' }));
-    const sideIdx = [0, 1, 2, 3, 5, 6, 7, 8];
+    const sideIdx = GRID_SIDE;                         // the Laser Grid's eight side heads (one list, gridBeams')
     const beamX = (gi, j, tl) => {
       const gd = grids[gi], f = ease((tl - gd[1]) / (gd[2] - gd[1])), left = j < 4;
       const lane = j % 4;
