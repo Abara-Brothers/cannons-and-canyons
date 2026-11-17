@@ -23,8 +23,10 @@
 // their projectiles is drawn along its plain ballistic arc (game-core's own
 // flight with the arena's gravity and the wells, over open sky, with no
 // ground and no interceptor in the way), cut at the server's end, which
-// saves the interceptor's work on a slow phone. Your own shells are always
-// flown in full: the follow camera and your own detonations ride on them.
+// saves the interceptor's work on a slow phone. A split shell's bomblets are
+// drawn only from where the server opened it (see arcFlight). Your own
+// shells are always flown in full: the follow camera and your own
+// detonations ride on them.
 //
 // What this file must never do: decide that a shell hit anything, deal
 // damage, or dig the world (wb-world.js digs only from impact frames); write
@@ -90,16 +92,51 @@ const openSky = () => OPEN || (OPEN = new Int16Array(WB_W + 1).fill(32767));
 // and the wells but no interceptor: its start offset (game-core's delay) and
 // its path. Up to the end the server gives it, each sub-shot's path is the
 // server's own (ground and the interceptor only ever stop a shell, they
-// never bend it); a split's bomblets follow from where the shell topped
-// out. Bomblets that open on a contact, and an Air Strike's bombs (which
-// need the beacon to land), are not among them: on Low they are not drawn.
-function arcFlight(m, gm, wells) {
+// never bend it).
+//
+// Why a split needs `open`: game-core opens a split shell's bomblets where
+// the shell stopped, and makes a different set at its apex than on a contact
+// before it (game-core.js simulateShot, w.split). Open sky always reaches the
+// apex, so its bomblets are wrong for a shell the server opened on the boss
+// or the ground on its way up. `open` is the server's end of projectile 0,
+// {endX, endY, endIndex, end}. Where the server burst (or lost) the shell on
+// a point, the arc is told the same on that point, and game-core opens the
+// server's own bomblets there, point for point. A bomblet is drawn only when
+// the shell ended on the server's point number, at the server's point and in
+// the server's way, so the bomblet starts on the point after it, where the
+// server's does. Otherwise it has no path and is not drawn, but its impact
+// and hazard still come. That covers a shell the server opened on the ground
+// before its apex, which open sky cannot copy (the ground stops it between
+// two points), and a shot with no end for its shell.
+// An Air Strike's bombs, which need the beacon to land, are not drawn on Low
+// either.
+function arcFlight(m, gm, wells, open = null) {
+  const W = WEAPON_BY_ID[m.w];
+  const split = !!(W && W.split);
+  const E0 = open ? open.endIndex : -1;
+  const said = open && (open.end === 'burst' || open.end === 'vanish') ? open.end : null;
   const res = simulateShot({
     terrain: openSky(), guard: null, tanks: [{ x: m.x, y: m.y, scale: 1, facing: m.f, alive: false }],
     gravityMul: gm, wells: wells || [], bounds: { w: WB_W, h: WB_H },
+    // Only a split's shell is ever told. With an interceptor game-core also
+    // writes each projectile's end, read below.
+    intercept: split ? (x, y, i, p) => (p === 0 && i === E0 ? said : null) : undefined,
   }, shotOf(m));
-  return res.projectiles.map((q) => ({ offset: q.delay || 0, path: q.path, det: null, contact: null, simEnd: null }));
+  const out = res.projectiles.map((q) => ({ offset: q.delay || 0, path: q.path, det: null, contact: null, simEnd: null }));
+  if (split) {
+    const q0 = res.projectiles[0], at = q0.path[q0.path.length - 1];
+    const same = !!open && at[0] === open.endX && at[1] === open.endY && q0.end === open.end;
+    for (let k = 1; k < out.length; k++) {
+      if (same && out[k].offset === E0 + 1) continue;
+      out[k].offset = null;
+      out[k].path = null;
+    }
+  }
+  return out;
 }
+// The server's end of a shot's projectile 0, from a shot frame's
+// [endX, endY, endIndex, end], or null when the frame has none for it.
+const openOf = (e) => (Array.isArray(e) && Number.isInteger(e[2]) && e[2] >= 0 ? { endX: e[0], endY: e[1], endIndex: e[2], end: e[3] } : null);
 
 // The plain arc of a shot's first projectile, points 0 to endIndex: game-core's
 // flight step with the arena's gravity (gravityMul, the Lunar Rim's 0.42)
@@ -146,7 +183,8 @@ function hazardByRole(w, k) {
 // each projectile k {offset, path, det, contact, simEnd, endIndex, endX,
 // endY, end, impacted, dropped}: its start offset, path, detonation and what
 // the interceptor stopped it on in the client's own flight (offset and path
-// null when the client's flight lacks a projectile the server has), the
+// null when the client's flight lacks a projectile the server has, or when
+// a plain-arc bomblet's shell did not open where the server's did), the
 // server's end (endIndex null and dropped when the server's flight lacks one
 // the client's has), and whether it has landed or been dropped by a re-test.
 export function createShells({ world, fight, sim, shotState, youH, onFault = null } = {}) {
@@ -255,7 +293,7 @@ export function createShells({ world, fight, sim, shotState, youH, onFault = nul
         ground = groundNow();
         try { flight = fly(m, ground, wells, null); } catch (e) { fault(e, m); }
       }
-      if (!flight) { flown = false; ground = null; flight = arcFlight(m, gravityMul(world.arenaId), wells); }
+      if (!flight) { flown = false; ground = null; flight = arcFlight(m, gravityMul(world.arenaId), wells, openOf(m.ends[0])); }
       const proj = [];
       for (let k = 0; k < Math.max(flight.length, m.ends.length); k++) {
         const P = blank(flight[k]);
@@ -287,6 +325,13 @@ export function createShells({ world, fight, sim, shotState, youH, onFault = nul
       let next = null;
       if (sh.flown) {
         try { next = fly(sh.frame, sh.ground, sh.wells, sh.proj); } catch (e) { fault(e, m); }
+      } else if (WEAPON_BY_ID[sh.w] && WEAPON_BY_ID[sh.w].split) {
+        // A split drawn as plain arcs: its bomblets follow from where its
+        // shell now ends (a landed shell's end is final), so the arcs are
+        // built again from that end, and its bomblets re-checked against it.
+        const P0 = sh.proj[0], e0 = named.get(0);
+        const open = e0 && !P0.impacted ? openOf([e0[1], e0[2], e0[3], e0[4]]) : openOf([P0.endX, P0.endY, P0.endIndex, P0.end]);
+        next = arcFlight(sh.frame, gravityMul(world.arenaId), sh.wells, open);
       }
       let n = sh.proj.length;
       if (next) n = Math.max(n, next.length);

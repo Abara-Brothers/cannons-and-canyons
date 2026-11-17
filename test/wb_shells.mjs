@@ -8,7 +8,8 @@
 // client draws to that flight, point for point, at the server time the frames
 // say. The first ten cases are the plan's own; the three after them pin what a
 // re-test must keep as the server keeps it (the ground the shot was fired
-// over, the answers already shown) and a flight that throws.
+// over, the answers already shown) and a flight that throws; the last two pin
+// where Low draws a split's bomblets (only from where the server opened it).
 import assert from 'node:assert/strict';
 import { createShells, arcPath } from '../public/wb/wb-shells.js';
 import { createFight, applyFrame, minionsAt } from '../public/wb/wb-state.js';
@@ -17,7 +18,7 @@ import { shotState, wellsAt, pointTime } from '../public/wb/shot-state.js';
 import { poseAt, weakSpotAt } from '../public/wb/boss-script.js';
 import { HIT } from '../public/wb/hit-volumes.js';
 import { laneX, gravityMul } from '../public/wb/arena-ground.js';
-import { MINIONS, PLAYBACK_HZ } from '../public/wb/wb-const.js';
+import { MINIONS, PLAYBACK_HZ, WB_W, WB_H } from '../public/wb/wb-const.js';
 import { simulateShot, WEAPON_BY_ID } from '../public/game-core.js';
 import { SERVER0, handle, snapFrame, shotFrame, reendFrame, impactFrame, atkFrame, minionFrame, tickFrame } from './fixtures/wb-frames.mjs';
 
@@ -328,6 +329,115 @@ t('a flight that throws is drawn along its plain arc', () => {
   sh.onReend(reendFrame({ id: 1, gen: 1, ends: [[0, arc[100][0], arc[100][1], 100, 'burst']] }));
   assert.equal(ptAt(sh, SERVER0, 101), null);
   assert.equal(faults.length, 1);
+});
+
+// Every projectile of shot `id` drawn on every frame exactly where the
+// server's flight `proj` has it, and on no other frame.
+function drawsAsServer(sh, id, proj, label, from = 0) {
+  for (let k = from; k < proj.length; k++) {
+    const q = proj[k], d = q.delay || 0;
+    for (let i = 0; i <= d + q.endIndex + 3; i++) {
+      const j = i - d;
+      assert.deepEqual(ptAt(sh, SERVER0, i, id, k), j >= 0 && j <= q.endIndex ? q.path[j] : null, `${label}: projectile ${k} on frame ${i}`);
+    }
+  }
+}
+const noneDrawn = (sh, id, ks, label) => {
+  for (const k of ks) for (let i = 0; i <= 400; i++) assert.equal(ptAt(sh, SERVER0, i, id, k), null, `${label}: bomblet ${k} on frame ${i}`);
+};
+// Shot o's apex over open sky in the fight's gravity: the last point of its arc.
+const apexOf = (f, o) => arcPath(o, gravityMul(f.arenaId), [], 100000).length - 1;
+
+t("Low: another player's Cluster that bursts on the boss before its apex opens its bomblets where the server's did", () => {
+  const f = mk();
+  let calls = 0;
+  const sh = shellsOf(f, { sim: (st, s) => { calls++; return simulateShot(st, s); } });
+  sh.setDetail(0);
+  const { frame, proj } = fire(f, { id: 2, h: P2, w: 'cluster', a: 525, p: 30 });
+  const E = proj[0].endIndex, P = proj[0].path;
+  assert.ok(proj[0].end === 'burst' && E < apexOf(f, frame), `the server bursts it on point ${E}, before its apex on ${apexOf(f, frame)}`);
+  assert.equal(proj.length, 1 + WEAPON_BY_ID.cluster.split.count);
+  for (let k = 1; k < proj.length; k++) assert.ok(proj[k].delay === E + 1 && proj[k].end === 'burst' && proj[k].endIndex >= 40, `bomblet ${k} opens there and flies ${proj[k].endIndex} points`);
+  sh.onShot(frame);
+  assert.equal(calls, 0, 'not flown');
+  drawsAsServer(sh, 2, proj, 'opened on the boss');
+  // The boss moves into its way sooner: the server re-ends the shell on
+  // point 60, and its bomblets open there. Game-core opens contact bomblets
+  // 30 units above the burst point.
+  const sky = simulateShot({
+    terrain: new Int16Array(WB_W + 1).fill(32767), guard: null, tanks: [{ x: frame.x, y: frame.y, scale: 1, facing: 1, alive: false }],
+    gravityMul: gravityMul(f.arenaId), wells: [], bounds: { w: WB_W, h: WB_H },
+    intercept: (x, y, i, p) => (p === 0 && i === 60 ? 'burst' : null),
+  }, { by: 0, weapon: 'cluster', angle: frame.a / 10, power: frame.p, dir: 1 }).projectiles;
+  assert.equal(sky.length, proj.length);
+  const now = [{ delay: 0, path: P, endIndex: 60 }];
+  const ends = [[0, P[60][0], P[60][1], 60, 'burst']];
+  for (let k = 1; k < sky.length; k++) {
+    assert.ok(sky[k].delay === 61 && sky[k].path[0][0] === P[60][0] && sky[k].path[0][1] === Math.round((P[60][1] - 30) * 10) / 10, `new bomblet ${k} starts above point 60`);
+    now.push({ delay: 61, path: sky[k].path, endIndex: 20 });
+    ends.push([k, sky[k].path[20][0], sky[k].path[20][1], 20, 'burst']);
+  }
+  sh.onReend(reendFrame({ id: 2, gen: 1, ends }));
+  drawsAsServer(sh, 2, now, 'opened sooner');
+  // Then lost down a roof gap on point 50: the server drops its bomblets
+  // and names only the shell, so the shot is done when the shell lands.
+  sh.onReend(reendFrame({ id: 2, gen: 2, ends: [[0, P[50][0], P[50][1], 50, 'vanish']] }));
+  drawsAsServer(sh, 2, [{ delay: 0, path: P, endIndex: 50 }], 'lost');
+  noneDrawn(sh, 2, [1, 2, 3, 4, 5], 'lost');
+  assert.deepEqual(sh.onImpact(impactFrame({ id: 2, k: 0, by: P2 })), { done: true, hz: null });
+  assert.equal(calls, 0, 'and never flown');
+});
+
+t("Low: a split's bomblets are drawn only from where the server opened its shell", () => {
+  const f = mk(), sh = shellsOf(f);
+  sh.setDetail(0);
+  // Opened on the ground on its way up: open sky cannot copy where the
+  // ground stopped it, so its bomblets are not drawn, and still land.
+  const g = fire(f, { id: 2, h: P2, w: 'cluster', a: 0, p: 100 });
+  assert.ok(g.proj[0].end === 'ground' && g.proj[0].endIndex < apexOf(f, g.frame) && g.proj.length === 6, 'a ground contact before the apex');
+  sh.onShot(g.frame);
+  noneDrawn(sh, 2, [1, 2, 3, 4, 5], 'ground');
+  for (let k = 1; k < 6; k++) assert.equal(sh.onImpact(impactFrame({ id: 2, k, by: P2, crater: [0, 0, 20, 'crater'] })).done, false, `bomblet ${k} lands`);
+  assert.equal(sh.onImpact(impactFrame({ id: 2, k: 0, by: P2 })).done, true);
+  // Opened at its apex: the arc's own bomblets are the server's.
+  const a = fire(f, { id: 3, h: P2, w: 'cluster', a: 50, p: 60 });
+  assert.ok(a.proj[0].endIndex === apexOf(f, a.frame) && a.proj.slice(1).every((q) => q.end === 'burst'), 'an apex opening, every bomblet bursting in the air');
+  sh.onShot(a.frame);
+  drawsAsServer(sh, 3, a.proj, 'apex');
+  // A landed shell's end is final: a reend that names it moves no bomblet.
+  assert.equal(sh.onImpact(impactFrame({ id: 3, k: 0, by: P2 })).done, false);
+  const A = a.proj[0].path;
+  sh.onReend(reendFrame({ id: 3, gen: 1, ends: [[0, A[10][0], A[10][1], 10, 'burst']] }));
+  drawsAsServer(sh, 3, a.proj, 'landed', 1);
+  // The same frame with the shell's end changed one way at a time: no bomblet.
+  const e0 = a.frame.ends[0];
+  for (const [how, bad] of [['point number', [e0[0], e0[1], e0[2] + 1, e0[3]]], ['point', [e0[0] + 0.1, e0[1], e0[2], e0[3]]], ['way', [e0[0], e0[1], e0[2], 'ground']]]) {
+    const s2 = shellsOf(f);
+    s2.setDetail(0);
+    s2.onShot({ ...a.frame, ends: [bad, ...a.frame.ends.slice(1)] });
+    noneDrawn(s2, 3, [1, 2, 3, 4, 5], `another ${how}`);
+  }
+  // Only a split is told where its shell opened: each Rocket Volley shell is
+  // drawn along its own arc, and an Air Strike's bombs (they need the beacon
+  // to land) are not drawn on Low, even under a beacon burst on the boss.
+  const v = fire(f, { id: 5, h: P2, w: 'volley', a: 450, p: 40 });
+  sh.onShot(v.frame);
+  for (let k = 0; k < v.proj.length; k++) assert.deepEqual(ptAt(sh, SERVER0, 5, 5, k), v.proj[k].path[5], `volley shell ${k}`);
+  const as = fire(f, { id: 6, h: P2, w: 'airstrike', a: 525, p: 30 });
+  assert.ok(as.proj[0].end === 'burst' && as.proj.length === 6, 'a beacon burst on the boss, and its five bombs');
+  sh.onShot(as.frame);
+  noneDrawn(sh, 6, [1, 2, 3, 4, 5], 'air strike');
+  // Your own Cluster whose flight threw is drawn as arcs too: its unseen
+  // bomblets keep the follow until they land.
+  const own = shellsOf(f, { sim: () => { throw new RangeError('shot-state hitBoss: no frame'); } });
+  const m = fire(f, { id: 4, w: 'cluster', a: 0, p: 100 });
+  own.onShot(m.frame);
+  noneDrawn(own, 4, [1, 2, 3, 4, 5], 'yours');
+  for (let k = 0; k < m.proj.length; k++) {
+    assert.equal(own.ownBox(tAt(SERVER0, 1000)).done, false, `not done before bomblet ${k} lands`);
+    own.onImpact(impactFrame({ id: 4, k, crater: [0, 0, 20, 'crater'] }));
+  }
+  assert.equal(own.ownBox(tAt(SERVER0, 1000)).done, true);
 });
 
 if (failed) { console.error(`${failed} FAILED`); process.exit(1); }
