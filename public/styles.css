@@ -3483,7 +3483,10 @@ body.reduce-motion #bay .bcard::after,body.reduce-motion #bay .mbi::after,body.r
 .wbf .fire-btn .cdr .bg { stroke: rgba(255,201,74,.18); }
 .wbf .fire-btn .cdr .fg { stroke: #ffc94a; stroke-linecap: butt; }
 .wbf .fire-btn:not(.cool) .cdr { opacity: 0; }
-.wbf .fire-btn.cool:disabled { filter: none; }
+/* the match's whole-button :disabled filter ("not your turn") is not the
+   fight's look: reloading and off (PAUSED, destroyed) are dimmed once, by the
+   approved face filters below, never twice */
+.wbf .fire-btn.cool:disabled, .wbf .fire-btn.off:disabled { filter: none; }
 .wbf .fire-btn.cool .fb-face, .wbf .fire-btn.cool .fb-sheen, .wbf .fire-btn.cool .fb-skirt,
 .wbf .fire-btn.off .fb-face, .wbf .fire-btn.off .fb-sheen, .wbf .fire-btn.off .fb-skirt { filter: grayscale(.6) brightness(.55); }
 .wbf .fire-btn.cool .fb-label { color: #ffc94a; font-size: calc(var(--fs) * .22); top: 33%; letter-spacing: .02em; text-shadow: 0 calc(1 * var(--u)) calc(4 * var(--u)) rgba(20,10,0,.95); }

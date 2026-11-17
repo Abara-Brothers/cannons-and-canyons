@@ -1827,6 +1827,76 @@ if (want('c14')) {
       assert.deepEqual({ dead: r.c.dead, shown: r.c.shown, off: r.c.off }, { dead: false, shown: false, off: false });
     });
 
+    await t("c14 FIRE's off cap is dimmed once, as approved", async () => {
+      // The match's own `.fire-btn:disabled` filter (grayscale .55, brightness
+      // .62: "not your turn") must not land on a fight's off cap, PAUSED in the
+      // merge and FIRE while destroyed. The approved off look is the face's own
+      // filters, the grey word and the .22 band, and the approved screen has no
+      // :disabled FIRE rule (spec 6.8, "as on the approved screen"); that filter
+      // on top took the word to about 2.5:1. Read on rendered pixels at the
+      // word's centre, in real frames (a screenshot needs one): the face with
+      // the word hidden, then the word's own colour as a solid block, each
+      // through every filter above it. The approved look itself measures about
+      // 4.1:1 there (#8f9bc4 over the face between its 28% and 64% stops), so
+      // the floor is 4:1, not 6.11's 4.5:1 for grey controls: raising it needs
+      // a lighter approved grey, which is the owner's call (C14 fix 1 report).
+      const FLOOR = 4;
+      const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+      const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+      const frame = () => cdp.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+      // the mean of the device pixels under one CSS pixel at (x, y)
+      const pixel = async (x, y) => {
+        const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', clip: { x: x - 0.5, y: y - 0.5, width: 1, height: 1, scale: 1 } });
+        return cdp.ev(`new Promise((res, rej) => { const im = new Image();
+          im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const g = c.getContext('2d'); g.drawImage(im, 0, 0);
+            const d = g.getImageData(0, 0, c.width, c.height).data, s = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) s[k] += d[i + k];
+            res(s.map((v) => v / (d.length / 4))); };
+          im.onerror = () => rej(new Error('the screenshot did not decode')); im.src = 'data:image/png;base64,${data}'; })`);
+      };
+      const STATE = `(() => { const b = $('fireBtn'), w = b.querySelector('.fb-label'), rg = document.createRange(); rg.selectNodeContents(w); const k = rg.getBoundingClientRect();
+        return { cap: w.textContent, off: b.classList.contains('off'), disabled: b.disabled, dead: document.querySelector('#wbHud').classList.contains('st-dead'),
+          filters: [b, b.querySelector('.fb-cap'), w].map((e) => getComputedStyle(e).filter), x: k.left + k.width / 2, y: k.top + k.height / 2 }; })()`;
+      const WORD = `$('fireBtn').querySelector('.fb-label')`;
+      const measure = async () => {
+        const s = await cdp.ev(STATE);
+        await cdp.ev(`(window.__capCss = ${WORD}.style.cssText, ${WORD}.style.visibility = 'hidden', true)`);
+        let face, word;
+        try {
+          await frame();
+          face = await pixel(s.x, s.y);
+          await cdp.ev(`(() => { const w = ${WORD}; w.style.cssText = window.__capCss; w.style.backgroundColor = getComputedStyle(w).color; w.style.textShadow = 'none'; return true; })()`);
+          await frame();
+          word = await pixel(s.x, s.y);
+        } finally {
+          await cdp.ev(`(${WORD}.style.cssText = window.__capCss, delete window.__capCss, true)`);
+        }
+        return { s, after: await cdp.ev(STATE), face, word, ratio: contrast(word, face) };
+      };
+      // PAUSED: the merge holds the clock and firing for 6 s of real time
+      await openFight({});
+      await cdp.ev(`(handle(${JSON.stringify(megaFrame({ at: await nowS(), xm: 0.3, max: 30000 }))}), true)`);
+      if (!(await cdp.until(`$('fireBtn').classList.contains('off') && ${WORD}.textContent === 'PAUSED'`, 3000, 50))) throw new Error('the merge never showed PAUSED');
+      const merge = await measure();
+      // FIRE while destroyed, for the 10 s countdown
+      await openFight({});
+      const S0 = await nowS();
+      await cdp.ev(`(handle(${JSON.stringify(tickFrame({ t: S0 }))}), handle(${JSON.stringify(hitFrame({ id: 1451, hits: [['AA', 150, 0, 1]] }))}), true)`);
+      if (!(await cdp.until(`$('fireBtn').classList.contains('off') && document.querySelector('#wbHud').classList.contains('st-dead')`, 3000, 50))) throw new Error('never destroyed');
+      const dead = await measure();
+      await cdp.ev(`(handle(${JSON.stringify(respawnFrame({}))}), true)`);
+      // both states in one comparison, so a failure shows each
+      const px = (c) => '[' + c.map((v) => Math.round(v)).join(', ') + ']';
+      const said = (m) => 'the word ' + px(m.word) + ' on the face ' + px(m.face) + ' is ' + m.ratio.toFixed(2) + ':1';
+      const got = (m) => ({ cap: m.s.cap, off: m.s.off, disabled: m.s.disabled, dead: m.s.dead, filters: m.s.filters, legible: m.ratio >= FLOOR });
+      const meant = (cap, isDead) => ({ cap, off: true, disabled: true, dead: isDead, filters: ['none', 'none', 'none'], legible: true });
+      assert.deepEqual({ merge: got(merge), destroyed: got(dead) }, { merge: meant('PAUSED', false), destroyed: meant('FIRE', true) },
+        'in the merge ' + said(merge) + '; destroyed ' + said(dead) + ' (floor ' + FLOOR + ':1)');
+      // neither state ended while it was measured
+      assert.deepEqual([merge.after, dead.after].map((a) => [a.cap, a.off, a.dead]), [['PAUSED', true, false], ['FIRE', true, true]]);
+      console.log('    off cap: in the merge ' + said(merge) + '; destroyed ' + said(dead));
+    });
+
     await t('c14 volley', async () => {
       await openFight({});
       const S0 = await nowS();
