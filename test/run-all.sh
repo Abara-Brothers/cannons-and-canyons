@@ -316,6 +316,14 @@ run wb_script node test/wb_script.mjs
 # arena's events of the last 8 s, the finale's start. Headless:
 # public/wb/wb-state.js is pure.
 run wb_state node test/wb_state.mjs
+# The World Boss client's shells (spec 6.7, 6.10, 6.13): clients never
+# decide a hit; they fly the server's paths point for point, at the place
+# server time puts each shell, and stop where the shot, reend and impact
+# frames say; a re-test flown over the fire-time ground with what was shown
+# kept; split bomblets at their offsets; at most 64 drawn with your own
+# always among them; plain arcs for others' shells on Low; the follow's box;
+# the fire or gas an impact leaves. Headless: public/wb/wb-shells.js is pure.
+run wb_shells node test/wb_shells.mjs
 # The World Boss fight camera (spec 6.3, 6.6, 6.12): z_base from the approved
 # frame, your tank framed with the boss's reach from the near lanes, the
 # critically damped ease, pinch and pan held until you drive or your next
