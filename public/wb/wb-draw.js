@@ -159,7 +159,7 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
   if (!world || !world.h) throw new TypeError('wb-draw createRenderer: world is the fight\'s World (wb-world.js)');
   if (!shells || typeof shells.at !== 'function') throw new TypeError('wb-draw createRenderer: shells is createShells(...) (wb-shells.js)');
   if (!camera || !finite(camera.cx) || !(camera.z > 0)) throw new TypeError('wb-draw createRenderer: camera is the fight camera (wb-camera.js createCamera)');
-  if (!sprites || typeof sprites.get !== 'function') throw new TypeError('wb-draw createRenderer: sprites is createSprites(host) (wb-sprites.js)');
+  if (!sprites || typeof sprites.get !== 'function' || typeof sprites.frame !== 'function' || typeof sprites.trim !== 'function') throw new TypeError('wb-draw createRenderer: sprites is createSprites(host) (wb-sprites.js)');
   const f = fight;
   const G = typeof window !== 'undefined' ? window : {};
   const arenaId = f.arenaId, bossId = f.bossId;
@@ -409,6 +409,8 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
       spec.facing = s.tk.facing; spec.aimDeg = s.tk.aim / 10; spec.hp = s.tk.hp; spec.r = R * dpr;
       s.sp = sprites.get(spec);
     }
+    // every sprite of the frame is in hand: the cache back within its budget, never giving up one of these
+    sprites.trim();
     // yours: the controller's prediction when it gives one
     const y = typeof you === 'function' ? you() : null;
     if (mine || y) {
@@ -973,6 +975,8 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
 
     setup(now);
     bossState(now);
+    // the sprites of earlier frames may be evicted from here on, never this frame's (wb-sprites.js)
+    sprites.frame();
     tanks(now);
     const o = arenaOf(now, true);
     bs.hp = o.hp;

@@ -15,14 +15,26 @@
 //
 // What it must never do: draw a tank any other way than through
 // host.paintTank (the tank design is locked); build a canvas for a look it
-// already holds (a hit costs one Map lookup); or hold more than its byte
-// budget (8 MB, spec 6.13): the looks used least recently go first.
+// already holds (a hit costs one Map lookup); hold more than its byte budget
+// (8 MB, spec 6.13) past the frame that needs it: the looks used least
+// recently go first; or take back a canvas it handed out in the frame being
+// drawn.
 //
 // paintTank draws in the main canvas's top-left corner and copies it out, so
 // the renderer asks for every sprite it needs before it draws anything of a
-// frame (wb-draw.js does). r, everywhere here, is drawTank's r (TANK_R x the
-// zoom) in the canvas's DEVICE pixels, so a sprite is painted at the
-// resolution it is shown at.
+// frame (wb-draw.js does), and the frame's first sprite is still to be drawn
+// when its last is painted. So the renderer calls frame() once at the start
+// of every frame it draws and trim() after its last get(), and a look used in
+// the frame being drawn is never evicted: only the looks of earlier frames
+// are (on a miss, and at trim()). A sprite get() hands out stays whole until
+// the next frame(). A frame whose own looks hold more than the budget (DPR 3
+// and a close pinch) holds them while it is drawn, and so does every frame
+// that needs the same looks (evicting them at each frame's start would paint
+// them again every frame: a canvas built per frame, spec 6.13); the first
+// frame that needs fewer trims the cache back to the budget.
+//
+// r, everywhere here, is drawTank's r (TANK_R x the zoom) in the canvas's
+// DEVICE pixels, so a sprite is painted at the resolution it is shown at.
 
 // The scorch drawTank paints darkens the hull for hp under 70, by
 // min(0.55, (70 - hp) / 110): hp is stepped down to 5.5 below 70 (an alpha
@@ -65,13 +77,14 @@ const DEFAULT_BUDGET = 8388608;
 export function createSprites(host, budgetBytes = DEFAULT_BUDGET) {
   if (!host || typeof host.paintTank !== 'function') throw new TypeError('wb-sprites createSprites: host is window.WB_HOST, with paintTank');
   const budget = Number.isFinite(budgetBytes) && budgetBytes > 0 ? budgetBytes : DEFAULT_BUDGET;
-  // key -> {canvas, ox, oy, rb, bytes}; a Map keeps insertion order, so the
-  // first entry is always the one used least recently (a hit moves its entry
-  // to the end).
+  // key -> {canvas, ox, oy, rb, bytes, used}; a Map keeps insertion order, so
+  // the first entry is always the one used least recently (a hit moves its
+  // entry to the end), and the entries used in this frame (used === frame)
+  // are always its tail.
   const cache = new Map();
   // skin name -> a small integer for the packed key, given on first sight
   const skins = new Map();
-  let hits = 0, misses = 0, bytes = 0;
+  let hits = 0, misses = 0, bytes = 0, frame = 0;
 
   // skin, facing, aim, scorch and radius steps in one exact integer (each
   // field has its own range: aim steps of -192..189 degrees, scorch steps
@@ -85,9 +98,12 @@ export function createSprites(host, budgetBytes = DEFAULT_BUDGET) {
     return (((s * 2 + (facing < 0 ? 1 : 0)) * 128 + a) * 16 + c) * 1024 + b;
   }
 
+  // Down to the budget, oldest first, stopping at the first look used in
+  // this frame (all after it are too): that canvas may wait to be drawn.
   function evict() {
-    while (bytes > budget && cache.size > 1) {
+    while (bytes > budget && cache.size > 0) {
       const [k, e] = cache.entries().next().value;
+      if (e.used === frame) break;
       cache.delete(k);
       bytes -= e.bytes;
       // a canvas of 0 x 0 gives its pixels back at once, before the collector runs
@@ -96,6 +112,12 @@ export function createSprites(host, budgetBytes = DEFAULT_BUDGET) {
   }
 
   return {
+    // A new frame begins: the sprites handed out before are no longer drawn,
+    // so the looks of earlier frames may go from here on.
+    frame() { frame++; },
+    // The frame has every sprite it draws: the looks it did not use go, least
+    // recently used first, until the cache is within its budget.
+    trim() { evict(); },
     // The sprite of one tank's look at radius spec.r (device px): {canvas,
     // ox, oy, scale}. Draw the canvas scaled by `scale` with its point (ox,
     // oy), the ground under the hull's centre, on the tank's ground point.
@@ -109,6 +131,7 @@ export function createSprites(host, budgetBytes = DEFAULT_BUDGET) {
       let e = cache.get(key);
       if (e) {
         hits++;
+        e.used = frame;
         cache.delete(key); cache.set(key, e);
       } else {
         misses++;
@@ -118,7 +141,7 @@ export function createSprites(host, budgetBytes = DEFAULT_BUDGET) {
         canvas.height = Math.ceil(H_R * rb) + PAD;
         const g = canvas.getContext('2d');
         host.paintTank(g, { r: rb, skin, facing, aimDeg: aim, hp: scorch });
-        e = { canvas, ox: canvas.width * 0.5, oy: canvas.height * 0.8, rb, bytes: canvas.width * canvas.height * 4 };
+        e = { canvas, ox: canvas.width * 0.5, oy: canvas.height * 0.8, rb, bytes: canvas.width * canvas.height * 4, used: frame };
         cache.set(key, e);
         bytes += e.bytes;
         evict();

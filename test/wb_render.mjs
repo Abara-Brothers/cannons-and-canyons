@@ -710,6 +710,55 @@ if (want('c12')) {
     const sm = made(sp);
     assert.deepEqual(sm, ['const canvas = document.createElement(\'canvas\');'], 'wb-sprites.js makes a canvas outside a miss');
   });
+
+  await t('c12 the sprite cache never takes back a sprite of the frame being drawn', () => {
+    // a frame asks for all its sprites before it draws one (paintTank paints in the main canvas), so a
+    // frame whose looks hold more than the budget must keep them all until the next frame(); the looks
+    // of earlier frames go least recently used first, on a miss and at trim(). Canvases are stubs here
+    // (node has no DOM): every look at r 0.8 (radius step -6) is one 12 x 12 canvas, a budget of 3 looks
+    const { createSprites } = c12mods().SP;
+    const had = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    globalThis.document = { createElement: () => ({ width: 0, height: 0, getContext: () => ({}) }) };
+    try {
+      const one = 12 * 12 * 4, sp = createSprites({ paintTank() {} }, 3 * one + 1);
+      const look = (i) => ({ skin: 'olive', facing: 1, aimDeg: 3 * i, hp: 150, r: 0.8 });
+      const per = sp.get(look(99)).canvas;
+      assert.equal(per.width * per.height * 4, one, `a look holds ${per.width * per.height * 4} bytes`);
+      sp.clear();
+      assert.ok(per.width === 0 && per.height === 0 && sp.stats().bytes === 0, 'clear() gives a canvas back');
+      // frame 1: six looks, twice the budget: every one handed out stays whole through trim()
+      sp.frame();
+      const f1 = [0, 1, 2, 3, 4, 5].map((i) => sp.get(look(i)).canvas);
+      sp.trim();
+      assert.ok(f1.every((c) => c.width > 0 && c.height > 0), `frame 1 lost ${f1.filter((c) => !c.width).length} of its own sprites`);
+      assert.equal(sp.stats().bytes, 6 * one, 'frame 1 holds its six looks');
+      // frame 2 needs the same six: all hits, nothing painted again, nothing taken back
+      sp.frame();
+      const m0 = sp.stats().misses, f2 = [0, 1, 2, 3, 4, 5].map((i) => sp.get(look(i)).canvas);
+      sp.trim();
+      assert.equal(sp.stats().misses, m0, 'frame 2 painted a look frame 1 had');
+      assert.ok(f2.every((c, i) => c === f1[i] && c.width > 0), 'frame 2 lost a sprite it draws');
+      // frame 3 needs two of them, both hits: nothing is painted, so trim() alone takes the cache back to
+      // its budget, the least recently used first (0, 1, 3), and never frame 3's own
+      sp.frame();
+      const f3 = [5, 2].map((i) => sp.get(look(i)).canvas);
+      assert.equal(sp.stats().bytes, 6 * one, 'a hit evicted a look');
+      sp.trim();
+      assert.equal(sp.stats().bytes, 3 * one, `frame 3 holds ${sp.stats().bytes} bytes after trim() (budget ${3 * one + 1})`);
+      assert.ok(f3.every((c) => c.width > 0), 'frame 3 lost a sprite it draws');
+      assert.ok([0, 1, 3].every((i) => f1[i].width === 0) && f1[4].width > 0, 'trim() did not evict the least recently used looks first');
+      // frame 4: a new look's miss evicts the least recently used look of an earlier frame (4), and the
+      // cache stays within its budget
+      sp.frame();
+      const nw = sp.get(look(7)).canvas, again = sp.get(look(2)).canvas;
+      sp.trim();
+      assert.ok(f1[4].width === 0 && f1[5].width > 0, 'the miss did not evict the least recently used look');
+      assert.ok(nw.width > 0 && again === f1[2] && again.width > 0, 'frame 4 lost a sprite it draws');
+      assert.equal(sp.stats().bytes, 3 * one, `${sp.stats().bytes} bytes after frame 4`);
+    } finally {
+      if (had) Object.defineProperty(globalThis, 'document', had); else delete globalThis.document;
+    }
+  });
 }
 
 // ---- The pixel checks ---------------------------------------------------------
@@ -2001,6 +2050,21 @@ if (C10_FILE || C10_RUN.length) {
 // app.js keeps drawing its own frame between two evaluates, so every case
 // draws and reads its pixels within one evaluate.
 const C12_ORDER = ['arena', 'hazards', 'boss', 'minions', 'tanks', 'you', 'names', 'crates', 'markers', 'projectiles', 'shells', 'fx', 'numbers', 'front', 'edges'];
+// Each boss's weapons whose body-riding effects (each module's attacks header: what P.at places) show in
+// c12's fight frames, measured by the c12 riding case. The others place under 50 px differently with P.at
+// than with P.from alone in every frame of these fights: they let go at the release pose itself (the
+// Warden's Corona Flare and Black Sun, 16 and 18 px of rounding), they leave from the release pose alone
+// (Stormwing's Broadside), the body holds still while they leave it, or nothing leaves the body (Regolith
+// Spit, Shard Volley, Ceiling Drop, Broadside, Chain Lightning, Railstorm, Temple Stomp, Shadow Meteors,
+// Sun Chakrams: 0 px). Cratermaw's Orbital Drill uplink leaves the mega form's dish above the frame's
+// top (about 123 px above it at 874 x 402), so it shows only zoomed out, as the mega form is fought
+const C12_RIDES = {
+  cratermaw: ['drill_charge', 'moon_slam', 'undermine', 'orbital_drill', 'crown_grinder'],
+  scorpion: ['stinger_laser', 'twin_stinger_beams', 'claw_mortar'],
+  hydra: ['neon_darts', 'glitch_missiles', 'emp_pulse', 'laser_grid'],
+  stormwing: ['carpet_bomb'],
+  warden: ['sunfire_orbs'],
+};
 
 // The page's own helpers, installed as window.C12 (sent as source text).
 function pageLib12() {
@@ -2028,7 +2092,7 @@ function pageLib12() {
     const f = L.ST.createFight(snap), cam = L.CAM.createCamera(L.vw(), L.vh());
     if (o.cam) for (const [k, v] of Object.entries(o.cam)) cam[k] = k === 'z' ? v * cam.zb : v;
     const host = { ...H, motionOk: () => !o.reduced, flash: (a) => { L.flashes.push({ t: L.now, src: 'land' }); return H.flash(a); } };
-    let art = {};
+    let art = o.art ? o.art(f) : {};
     if (o.spy) {
       const A = window.WB_ARENAS[f.arenaId], B = window.WB_BOSSES[f.bossId], log = (L.log = []);
       const spy = (obj, k, name) => (...a) => { log.push(name); return obj[k](...a); };
@@ -2073,6 +2137,90 @@ function pageLib12() {
       return v;
     });
   };
+  // One weapon of a boss drawn by the renderer at k s after its t0, for each k in ks (ruling C10-N11).
+  // The weapon's draw and the body's are wrapped (the renderer's own art) to read what the renderer
+  // gives them: each layer's P, its P.at and P.from, the transform; the body's pose. Each frame is drawn
+  // four times at the same server ms: as the game draws it, with the weapon left out (its pixels), with
+  // the weapon drawn from the renderer's P less P.at (what P.at places: what rides on the body), and as
+  // the game draws it again (the same pixels, or the differences mean nothing). A landing near your tank
+  // shakes the view by a random offset (the renderer's only Math.random), so each draw has it at 0.5: no
+  // offset.
+  L.ride = (snap, w, ks, cam) => {
+    const st = { mode: 'real', calls: [], body: [], seq: 0 };
+    const mat = (g) => { const m = g.getTransform(); return [m.a, m.b, m.c, m.d, m.e, m.f]; };
+    let def = null;
+    const id = L.make(snap, {
+      cam,
+      art: (f) => {
+        const B = window.WB_BOSSES[f.bossId];
+        def = B.attacks[w];
+        const body = (name) => (g, s, ...more) => { st.body.push({ seq: st.seq++, m: mat(g), pose: s.pose }); return B[name](g, s, ...more); };
+        const draw = (g, a, k, P) => {
+          st.calls.push({ seq: st.seq++, layer: P.layer, m: mat(g), a, k, at: typeof P.at === 'function' ? P.at : null, from: P.from });
+          if (st.mode === 'none') return undefined;
+          if (st.mode === 'noat') { const Q = { ...P }; delete Q.at; return def.draw(g, a, k, Q); }
+          return def.draw(g, a, k, P);
+        };
+        return { boss: { ...B, draw: body('draw'), drawMega: body('drawMega'), attacks: { ...B.attacks, [w]: { ...def, draw } } } };
+      },
+    });
+    const F = L.F[id], c = C.getContext('2d'), k0 = L.dpr(), W = C.width;
+    // two poses alike: every number within 1e-6 (P.from is the release moment's pose, reached from t0 in s)
+    const near = (x, y) => {
+      if (typeof x === 'number' && typeof y === 'number') return x === y || Math.abs(x - y) <= 1e-6 * Math.max(1, Math.abs(x));
+      if (!x || !y || typeof x !== 'object' || typeof y !== 'object') return x === y || (typeof x === 'function' && typeof y === 'function');
+      const kx = Object.keys(x), ky = Object.keys(y);
+      return kx.length === ky.length && kx.every((q) => near(x[q], y[q]));
+    };
+    const img = () => new Uint32Array(c.getImageData(0, 0, C.width, C.height).data.buffer);
+    const out = [];
+    try {
+      const a = [...F.f.attacks.values()].find((x) => x.weapon === w);
+      if (!a) throw new Error(w + ': no attack record in the fight');
+      const Tk = (a.impactAt - a.t0) / 1000, rel = def.release * Tk;
+      for (const k of ks) {
+        const now = a.t0 + k * 1000;
+        const shot = (mode) => {
+          st.mode = mode; st.calls = []; st.body = [];
+          const rnd = Math.random;
+          Math.random = () => 0.5;
+          try { L.draw(id, now, ['boss', 'projectiles']); } finally { Math.random = rnd; }
+          return img();
+        };
+        const A = shot('real'), calls = st.calls, body = st.body, wb = window.__wbBoss ? { ...window.__wbBoss } : null;
+        const N = shot('none'), Q = shot('noat'), A2 = shot('real');
+        const b0 = body[0];
+        const fr = {
+          k, n: calls.length, nBody: body.length, layers: calls.map((q) => q.layer), plane: wb && wb.plane,
+          at: calls.every((q) => q.at), rec: calls.every((q) => q.a === a && q.k === k),
+          atBody: !!b0 && calls.every((q) => q.at && near(q.at(q.k), b0.pose)),
+          fromRel: calls.every((q) => q.at && q.from && near(q.from, q.at(rel))),
+          sameM: !!b0 && calls.every((q) => q.m.every((v, j) => Math.abs(v - b0.m[j]) <= 1e-9 * Math.max(1, Math.abs(v)))),
+          order: !!b0 && calls.length === 2 && calls[0].seq < calls[1].seq && (wb && wb.plane === 'behind' ? b0.seq < calls[0].seq : calls[0].seq < b0.seq && b0.seq < calls[1].seq),
+          atk: 0, ride: 0, rideIn: 0, box: null, again: 0,
+        };
+        // the body as drawn (the frame without the weapon): its box in device px, 4 CSS px wider each way
+        let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+        for (let i = 0; i < N.length; i++) {
+          if ((N[i] >>> 24) <= 8) continue;
+          const x = i % W, y = (i - x) / W;
+          if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > b) b = y;
+        }
+        const m = 4 * k0;
+        if (r >= l) fr.box = { l: l / k0, t: t / k0, r: (r + 1) / k0, b: (b + 1) / k0 };
+        for (let i = 0; i < A.length; i++) {
+          if (A[i] !== A2[i]) fr.again++;
+          if (A[i] !== N[i]) fr.atk++;
+          if (A[i] === Q[i]) continue;
+          fr.ride++;
+          const x = i % W, y = (i - x) / W;
+          if (x >= l - m && x <= r + m && y >= t - m && y <= b + m) fr.rideIn++;
+        }
+        out.push(fr);
+      }
+    } finally { st.mode = 'real'; L.done(id); }
+    return out;
+  };
   return true;
 }
 
@@ -2081,12 +2229,12 @@ if (want('c12')) {
   const cdp = await openChrome();
   const J = (v) => JSON.stringify(v);
   let upErr = null;
-  const up = async (w, h) => {
+  const up = async (w, h, dpr = 2) => {
     upErr = null;
     try {
-      await openGame(cdp, srv.port, { w, h, dpr: 2 });
+      await openGame(cdp, srv.port, { w, h, dpr });
       await cdp.ev(`(${pageLib12})()`);
-      await cdp.ev(`C12.load(['cratermaw', 'scorpion'])`);
+      await cdp.ev(`C12.load(${J(C10_PORTED)})`);
     } catch (e) { upErr = e; }
   };
   const tc = (name, fn) => t(name, async () => { if (upErr) throw upErr; await fn(); });
@@ -2415,7 +2563,102 @@ if (want('c12')) {
       assert.equal(r.reduced[0], r.reduced[1], 'under reduced motion the YOU marker is not steady');
     });
 
+    await tc('c12 each boss\'s body-riding attack effects draw in the game', async () => {
+      // ruling C10-N11: every attack draw gets P.at and P.t, and no body-riding effect is dropped. Each boss
+      // weapon (its minion's has no boss pose to ride) is laid as c10Fight lays it, in a fight of that
+      // boss's own, and drawn by the renderer every 0.25 s from t0 to 1 s past the impact while the body
+      // moves through the weapon's beat. In every frame both layers are drawn, the back one before the
+      // body (after it on the cave wall) and the front one after, under the body's own transform, with
+      // P.at(k) the very pose the body is drawn with and P.from P.at at the release moment. What P.at places
+      // (the frame drawn from the renderer's P against the same P less P.at) is each module's body-riding
+      // effects (C12_RIDES): at least 50 px of them in some frame, 20 of those on the drawn body's box (the
+      // frame drawn without the weapon), and under 50 px in every frame of any other weapon
+      for (const boss of C10_PORTED) {
+        for (const w of weaponIds(boss).filter((x) => !x.startsWith('minion_'))) {
+          const { recs, a } = c10Fight(boss, w);
+          const ph = recs.find((q) => q.kind === 'phase'), mg = recs.find((q) => q.kind === 'mega'), p = ph ? ph.phase : 1;
+          const o = { bossId: boss, arenaId: BOSSES[boss].arena, n: 8, phase: p, openAt: SERVER0, startAt: SERVER0 + ENTRANCE_MS };
+          let t = o.startAt + 1000;
+          if (p >= 2) { o.phase2At = t; t += TRANSITION_MS + 1000; }
+          if (p === 3) { o.phase3At = t; t += TRANSITION_MS + 1000; }
+          if (mg) { o.megaAt = t; t += MERGE_MS + 1500; }
+          const d = t - a.t0, sh = { ...a, t0: a.t0 + d, markerAt: a.markerAt + d, impactAt: a.impactAt + d };
+          if (a.lockAt !== undefined) { sh.lockAt = a.lockAt + d; sh.track = a.track.map((q) => ({ ...q, lockAt: q.lockAt + d })); }
+          o.attacks = [sh]; o.now = sh.t0 - 250;
+          const Tk = (sh.impactAt - sh.t0) / 1000, ks = Array.from({ length: Math.floor((Tk + 1) * 4) + 1 }, (_, i) => i / 4);
+          // the mega form is fought zoomed out (the fight's own floor, Z_FIGHT_MIN x z_base: about the mega
+          // form's fit), which shows the sky above the frame its parts reach into
+          const fr = await cdp.ev(`C12.ride(${J(snapFrame(o))}, ${J(w)}, ${J(ks)}, ${J(mg ? { z: CAM.Z_FIGHT_MIN } : null)})`);
+          const tag = `${boss} ${w}`;
+          for (const q of fr) {
+            const at = `${tag} at k ${q.k} s`;
+            assert.equal(q.again, 0, `${at}: the same frame drawn again differs in ${q.again} px`);
+            assert.equal(q.nBody, 1, `${at}: the body drawn ${q.nBody} times`);
+            assert.deepEqual(q.layers, ['back', 'front'], `${at}: the layers drawn`);
+            assert.ok(q.rec, `${at}: the draw is not given the record and its k`);
+            assert.ok(q.at, `${at}: P.at is not given`);
+            assert.ok(q.atBody, `${at}: P.at(k) is not the pose the body is drawn with`);
+            assert.ok(q.fromRel, `${at}: P.from is not P.at at the release moment`);
+            assert.ok(q.sameM, `${at}: the attack is not drawn under the body's transform`);
+            assert.ok(q.order, `${at}: the layers are not drawn around the body (${q.plane})`);
+          }
+          const atk = Math.max(...fr.map((q) => q.atk)), ride = fr.filter((q) => q.ride >= 50);
+          console.log(`    c12 rides ${tag}: ${atk} px drawn at most; P.at places ${Math.max(...fr.map((q) => q.ride))} px at most, at least 50 in ${ride.length} of ${fr.length} frames, ${ride.length ? Math.max(...ride.map((q) => q.rideIn)) : 0} px of them on the drawn body at most`);
+          assert.ok(atk > 0, `${tag}: the attack draws nothing in the game`);
+          const rides = (C12_RIDES[boss] || []).includes(w);
+          assert.equal(ride.length > 0, rides, rides ? `${tag}: no body-riding effect drawn (P.at places nothing)` : `${tag}: P.at places pixels, but the weapon is not in C12_RIDES.${boss}`);
+          if (rides) assert.ok(ride.some((q) => q.rideIn >= 20), `${tag}: what P.at places is never on the drawn body (${J(ride.map((q) => [q.k, q.ride, q.rideIn, q.box]))})`);
+        }
+      }
+    });
+
     await tc('c12 no page errors at 874 x 402', () => { assert.deepEqual(cdp.errors.splice(0), [], 'page errors'); });
+
+    await up(874, 402, 3);
+    await tc('c12 a frame whose sprites outgrow the budget draws every one (DPR 3, the closest pinch)', async () => {
+      // High detail draws at DPR 3 and a pinch reaches PINCH_MAX x z_base: a sprite is then about 0.8 MB at
+      // 874 x 402, so the looks of the tanks in one view hold far more than the cache's 8 MB. A frame asks for all its
+      // sprites before it draws one, so the cache must give back none of them in that frame (a canvas of
+      // 0 x 0 makes drawImage throw, every frame). Every tank its own look (skin and aim); the same view
+      // twice (all hits, nothing painted again), then the same view with all but five of its tanks dead:
+      // every sprite a hit, so the frame's trim() alone takes the cache back within its budget
+      const snap = snapFrame({ n: 50 });
+      snap.players.forEach((p, i) => { p[2] = WB_SKINS[i % WB_SKINS.length]; });
+      const ticks = [100, 200].map((dt) => tickFrame({ t: SERVER0 + dt, all: true, m: snap.players.map((p, i) => [p[0], WB_FX + 120 + 240 * i, p[6], 200 + 30 * i]) }));
+      const keep = new Set([22, 23, 24, 25, 26]);
+      const dead = hitFrame({ hits: snap.players.filter((p, i) => i > 0 && !keep.has(i)).map((p) => [p[0], 0, p[8], true]) });
+      const r = await cdp.ev(`(() => {
+        const id = C12.make(${J(snap)}), F = C12.F[id], vh = C12.vh(); C12.apply(id, ${J(ticks)});
+        const X = WB_HOST.ctx, di = X.drawImage, out = { dpr: C12.dpr(), frames: [] };
+        let got = [];
+        X.drawImage = function (img, ...a) { if (img !== WB_HOST.canvas && a.length === 4) got.push(img.width > 0 && img.height > 0); return di.call(this, img, ...a); };
+        try {
+          F.cam.cx = ${BOSS_X}; F.cam.z = ${CAM.K.PINCH_MAX} * F.cam.zb; F.cam.cy = F.f.world.h[${BOSS_X}] - 0.2 * vh / F.cam.z;
+          [0, 1, 2].forEach((i) => {
+            if (i === 2) C12.apply(id, [${J(dead)}]);
+            got = []; let err = null;
+            try { C12.draw(id, ${SERVER0 + 1000} + 16 * i, ['tanks']); } catch (e) { err = String((e && e.message) || e); }
+            out.frames.push({ err, drawn: got.length, whole: got.filter(Boolean).length, inView: window.__wbCounts ? window.__wbCounts.tanks : -1, zoom: window.__wbCam ? window.__wbCam.zoom / F.cam.zb : null, ...F.sprites.stats() });
+          });
+        } finally { X.drawImage = di; C12.done(id); }
+        return out;
+      })()`);
+      const [a, b, c] = r.frames;
+      const one = a.bytes / a.misses;
+      console.log(`    c12 DPR ${r.dpr} at ${CAM.K.PINCH_MAX} z_base: ${a.drawn} sprites drawn, ${a.bytes} bytes held (${one} a look); the same view again ${b.misses - a.misses} painted, ${b.bytes} bytes; five left: ${c.drawn} drawn, ${c.misses - b.misses} painted, ${c.bytes} bytes`);
+      assert.equal(r.dpr, 3, 'the page draws at DPR 3');
+      for (const [i, q] of r.frames.entries()) {
+        assert.equal(q.err, null, `frame ${i + 1} throws`);
+        assert.ok(q.drawn > 0 && q.drawn === q.inView, `frame ${i + 1}: ${q.drawn} sprites drawn, ${q.inView} tanks in view`);
+        assert.equal(q.whole, q.drawn, `frame ${i + 1}: ${q.drawn - q.whole} sprites drawn from a canvas the cache took back`);
+      }
+      assert.ok(a.bytes > 8388608, `the view's looks hold ${a.bytes} bytes: the case never outgrows the 8 MB budget`);
+      assert.equal(b.misses, a.misses, 'the same view painted its looks again');
+      assert.ok(r.frames.every((q) => q.zoom === CAM.K.PINCH_MAX), `the zoom drawn: ${r.frames.map((q) => q.zoom).join(', ')} z_base`);
+      assert.ok(c.drawn === 5 && c.misses === b.misses, `${c.drawn} tanks drawn, ${c.misses - b.misses} painted, with five left (all hits)`);
+      assert.ok(c.bytes <= 8388608, `${c.bytes} bytes held after a frame whose five looks fit the budget (at most 8 MB)`);
+    });
+    await tc('c12 no page errors at 874 x 402, DPR 3', () => { assert.deepEqual(cdp.errors.splice(0), [], 'page errors'); });
 
     await up(750, 238);
     await tc('c12 squad names never overlap', async () => {
