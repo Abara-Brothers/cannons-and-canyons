@@ -1,7 +1,10 @@
 // The World Boss art in a real page (spec 3.7, 6.1, 6.3, 6.13; Plan C). Block
 // c8 (task C8) holds the game's arenas, ground, camera and edge markers to the
 // owner-approved hand-off; the blocks later tasks add (C10, C12, C15) hold
-// their art the same way, on the same harness.
+// their art the same way, on the same harness. Block c12 (task C12) holds the
+// fight renderer (public/wb/wb-draw.js) and the tank sprite cache
+// (wb-sprites.js) to spec 6.5's frame in the game's own page: the draw order,
+// the comfort and legibility rules, and what you see is what you hit.
 //
 // WHY c8 EXISTS. The owner approved the arenas, the camera and the edge
 // markers in Plan P's private preview (gate G1, 2026-11-12), and the fight
@@ -46,11 +49,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { CHROME, ROOT, hasChrome, startServer, openChrome, artHarness, pixelDiff } from './fixtures/wb-page.mjs';
+import { CHROME, ROOT, hasChrome, startServer, openChrome, openGame, artHarness, pixelDiff } from './fixtures/wb-page.mjs';
+import { SERVER0, handle, snapFrame, tickFrame, impactFrame, atkFrame, hitFrame, growFrame, storm } from './fixtures/wb-frames.mjs';
 import { baseTerrain, laneX, inGap, groundY01 } from '../public/wb/arena-ground.js';
 import * as CAM from '../public/wb/wb-camera.js';
 import { chooseMarkers, layoutMarkers } from '../public/wb/wb-markers.js';
-import { WB_W, WB_H, WB_FX, WB_FW, BOSS_X, LEVELS, BOSSES, ENTRANCE_MS, MERGE_MS, TRANSITION_MS } from '../public/wb/wb-const.js';
+import { WB_W, WB_H, WB_FX, WB_FW, BOSS_X, LEVELS, BOSSES, ENTRANCE_MS, MERGE_MS, TRANSITION_MS, WB_SKINS } from '../public/wb/wb-const.js';
 import { PARTS as SCRIPT_PARTS, BONES, createScript, applyRecord, artPoseAt, poseOfArt } from '../public/wb/boss-script.js';
 import { WEAPONS, BOSSES as SB } from '../server/worldboss/bosses.js';
 import { TANK_HW } from '../public/game-core.js';
@@ -235,7 +239,7 @@ const C10_PORTED = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
 const C10_RUN = C10_PORTED.filter((id) => want('c10') || want('c10-' + id));
 const C10_FILE = want('c10') || want('c10-file');
 {
-  const blocks = ['c8', 'c10', 'c10-file', ...C10_PORTED.map((id) => 'c10-' + id)], bad = ONLY.filter((k) => !blocks.includes(k));
+  const blocks = ['c8', 'c10', 'c10-file', ...C10_PORTED.map((id) => 'c10-' + id), 'c12'], bad = ONLY.filter((k) => !blocks.includes(k));
   if (bad.length) { console.error(`FAIL WB_RENDER_ONLY names no block: ${bad.join(', ')} (the blocks: ${blocks.join(', ')})`); process.exit(1); }
 }
 // the bosses the art clips at a ground line while they sink (ruling C10-N13 1.2: Cratermaw's burrow alone)
@@ -675,6 +679,36 @@ if (C10_FILE || C10_RUN.length) {
       assert.ok(lo.R >= 0.4, `${vw}x${vh}: a ball joint the volumes keep draws at radius ${lo.R} px, under the cut's 0.4 (${lo.at})`);
       console.log(`    c10 stormwing ${vw}x${vh}: ${n} samples, ${kept} balls the volumes keep, the smallest R ${lo.R.toFixed(3)} px (${lo.at})`);
     }
+  });
+}
+
+// ---- c12: the fight renderer and the tank sprites, the node checks (task C12) ----
+// The two modules are imported here, not at the top, so that without them
+// (the RED run) every c12 case fails on its own and c8 and c10 still run.
+const C12M = want('c12') ? await Promise.all([import('../public/wb/wb-sprites.js'), import('../public/wb/wb-draw.js')]).then(([SP, DR]) => ({ SP, DR }), (err) => ({ err })) : null;
+const c12mods = () => { if (C12M.err) throw C12M.err; return C12M; };
+if (want('c12')) {
+  await t('c12 sprite keys', () => {
+    const { scorchKey, radiusBucket, spriteKey } = c12mods().SP;
+    assert.equal(scorchKey(150), 70); assert.equal(scorchKey(70), 70); assert.equal(scorchKey(64.5), 64.5);
+    assert.equal(scorchKey(60), 59); assert.equal(scorchKey(1), 9.5); assert.equal(scorchKey(-5), 9.5);
+    assert.equal(radiusBucket(19.04), 75);
+    assert.equal(spriteKey({ skin: 'gold', facing: -1, aimDeg: 46.4, hp: 60, r: 19.04 }), 'gold|-1|45|59|75');
+    assert.equal(spriteKey({ skin: 'gold', facing: 1, aimDeg: 47.6, hp: 150, r: 19.04 }), 'gold|1|48|70|75');
+  });
+
+  await t('c12 the renderer reads no hit volume and makes its canvases and gradients once', () => {
+    c12mods();
+    const dr = read('public/wb/wb-draw.js'), sp = read('public/wb/wb-sprites.js');
+    for (const [n, src] of [['wb-draw.js', dr], ['wb-sprites.js', sp]]) assert.doesNotMatch(src, /hit-volumes|hitVolumes/, `${n} reads the hit volumes`);
+    // spec 6.13: wb-draw.js makes a canvas only in bake() and gradients only in baked() (both run once);
+    // wb-sprites.js makes a canvas only for a look it does not hold
+    const made = (src) => src.split('\n').map((l) => l.trim()).filter((l) => /createElement\(|create(Linear|Radial|Conic)Gradient\(|createPattern\(|new OffscreenCanvas/.test(l));
+    const dm = made(dr);
+    assert.equal(dm.length, 3, `wb-draw.js makes a canvas or gradient on ${dm.length} lines: ${dm.join(' | ')}`);
+    assert.ok(dm[0].startsWith('const c = document.createElement(\'canvas\')') && dm[1].startsWith('const fade = ') && dm[2].startsWith('const glow = '), `wb-draw.js: ${dm.join(' | ')}`);
+    const sm = made(sp);
+    assert.deepEqual(sm, ['const canvas = document.createElement(\'canvas\');'], 'wb-sprites.js makes a canvas outside a miss');
   });
 }
 
@@ -1946,6 +1980,462 @@ if (C10_FILE || C10_RUN.length) {
       assert.equal(r.status, 0, `zmin exits ${r.status}: ${(r.stderr || '').trim().slice(0, 400)}`);
       assert.match(first, /^Z_MIN [\d.]+ \w+ [\w-]+ \d+x\d+$/, `zmin's first line: ${first}`);
       assert.equal(+first.split(' ')[1], CAM.Z_MIN, `zmin measures ${first}, wb-camera.js Z_MIN is ${CAM.Z_MIN}`);
+    });
+  } finally { cdp.close(); srv.stop(); }
+}
+
+// ---- c12: the fight renderer in the game's own page (task C12) ----------------
+// WHY c12 EXISTS. The renderer (public/wb/wb-draw.js) is where the approved
+// art, the locked tank, the host's effects and the fight's state meet, and
+// every rule of spec 6.5 is kept there or nowhere: the draw order, one
+// projection for the boss and its hits, at most one flash a second, names and
+// numbers that never overlap, markers that warn without glare. So c12 draws in
+// the game's real page (app.js's WB_HOST, the game's copy of the art), from a
+// Fight built by wb-state.js out of test/fixtures/wb-frames.mjs's frames (each
+// handed to applyFrame and then to the renderer's onFrame, the order C13's
+// controller keeps), and reads back the pixels and the renderer's test hooks.
+//
+// What it must never do: call drawTank any other way than the renderer does,
+// read a time from the page's clock for a rule (every time is a fixture's
+// server ms), or reach any host but this machine (openChrome's resolver flag).
+// app.js keeps drawing its own frame between two evaluates, so every case
+// draws and reads its pixels within one evaluate.
+const C12_ORDER = ['arena', 'hazards', 'boss', 'minions', 'tanks', 'you', 'names', 'crates', 'markers', 'projectiles', 'shells', 'fx', 'numbers', 'front', 'edges'];
+
+// The page's own helpers, installed as window.C12 (sent as source text).
+function pageLib12() {
+  const H = window.WB_HOST, C = H.canvas, X = H.ctx;
+  const L = (window.C12 = { F: {}, flashes: [], now: 0, n: 0 });
+  // made before any spy is installed: the approved markers' own canvas
+  L.cv2 = document.createElement('canvas');
+  const tag = (src) => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('cannot load ' + src)); document.head.appendChild(s); });
+  L.load = async (bosses) => {
+    for (const f of ['wb-geom.js', 'wb-kit.js', 'arenas.js', ...bosses.map((b) => `boss-${b}.js`)]) await tag('/wb/art/' + f);
+    [L.ST, L.DR, L.SP, L.CAM, L.BS] = await Promise.all(['wb-state', 'wb-draw', 'wb-sprites', 'wb-camera', 'boss-script'].map((m) => import(`/wb/${m}.js`)));
+    // detonate's own flash (your blasts) and the renderer's host.flash (heavy landings) both land here
+    const det = window.addFlash;
+    window.addFlash = (a) => { L.flashes.push({ t: L.now, src: 'det' }); return det(a); };
+    H.screen.enterFight();
+    // the game screen's canvas takes its box once it shows: app.js's own resize() measures it
+    const raf = () => new Promise((ok) => requestAnimationFrame(ok));
+    for (let i = 0; i < 60 && !(C.clientWidth > 0 && C.clientHeight > 0); i++) await raf();
+    window.dispatchEvent(new Event('resize'));
+    await raf();
+    return { w: C.width, h: C.height, cssW: H.view.cssW, cssH: H.view.cssH, cw: C.clientWidth, ch: C.clientHeight };
+  };
+  L.vw = () => H.view.cssW; L.vh = () => H.view.cssH; L.dpr = () => C.width / H.view.cssW;
+  L.make = (snap, o = {}) => {
+    const f = L.ST.createFight(snap), cam = L.CAM.createCamera(L.vw(), L.vh());
+    if (o.cam) for (const [k, v] of Object.entries(o.cam)) cam[k] = k === 'z' ? v * cam.zb : v;
+    const host = { ...H, motionOk: () => !o.reduced, flash: (a) => { L.flashes.push({ t: L.now, src: 'land' }); return H.flash(a); } };
+    let art = {};
+    if (o.spy) {
+      const A = window.WB_ARENAS[f.arenaId], B = window.WB_BOSSES[f.bossId], log = (L.log = []);
+      const spy = (obj, k, name) => (...a) => { log.push(name); return obj[k](...a); };
+      art = { arena: { ...A, draw: (...a) => { log.push('arena.draw'); try { return A.draw(...a); } finally { log.push('arena.end'); } }, drawFront: spy(A, 'drawFront', 'arena.drawFront') }, boss: { ...B, draw: spy(B, 'draw', 'boss.draw'), drawMega: spy(B, 'drawMega', 'boss.drawMega') } };
+      host.fx = { ...H.fx, hazards: spy(H.fx, 'hazards', 'fx.hazards'), draw: (cw, back) => { log.push(back ? 'fx.back' : 'fx.front'); return H.fx.draw(cw, back); } };
+      host.drawTankLive = spy(H, 'drawTankLive', 'you.drawTankLive');
+    }
+    const sprites = L.SP.createSprites(host), shells = { at: () => o.shells || [] };
+    const r = L.DR.createRenderer({ host, art, fight: f, world: f.world, shells, camera: cam, detail: 2, sprites, hud: o.hud ? () => o.hud : null });
+    const id = 'f' + L.n++;
+    L.F[id] = { f, r, cam, sprites, q: 0, frames: o.frames || [] };
+    return id;
+  };
+  L.done = (id) => { const F = L.F[id]; if (F) { F.sprites.clear(); delete L.F[id]; } window.__wbPerf = false; return true; };
+  L.apply = (id, frames) => { const F = L.F[id]; for (const m of frames) { L.ST.applyFrame(F.f, m); F.r.onFrame(m); } return true; };
+  L.draw = (id, now, only) => { L.now = now; window.__wbPerf = true; window.__wbOnly = only || null; try { L.F[id].r.draw(now, 1 / 60); } finally { window.__wbOnly = null; } };
+  // the frames queued on the fight up to t, then the frame at t
+  L.run = (id, t, only) => { const F = L.F[id]; while (F.q < F.frames.length && F.frames[F.q].at <= t) L.apply(id, [F.frames[F.q++].m]); L.draw(id, t, only); };
+  // the game camera's projection (wb-camera.js toScreen), independent of the renderer's
+  L.scr = (id, x, y) => L.CAM.toScreen(L.F[id].cam, { w: L.vw(), h: L.vh() }, x, y);
+  // the pixels pred picks on the main canvas: count, CSS px bounds and centroid; and #FFFFFF pixels
+  L.box = (pred, cv) => {
+    const c = cv || C, im = c.getContext('2d').getImageData(0, 0, c.width, c.height), d = im.data, k = L.dpr(), W = im.width;
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity, n = 0, sx = 0, sy = 0, white = 0, sum = 0;
+    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+      if (d[i] === 255 && d[i + 1] === 255 && d[i + 2] === 255 && d[i + 3] === 255) white++;
+      if (!pred(d[i], d[i + 1], d[i + 2], d[i + 3])) continue;
+      const x = p % W, y = (p - x) / W;
+      n++; sx += x; sy += y; sum += d[i + 3];
+      if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > b) b = y;
+    }
+    return n ? { n, sum, white, l: l / k, t: t / k, r: (r + 1) / k, b: (b + 1) / k, cx: (sx / n + 0.5) / k, cy: (sy / n + 0.5) / k } : { n: 0, sum: 0, white };
+  };
+  // a hash of the pixels inside CSS px rects
+  L.hash = (rects) => {
+    const k = L.dpr();
+    return rects.map((q) => {
+      const x = Math.floor(q.l * k), y = Math.floor(q.t * k), w = Math.max(1, Math.ceil(q.r * k) - x), h = Math.max(1, Math.ceil(q.b * k) - y);
+      const d = X.getImageData(x, y, w, h).data;
+      let v = 0x811c9dc5;
+      for (let i = 0; i < d.length; i++) v = Math.imul(v ^ d[i], 16777619) >>> 0;
+      return v;
+    });
+  };
+  return true;
+}
+
+if (want('c12')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  const J = (v) => JSON.stringify(v);
+  let upErr = null;
+  const up = async (w, h) => {
+    upErr = null;
+    try {
+      await openGame(cdp, srv.port, { w, h, dpr: 2 });
+      await cdp.ev(`(${pageLib12})()`);
+      await cdp.ev(`C12.load(['cratermaw', 'scorpion'])`);
+    } catch (e) { upErr = e; }
+  };
+  const tc = (name, fn) => t(name, async () => { if (upErr) throw upErr; await fn(); });
+  const disjoint = (list, what) => {
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      const a = list[i], b = list[j];
+      assert.ok(a.r <= b.l || b.r <= a.l || a.b <= b.t || b.b <= a.t, `${what} ${i} ${J(a)} overlaps ${j} ${J(b)}`);
+    }
+  };
+  try {
+    await up(874, 402);
+
+    await tc('c12 the frame is drawn in the spec\'s order', async () => {
+      const r = await cdp.ev(`(() => { const id = C12.make(${J(snapFrame({ n: 12 }))}, { spy: true }); C12.draw(id, ${SERVER0 + 400}); const out = { order: window.__wbOrder, log: C12.log.slice() }; C12.done(id); return out; })()`);
+      assert.deepEqual(r.order, C12_ORDER);
+      const seq = ['arena.draw', 'fx.hazards', 'boss.draw', 'you.drawTankLive', 'fx.back', 'fx.front', 'arena.drawFront'];
+      for (const k of seq) assert.ok(r.log.includes(k), `${k} was never called (${r.log.join(', ')})`);
+      for (let i = 1; i < seq.length; i++) assert.ok(r.log.indexOf(seq[i - 1]) < r.log.indexOf(seq[i]), `${seq[i - 1]} after ${seq[i]} (${r.log.join(', ')})`);
+      assert.equal(r.log.filter((k) => k.startsWith('boss.')).length, 1, `the boss drawn ${r.log.filter((k) => k.startsWith('boss.')).length} times`);
+    });
+
+    await tc('c12 sprites survive a camera ease', async () => {
+      const snap = snapFrame({ n: 50 });
+      snap.players.forEach((p, i) => { p[2] = WB_SKINS[i % WB_SKINS.length]; });
+      // two ticks with the tanks standing, so the others' 250 ms behind do not run on from the seats
+      const ticks = [100, 200].map((dt) => tickFrame({ t: SERVER0 + dt, all: true, m: snap.players.map((p, i) => [p[0], WB_FX + 120 + 240 * i, p[6], p[7]]) }));
+      const r = await cdp.ev(`(() => {
+        const id = C12.make(${J(snap)}), F = C12.F[id], zb = F.cam.zb; C12.apply(id, ${J(ticks)});
+        F.cam.cx = ${BOSS_X};
+        const st = [], n = [];
+        for (let i = 0; i < 60; i++) { const k = i / 59; F.cam.z = zb * (1 + 0.3 * k * k * (3 - 2 * k)); C12.draw(id, ${SERVER0 + 1000} + i * 1000 / 60, ['tanks']); st.push(F.sprites.stats()); n.push(window.__wbCounts.tanks); }
+        C12.done(id); return { st, n };
+      })()`);
+      const a = r.st[0], b = r.st[59], hits = b.hits - a.hits, miss = b.misses - a.misses, rate = hits / (hits + miss);
+      console.log(`    c12 ease: ${r.n[0]} sprites (and your tank live) in view at z_base, ${r.n[59]} at 1.3 z_base; after the first frame ${hits} hits, ${miss} misses (${(100 * rate).toFixed(1)}%); at most ${Math.max(...r.st.map((s) => s.bytes))} bytes`);
+      assert.equal(r.n[0], 49, 'every other tank is in view at z_base');
+      assert.ok(rate >= 0.95, `hits ${(100 * rate).toFixed(1)}% after the first frame (at least 95%)`);
+      for (const s of r.st) assert.ok(s.bytes <= 8388608, `the cache holds ${s.bytes} bytes (at most 8 MB)`);
+    });
+
+    await tc('c12 only tanks in view are drawn', async () => {
+      const snap = snapFrame({ n: 50 }), x1 = laneX('lunar', -1, 1), x6 = laneX('lunar', -1, 6);
+      const r = await cdp.ev(`(() => {
+        const id = C12.make(${J(snap)}), F = C12.F[id], vw = C12.vw(), vh = C12.vh();
+        F.cam.cx = ${(x1 + x6) / 2}; F.cam.z = vw / ${Math.abs(x6 - x1) + 1100};
+        // the ground a fifth of the view below its centre
+        F.cam.cy = F.f.world.h[Math.round(F.cam.cx)] - 0.2 * vh / F.cam.z;
+        const X = WB_HOST.ctx, di = X.drawImage, rects = [];
+        X.drawImage = function (img, ...a) { if (img !== WB_HOST.canvas && a.length === 4) rects.push(a); return di.call(this, img, ...a); };
+        try { C12.draw(id, ${SERVER0 + 400}, ['tanks']); } finally { X.drawImage = di; }
+        const cw = window.__wbCam, order = window.__wbTanks.slice(), count = window.__wbCounts.sprites;
+        const all = C12.ST.tanksAt(F.f, ${SERVER0 + 400}).filter((k) => !k.you && k.alive).map((k) => ({ h: k.h, x: k.x, sx: (k.x - cw.cx) * cw.zoom + vw / 2, sy: (F.f.world.h[Math.round(k.x)] - cw.cy) * cw.zoom + vh / 2 }));
+        C12.done(id); return { rects, order, count, all, vw, vh };
+      })()`);
+      const byH = new Map(r.all.map((k) => [k.h, k])), inside = r.all.filter((k) => k.sx >= 0 && k.sx <= r.vw && k.sy >= 0 && k.sy <= r.vh);
+      console.log(`    c12 in view: ${r.count} of ${r.all.length} other tanks drawn, ${inside.length} with their ground point in view`);
+      assert.equal(r.rects.length, r.count, 'sprite drawImage calls');
+      assert.ok(r.count < 50 && r.count >= inside.length && inside.length >= 5, `${r.count} drawn, ${inside.length} in view`);
+      for (const [x, y, w, h] of r.rects) assert.ok(x < r.vw && x + w > 0 && y < r.vh && y + h > 0, `a sprite drawn out of view at ${x}, ${y}`);
+      for (const k of inside) assert.ok(r.order.includes(k.h), `${k.h} is in view and was not drawn`);
+      const d = r.order.map((h) => Math.abs(byH.get(h).x - BOSS_X));
+      for (let i = 1; i < d.length; i++) assert.ok(d[i] <= d[i - 1], `drawn out of order: ${r.order.join(', ')}`);
+    });
+
+    await tc('c12 damage numbers never overlap and stay at 12', async () => {
+      const imps = Array.from({ length: 30 }, (_, i) => impactFrame({ id: 100 + i, by: i % 6 === 0 ? handle(0) : handle(1 + (i % 5)), dmg: 25 + i, burst: [BOSS_X - 600 + (i % 6) * 240, Math.round(0.55 * WB_H) - Math.floor(i / 6) * 150, 750], hp: 8000 - 25 * i, max: 10000 }));
+      const r = await cdp.ev(`(() => {
+        const id = C12.make(${J(snapFrame({ n: 8 }))}); C12.apply(id, ${J(imps)});
+        const out = [];
+        for (const dt of [40, 300, 600, 900]) { C12.draw(id, ${SERVER0} + dt); out.push(C12.F[id].r.numbers()); }
+        C12.done(id); return out;
+      })()`);
+      console.log(`    c12 numbers: ${r.map((l) => l.length).join(', ')} drawn at 40, 300, 600, 900 ms`);
+      assert.ok(r[0].length >= 6, `only ${r[0].length} numbers drawn`);
+      for (const list of r) {
+        assert.ok(list.length <= 12, `${list.length} numbers drawn (at most 12)`);
+        disjoint(list, 'number');
+        for (const n of list) assert.ok(n.px >= 12 && n.b - n.t >= 12, `a number at ${n.px} px`);
+      }
+      assert.ok(r[0].some((n) => n.own), 'none of your numbers drawn');
+    });
+
+    await tc('c12 nothing moves inside the HUD rectangles', async () => {
+      const S = storm({ n: 50, seconds: 10 }), T0 = SERVER0 + 5000;
+      const pre = S.frames.filter((f) => f.at <= T0).map((f) => f.m), win = S.frames.filter((f) => f.at > T0 && f.at <= T0 + 1000);
+      const r = await cdp.ev(`(() => {
+        const vw = C12.vw(), vh = C12.vh();
+        const hud = [{ l: 0.3 * vw, t: 4, r: 0.7 * vw, b: 36 }, { x0: 4, y0: 4, x1: 120, y1: 40 }, { l: vw - 120, t: 4, r: vw - 4, b: 40 }];
+        const id = C12.make(${J(S.snap)}, { hud, frames: ${J(win)} }), F = C12.F[id], A = WB_ARENAS[F.f.arenaId];
+        C12.apply(id, ${J(pre)});
+        let n = 0; do { F.r.arenaOnly(${T0}); n++; } while (A.tileStats().waiting > 0 && n < 60);
+        const rects = F.r.hudRects(), free = [{ l: 0.2 * vw, t: 0.3 * vh, r: 0.8 * vw, b: 0.9 * vh }], hs = [], fs = [];
+        for (let i = 0; i < 60; i++) {
+          const t = ${T0} + i * 1000 / 60;
+          while (F.q < F.frames.length && F.frames[F.q].at <= t) C12.apply(id, [F.frames[F.q++].m]);
+          F.r.arenaOnly(t); hs.push(C12.hash(rects).join(',')); fs.push(C12.hash(free)[0]);
+        }
+        C12.done(id); return { rects, settle: n, hs, fs, applied: F.q, events: F.f.events.length };
+      })()`);
+      console.log(`    c12 HUD: ${r.rects.length} rects, settled in ${r.settle} draws, ${r.applied} storm frames in the 60, ${new Set(r.fs).size} different frames outside the HUD`);
+      assert.equal(r.rects.length, 3, `hudRects ${J(r.rects)}`);
+      assert.deepEqual(r.rects[1], { l: 4, t: 4, r: 120, b: 40 }, 'an {x0, y0, x1, y1} rect is read');
+      assert.ok(new Set(r.fs).size > 1, 'nothing moved outside the HUD either: the storm drew nothing');
+      for (let i = 1; i < r.hs.length; i++) assert.equal(r.hs[i], r.hs[0], `the pixels under the HUD changed at frame ${i}`);
+    });
+
+    await tc('c12 at most one flash onset a second in a 50-player storm', async () => {
+      const S = storm({ n: 50, seconds: 10 }), you = S.snap.you.h, youX = S.snap.players[0][5];
+      const extra = [];
+      for (let i = 0; i < 32; i++) extra.push({ at: SERVER0 + 150 + 300 * i, m: impactFrame({ id: 5000 + i, by: you, dmg: 25, burst: [BOSS_X, 3300, 750], hp: 80000, max: 100000 }) });
+      for (let i = 0; i < 12; i++) { const t0 = SERVER0 + 100 + 700 * i; extra.push({ at: t0, m: atkFrame({ a: { id: 600 + i, t0, markerAt: t0, impactAt: t0 + 1600, markers: [{ k: 'circle', x: youX + 200, r: 700 }] } }) }); }
+      const frames = [...S.frames, ...extra].sort((p, q) => p.at - q.at);
+      await cdp.ev(`(() => { C12.flashes = []; C12.cur = C12.make(${J(S.snap)}, { frames: ${J(frames)} }); return true; })()`);
+      for (let c = 0; c < 6; c++) await cdp.ev(`(() => { for (let i = 0; i < 100; i++) C12.run(C12.cur, ${SERVER0} + (${c * 100} + i) * 1000 / 60, ['fx']); return true; })()`);
+      const fl = await cdp.ev(`(() => { const f = C12.flashes.slice(); C12.done(C12.cur); return f; })()`);
+      const gaps = fl.slice(1).map((f, i) => f.t - fl[i].t);
+      console.log(`    c12 flashes: ${fl.length} onsets (${fl.filter((f) => f.src === 'det').length} your blasts, ${fl.filter((f) => f.src === 'land').length} landings near you), the closest ${Math.min(...gaps).toFixed(1)} ms apart`);
+      assert.ok(fl.filter((f) => f.src === 'det').length >= 2 && fl.filter((f) => f.src === 'land').length >= 2, `flashes ${J(fl)}`);
+      for (let i = 0; i < gaps.length; i++) assert.ok(gaps[i] >= 1000 - 1e-6, `two flash onsets ${gaps[i].toFixed(1)} ms apart (${fl[i].src} at ${fl[i].t - SERVER0}, ${fl[i + 1].src} at ${fl[i + 1].t - SERVER0})`);
+    });
+
+    await tc('c12 a Chain Lightning on a tank that is gone shows no hit', async () => {
+      // ruling C10-N22 (6): the server strikes nobody, so the landing near you neither flashes nor kicks,
+      // and its marker is not drawn on the dead tank; a living target's landing does flash
+      const snap = snapFrame({ n: 8 }), mate = snap.players.find((p) => p[3] === -1 && p[4] === 2)[0];
+      const chain = (id, t0) => atkFrame({ a: { id, weapon: 'chain_lightning', t0, markerAt: t0, impactAt: t0 + 1600, markers: [{ k: 'chain', h: mate }], targets: [mate] } });
+      const dead = hitFrame({ id: 999, hits: [[mate, 150, 0, true]] });
+      const r = await cdp.ev(`(() => {
+        const out = {};
+        for (const k of ['alive', 'dead']) {
+          C12.flashes = [];
+          const id = C12.make(${J(snap)});
+          C12.apply(id, [${J(chain(801, SERVER0 + 100))}]);
+          if (k === 'dead') C12.apply(id, [${J(dead)}]);
+          let marker = 0;
+          for (let t = ${SERVER0}; t <= ${SERVER0 + 2200}; t += 50) { C12.draw(id, t, ['markers']); if (t === ${SERVER0 + 1000}) marker = C12.box((r, g, b, a) => a > 0).n; }
+          out[k] = { flashes: C12.flashes.length, marker };
+          C12.done(id);
+        }
+        return out;
+      })()`);
+      console.log(`    c12 chain: alive ${r.alive.flashes} flash, marker ${r.alive.marker} px; dead ${r.dead.flashes} flash, marker ${r.dead.marker} px`);
+      assert.equal(r.alive.flashes, 1, 'a chain landing on a living tank by you does not flash');
+      assert.ok(r.alive.marker > 0, 'no chain marker on the living tank');
+      assert.equal(r.dead.flashes, 0, 'a chain on a dead tank flashes');
+      assert.equal(r.dead.marker, 0, 'a chain marker is drawn on a dead tank');
+    });
+
+    await tc('c12 warning markers', async () => {
+      const snap = snapFrame({ n: 8 }), you = snap.you.h, youX = snap.players[0][5], mx = youX + 2500;
+      const A = atkFrame({ a: { id: 701, t0: SERVER0 + 1000, markerAt: SERVER0 + 1000, impactAt: SERVER0 + 4500, markers: [{ k: 'circle', x: mx, r: 600 }] } });
+      const r = await cdp.ev(`(() => {
+        const id = C12.make(${J(snap)}, { cam: { cx: ${mx}, z: 1.3 } }); C12.apply(id, [${J(A)}]);
+        const red = (r, g, b, a) => a > 0, out = [];
+        for (let t = ${SERVER0 + 900}; t <= ${SERVER0 + 4600}; t += 25) { C12.draw(id, t, ['markers']); const q = C12.box(red); out.push({ t, n: q.n, sum: q.sum, white: q.white }); }
+        C12.done(id); return out;
+      })()`);
+      const shown = r.filter((f) => f.n > 0), first = shown[0].t - SERVER0, last = shown[shown.length - 1].t - SERVER0;
+      assert.ok(r.every((f) => f.white === 0), 'a marker frame holds #FFFFFF');
+      assert.ok(first >= 1000 && first <= 1025 && SERVER0 + 4500 - shown[0].t >= 1500, `the marker first drawn at ${first} ms (markerAt 1000, impactAt 4500)`);
+      assert.ok(last < 4500 && r.filter((f) => f.t >= SERVER0 + 4500).every((f) => f.n === 0), `the marker still drawn at ${last} ms (it lands at 4500)`);
+      // the pulse's peaks: the drawn alpha, smoothed over 175 ms, at its highest within 300 ms either side
+      const on = r.filter((f) => f.n > 0), sm = on.map((f, i) => { const w = on.slice(Math.max(0, i - 3), i + 4); return w.reduce((a, q) => a + q.sum, 0) / w.length; });
+      const peaks = [];
+      for (let i = 12; i < on.length - 12; i++) if (sm.slice(i - 12, i + 13).every((v, j) => v <= sm[i] || j === 12)) peaks.push(on[i].t - SERVER0);
+      const gaps = peaks.slice(1).map((p, i) => p - peaks[i]);
+      console.log(`    c12 markers: drawn ${first}-${last} ms, pulse peaks at ${peaks.join(', ')} ms`);
+      assert.ok(peaks.length >= 2, `pulse peaks ${peaks.join(', ')}`);
+      for (const g of gaps) assert.ok(g >= 800, `the pulse peaks ${g} ms apart (a period of at least 0.8 s)`);
+      // a tracking marker follows its tank until lockAt and then stays put while the tank drives on
+      const B = atkFrame({ a: { id: 702, t0: SERVER0 + 1000, markerAt: SERVER0 + 1000, impactAt: SERVER0 + 3000, markers: [{ k: 'circle', x: youX, r: 500 }], track: [{ h: you, lockAt: SERVER0 + 2000 }] } });
+      const ticks = [];
+      for (let t = SERVER0 + 1000; t <= SERVER0 + 3000; t += 100) ticks.push({ at: t, m: tickFrame({ t, m: [[you, youX + 0.4 * (t - SERVER0 - 1000), 1, 450]] }) });
+      const k = await cdp.ev(`(() => {
+        const id = C12.make(${J(snap)}, { cam: { cx: ${youX + 400}, z: 1.3 }, frames: ${J(ticks)} }); C12.apply(id, [${J(B)}]);
+        const out = {};
+        // the ring's own strokes (alpha over 140), not the pulsing fade's faint edge
+        for (const dt of [1100, 1500, 2050, 2500, 2950]) { C12.run(id, ${SERVER0} + dt, ['markers']); const q = C12.box((r, g, b, a) => a > 140); out[dt] = { l: q.l, r: q.r, t: q.t, b: q.b, n: q.n }; }
+        C12.done(id); return out;
+      })()`);
+      assert.ok(k[1500].l - k[1100].l > 8, `before lockAt the marker does not follow its tank (${J(k[1100])} then ${J(k[1500])})`);
+      for (const dt of [2500, 2950]) for (const e of ['l', 'r', 't', 'b']) assert.ok(Math.abs(k[dt][e] - k[2050][e]) <= 0.5, `the tracking marker moved after lockAt: ${J(k[2050])} then at ${dt} ${J(k[dt])}`);
+    });
+
+    // the times in a phase-2 Geode fight when the Scorpion is on the play plane and on the cave wall
+    const geode = snapFrame({ arenaId: 'geode', bossId: 'scorpion', phase: 2, n: 8 });
+    const planes = await cdp.ev(`(() => {
+      if (!window.C12 || !C12.ST) return null;
+      const f = C12.ST.createFight(${J(geode)}); let play = null, behind = null;
+      for (let t = ${SERVER0}; t < ${SERVER0 + 60000} && (play === null || behind === null); t += 250) {
+        const p = C12.BS.poseAt(f.boss.script, t).plane, q = C12.BS.poseAt(f.boss.script, t + 600).plane;
+        if (p === 'play' && q === 'play' && play === null) play = t;
+        if (p === 'behind' && q === 'behind' && behind === null) behind = t;
+      }
+      return { play, behind };
+    })()`).catch(() => null);
+
+    await tc('c12 what you see is what you hit', async () => {
+      assert.ok(planes && planes.play !== null && planes.behind !== null, `no play or cave-wall time in 60 s of phase 2: ${J(planes)}`);
+      const r = await cdp.ev(`(() => {
+        const out = [];
+        for (const t of [${planes.play}, ${planes.behind}]) for (const cam of [{ cx: ${BOSS_X}, z: 1 }, { cx: ${BOSS_X - 1500}, cy: ${0.55 * WB_H}, z: 1.3 }, { cx: ${BOSS_X + 1000}, cy: ${0.45 * WB_H}, z: 1.8 }]) {
+          const id = C12.make(${J(geode)}, { cam }), F = C12.F[id];
+          C12.draw(id, t);
+          const w = C12.BS.weakSpotAt(F.f.boss.script, t), q = C12.scr(id, ${WB_FX} + w.x01 * ${WB_FW}, w.y01 * ${WB_H});
+          out.push({ t, cam, plane: window.__wbBoss.plane, core: window.__wbBoss.core, want: q, order: window.__wbOrder.slice() });
+          C12.done(id);
+        }
+        return out;
+      })()`);
+      for (const s of r) {
+        const d = Math.hypot(s.core.x - s.want.x, s.core.y - s.want.y);
+        console.log(`    c12 wysiwyh ${s.plane} t+${s.t - SERVER0} cam ${J(s.cam)}: the drawn weak spot ${d.toFixed(2)} px from toScreen(weakSpotAt)`);
+        assert.ok(d <= 1.5, `${s.plane} at ${J(s.cam)}: the drawn weak spot ${J(s.core)} is ${d.toFixed(2)} px from ${J(s.want)}`);
+        assert.deepEqual(s.order, C12_ORDER);
+      }
+      assert.deepEqual(r.map((s) => s.plane), ['play', 'play', 'play', 'behind', 'behind', 'behind']);
+    });
+
+    await tc('c12 size steps ease over 1 s', async () => {
+      const s = snapFrame({ n: 4 }), m = snapFrame({ n: 4 });
+      m.boss.size = 'M'; m.boss.script.size = [{ size: 'M', at: SERVER0 - 50000 }];
+      const grow = growFrame({ max: 10000, hp: 8500, size: 'M' });
+      const r = await cdp.ev(`(() => {
+        const ids = { S: C12.make(${J(s)}), M: C12.make(${J(m)}), G: C12.make(${J(s)}), R: C12.make(${J(s)}, { reduced: true }) };
+        C12.apply(ids.G, [${J(grow)}]); C12.apply(ids.R, [${J(grow)}]);
+        const h = {};
+        for (const [k, id] of Object.entries(ids)) for (const dt of [16, 500, 1000]) { C12.draw(id, ${SERVER0} + dt, ['boss']); const q = C12.box((r, g, b, a) => a > 8); h[k + dt] = q.b - q.t; }
+        for (const id of Object.values(ids)) C12.done(id);
+        return h;
+      })()`);
+      console.log(`    c12 size: S ${r.S500.toFixed(1)} px, M ${r.M500.toFixed(1)} px, growing ${r.G16.toFixed(1)} / ${r.G500.toFixed(1)} / ${r.G1000.toFixed(1)} px at 16 / 500 / 1000 ms, reduced ${r.R16.toFixed(1)} px at 16 ms`);
+      const step = r.M500 - r.S500, mid = (r.S500 + r.M500) / 2;
+      assert.ok(step > 5, `the step S to M is ${step} px`);
+      assert.ok(Math.abs(r.G500 - mid) <= Math.max(1.5, 0.1 * step), `at 0.5 s the boss is ${r.G500} px tall, half the step is ${mid} (+-10%)`);
+      assert.ok(Math.abs(r.G1000 - r.M1000) <= 1, `at 1 s the boss is ${r.G1000} px, size M ${r.M1000}`);
+      assert.ok(Math.abs(r.G16 - r.S16) < Math.abs(r.G16 - r.M16), 'the step was not eased from S');
+      assert.ok(Math.abs(r.R16 - r.M16) <= 1, `under reduced motion the boss is ${r.R16} px on the next frame, size M ${r.M16}`);
+    });
+
+    await tc('c12 a weak-spot hit sparks gold', async () => {
+      const r = await cdp.ev(`(() => {
+        const id = C12.make(${J(snapFrame({ n: 8 }))}), F = C12.F[id], w = C12.BS.weakSpotAt(F.f.boss.script, ${SERVER0});
+        const x = ${WB_FX} + w.x01 * ${WB_FW}, y = w.y01 * ${WB_H};
+        C12.apply(id, [${J(impactFrame({ id: 900, by: handle(3), weak: true, dmg: 50 }))}].map((m) => ({ ...m, burst: [x, y, 750] })));
+        C12.draw(id, ${SERVER0 + 10});
+        WB_HOST.fx.clear();
+        C12.draw(id, ${SERVER0 + 40}, ['fx']);
+        const gold = C12.box((r, g, b, a) => a > 40 && r > 200 && g > 140 && b < 150 && r - b > 90), all = C12.box((r, g, b, a) => a > 40);
+        const want = C12.scr(id, x, y), sp = window.__wbSparks.slice();
+        C12.done(id); return { gold, all, want, sp };
+      })()`);
+      const d = Math.hypot(r.gold.cx - r.want.x, r.gold.cy - r.want.y);
+      console.log(`    c12 weak spark: ${r.gold.n} gold px of ${r.all.n}, centroid ${d.toFixed(2)} px from the impact`);
+      assert.deepEqual(r.sp.map((s) => s.kind), ['gold']);
+      assert.ok(r.gold.n >= 20 && r.gold.n >= 0.95 * r.all.n, `${r.gold.n} gold px of the ${r.all.n} drawn`);
+      assert.ok(d <= 1.5, `the gold is centred ${d.toFixed(2)} px from the impact point`);
+      assert.equal(r.all.white, 0, 'the spark holds #FFFFFF');
+    });
+
+    await tc('c12 a hit on a background-plane boss sparks on it', async () => {
+      assert.ok(planes && planes.behind !== null, `no cave-wall time: ${J(planes)}`);
+      const tb = planes.behind;
+      const r = await cdp.ev(`(() => {
+        const id = C12.make(${J(geode)}, { shells: [] }), F = C12.F[id];
+        C12.draw(id, ${tb});
+        const p = C12.BS.poseAt(F.f.boss.script, ${tb}), x = ${WB_FX} + p.x01 * ${WB_FW}, y = p.y01 * ${WB_H};
+        C12.apply(id, [${J(tickFrame({ t: 0 }))}].map((m) => ({ ...m, t: ${tb} })));
+        C12.apply(id, [${J(impactFrame({ id: 901, by: handle(2), dmg: 30 }))}].map((m) => ({ ...m, burst: [x, y, 750] })));
+        C12.draw(id, ${tb + 10});
+        const order = window.__wbOrder.slice();
+        WB_HOST.fx.clear();
+        C12.draw(id, ${tb + 40}, ['fx']);
+        const amber = C12.box((r, g, b, a) => a > 40 && r > 200 && g > 120 && b < 170 && r - b > 70), drawn = C12.box((r, g, b, a) => a > 40), sp = window.__wbSparks.slice(), want = C12.scr(id, x, y);
+        C12.draw(id, ${tb + 40}, ['boss']);
+        const k = C12.dpr(), on = WB_HOST.ctx.getImageData(Math.round(want.x * k), Math.round(want.y * k), 1, 1).data[3];
+        C12.done(id); return { order, amber, drawn, sp, want, on, plane: window.__wbBoss.plane };
+      })()`);
+      const d = Math.hypot(r.amber.cx - r.want.x, r.amber.cy - r.want.y);
+      console.log(`    c12 cave-wall spark: ${r.amber.n} amber px, centroid ${d.toFixed(2)} px from the impact, boss alpha ${r.on} under it`);
+      assert.equal(r.plane, 'behind');
+      assert.deepEqual(r.sp.map((s) => s.kind), ['amber']);
+      assert.ok(r.amber.n >= 20 && r.amber.n >= 0.95 * r.drawn.n && d <= 1.5, `${r.amber.n} amber px of the ${r.drawn.n} drawn, centred ${d.toFixed(2)} px from the impact`);
+      assert.equal(r.drawn.white, 0, 'the spark holds #FFFFFF');
+      assert.ok(r.on > 0, 'the spark is not on the drawn boss');
+      assert.ok(r.order.indexOf('fx') > r.order.indexOf('shells'), 'the spark is not drawn after the shells');
+      // on the cave wall the boss is drawn once a frame, by the arena's o.behind, never again on the play plane
+      const log = await cdp.ev(`(() => { const id = C12.make(${J(geode)}, { spy: true }); C12.draw(id, ${tb}); const l = C12.log.slice(); C12.done(id); return l; })()`);
+      const bi = log.map((k, i) => (k.startsWith('boss.') ? i : -1)).filter((i) => i >= 0);
+      assert.equal(bi.length, 1, `the cave-wall boss drawn ${bi.length} times (${log.join(', ')})`);
+      assert.ok(bi[0] > log.indexOf('arena.draw') && bi[0] < log.indexOf('arena.end'), `the cave-wall boss is not drawn inside the arena (${log.join(', ')})`);
+    });
+
+    await tc('c12 edge markers are the approved look, the YOU marker red while covered', async () => {
+      const snap = snapFrame({ n: 8 }), youX = snap.players[0][5];
+      for (const p of snap.players) if (p[3] === -1) p[10] = 3;
+      const A = atkFrame({ a: { id: 703, t0: SERVER0, markerAt: SERVER0, impactAt: SERVER0 + 4000, markers: [{ k: 'circle', x: youX, r: 800 }] } });
+      await cdp.ev(`window.WB_CAM_DATA = ${read('test/fixtures/wb-approved/wb-cam-data.json')}; ${read('test/fixtures/wb-approved/wb-camera.js')}; true`);
+      const r = await cdp.ev(`(() => {
+        const out = {};
+        for (const reduced of [false, true]) {
+          const id = C12.make(${J(snap)}, { cam: { cx: ${BOSS_X + 3000}, z: 1.6 }, reduced }); C12.apply(id, [${J(A)}]);
+          const hs = [];
+          for (const dt of [500, 750]) { C12.draw(id, ${SERVER0} + dt, ['edges']); hs.push(C12.hash([{ l: 0, t: 0, r: C12.vw(), b: C12.vh() }])[0]); }
+          if (!reduced) {
+            C12.draw(id, ${SERVER0 + 500}, ['edges']);
+            const marks = window.__wbMarks.map((m) => ({ ...m, dot: m.gold })), T = window.__wbMarksT, c2 = C12.cv2, k = C12.dpr();
+            c2.width = WB_HOST.canvas.width; c2.height = WB_HOST.canvas.height;
+            const g = c2.getContext('2d'); g.setTransform(k, 0, 0, k, 0, 0); WB_CAMERA.drawMarkers(g, marks, T, false);
+            const a = WB_HOST.ctx.getImageData(0, 0, c2.width, c2.height).data, b = g.getImageData(0, 0, c2.width, c2.height).data;
+            let diff = 0, ink = 0; for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) diff++; if (i % 4 === 3 && a[i]) ink++; }
+            out.marks = window.__wbMarks.map((m) => ({ kind: m.kind, color: m.color, pulse: m.pulse, label: m.label })); out.diff = diff; out.ink = ink;
+          }
+          out[reduced ? 'reduced' : 'full'] = hs;
+          C12.done(id);
+        }
+        return out;
+      })()`);
+      console.log(`    c12 edges: ${r.marks.map((m) => m.kind + (m.label ? ' ' + m.label : '')).join(', ')}; ${r.ink} px drawn, ${r.diff} bytes off the approved drawMarkers`);
+      const youM = r.marks.find((m) => m.kind === 'you');
+      assert.ok(youM && youM.color === '#ff3b30' && youM.pulse, `the YOU marker ${J(youM)}`);
+      assert.ok(r.marks.some((m) => m.kind === 'squad' && m.label), `no squad marker: ${J(r.marks)}`);
+      assert.ok(r.ink > 100, `${r.ink} marker px`);
+      assert.equal(r.diff, 0, 'the edge markers are not the approved drawMarkers\' pixels');
+      assert.notEqual(r.full[0], r.full[1], 'the covered YOU marker does not pulse');
+      assert.equal(r.reduced[0], r.reduced[1], 'under reduced motion the YOU marker is not steady');
+    });
+
+    await tc('c12 no page errors at 874 x 402', () => { assert.deepEqual(cdp.errors.splice(0), [], 'page errors'); });
+
+    await up(750, 238);
+    await tc('c12 squad names never overlap', async () => {
+      const snap = snapFrame({ n: 12 });
+      for (const p of snap.players) if (p[3] === -1 && [2, 3, 4, 5, 6].includes(p[4])) p[10] = 7;
+      const r = await cdp.ev(`(() => {
+        const id = C12.make(${J(snap)}, { cam: { cx: ${laneX('lunar', -1, 4)}, z: 1 } });
+        C12.draw(id, ${SERVER0 + 400});
+        const names = C12.F[id].r.names(), vw = C12.vw(), vh = C12.vh(); C12.done(id); return { names, vw, vh };
+      })()`);
+      console.log(`    c12 names at 750x238: ${r.names.map((n) => `${n.label} row ${n.row}`).join(', ')}`);
+      assert.ok(r.names.length >= 2, `${r.names.length} names drawn`);
+      disjoint(r.names, 'name');
+      for (const n of r.names) {
+        assert.ok(n.px >= 12 && n.b - n.t >= 12, `${n.label} at ${n.px} px`);
+        assert.ok(n.row >= 0 && n.row <= 2, `${n.label} on row ${n.row}`);
+        assert.ok(n.row === 0 || (n.line && n.line.y1 <= n.line.y0), `${n.label} is lifted to row ${n.row} without a leader line`);
+        assert.ok(n.l >= 0 && n.r <= r.vw && n.t >= 0 && n.b <= r.vh, `${n.label} leaves the view`);
+      }
+      assert.deepEqual(cdp.errors.splice(0), [], 'page errors');
     });
   } finally { cdp.close(); srv.stop(); }
 }
