@@ -43,6 +43,11 @@
     } catch { /* the reporter must never be the second crash */ }
   }
 
+  // The same channel for an error the code caught itself (ruling RL-18): the
+  // World Boss controller reports a frame the server refused and a fight part
+  // that faulted, and bay.js a tank sprite that failed. `where` is the source.
+  window.reportClientError = (where, e) => report(String((e && e.message) || e), where, e && e.stack);
+
   window.addEventListener('error', (e) => {
     report(
       e.message || 'unknown error',

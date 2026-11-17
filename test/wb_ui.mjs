@@ -25,6 +25,9 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHROME, ROOT, hasChrome, sleep, startServer, openChrome, openGame, stubSocket, inject, pixelHash, TAP_SOCKET } from './fixtures/wb-page.mjs';
+import { snapFrame, impactFrame, leftFrame, storm, SERVER0, handle as hOf } from './fixtures/wb-frames.mjs';
+import { PLAYBACK_HZ } from '../public/wb/wb-const.js';
+import { zBase } from '../public/wb/wb-camera.js';
 
 if (!hasChrome()) { console.log(`SKIP  wb_ui tests -- no Chrome at ${CHROME}`); process.exit(3); }
 const RUN_MS = 300000;
@@ -1065,6 +1068,492 @@ if (want('c21')) {
       console.log('    ' + worst.join('; '));
     });
     await t('c21 no page errors', () => { assert.deepEqual(cdp.errors, []); });
+  } finally {
+    cdp.close(); srv.stop();
+  }
+}
+
+// ---- c13: the controller, the frame seam and fight input ---------------------
+// WHY C13 EXISTS. The fight runs inside app.js's page through one seam
+// (WB.frame), one loader (loadWB) and the player's input routed to the
+// controller (public/wb/wb.js). Four failures would only show on a real
+// phone, and each has its case here (the plan's Review Focus 1-4): a snap that
+// arrives while the modules are still loading (it must wait and be replayed,
+// never dropped); the app put in the background mid-fight (on return the
+// fight jumps to server time with at most one flash, and the hidden-tab
+// interval never steps the held match); the socket dropping in a fight
+// joined from a held match (the reconnect must resume the fight, not drag the
+// player back into the match); and the view changing size mid-fight (the
+// scale, the framing and the HUD's keep-out must follow on the next frame).
+// The rest pin the input's rates the server enforces (a frame over them is
+// dropped, so a release could be lost), the notices' words, and the art's
+// memory at DPR 3.
+if (want('c13')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  // The socket as a recorder that stamps each frame with the page's clock.
+  const RECORD = `(() => { window.__tx = []; S.ws = { readyState: 1, send(s) { const m = JSON.parse(s); m.__t = performance.now(); window.__tx.push(m); } }; S.connected = true; return true; })()`;
+  const strip = (m) => { const { __t, ...rest } = m; void __t; return rest; };
+  const AMMO = { mortar: 2, cluster: 2, napalm: 2 };
+  const snapOf = (o) => snapFrame({ ammo: AMMO, ...o });
+  // Opens a fight whose art is already in the page, and waits for its first frame.
+  const openFight = async (o) => {
+    await cdp.ev(`(handle(${JSON.stringify(snapOf(o))}), true)`);
+    if (!(await cdp.until('wbActive() && WB.peek().drawnAt !== null', 15000))) throw new Error('the fight never drew a frame');
+  };
+  const TEXT = {
+    idle: 'You were moved out of the fight for being idle. Join again any time while it lasts.',
+    restart: 'The World Boss fight will resume in about a minute.',
+    address: 'Too many players on this connection are already in this World Boss.',
+    full: 'All World Boss arenas are full. Try again in a minute.',
+  };
+  try {
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2 });
+    await stubSocket(cdp);
+    await cdp.ev(RECORD);
+
+    await t('c13 frames queued while loading', async () => {
+      // The modules and the art come over a link with 800 ms of latency, so
+      // the snap and three impacts land long before the import resolves.
+      // (The brief's CDP Fetch hold on /wb/wb.js needs Fetch.requestPaused
+      // answered, and this harness has no CDP event hook; the latency holds
+      // every module request instead, which keeps the import from resolving
+      // for several seconds, as on a slow phone.)
+      await cdp.send('Network.enable');
+      await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+      await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 800, downloadThroughput: -1, uploadThroughput: -1 });
+      try {
+        const hits = [8400, 8300, 8200].map((hp, i) => impactFrame({ id: 900 + i, hp, max: 10000, burst: [24900, 3000, 300] }));
+        // lane 6 (x 17,700): 5,220 units of the band to its right, for the 2 s drive below
+        const q = await cdp.ev(`(() => { for (const f of ${JSON.stringify([snapOf({ ev: 1, youLane: 6 }), ...hits])}) handle(f); return { loaded: WB !== null, queued: wbQueue.map((m) => m.op) }; })()`);
+        assert.equal(q.loaded, false, 'the controller was loaded already, so nothing waited');
+        assert.deepEqual(q.queued, ['snap', 'impact', 'impact', 'impact']);
+        if (!(await cdp.until('wbActive()', 40000, 200))) throw new Error('the fight never opened');
+        const r = await cdp.ev(`({ hp: WB.peek().f.boss.hp, max: WB.peek().f.boss.max, queued: wbQueue.length })`);
+        assert.deepEqual(r, { hp: 8200, max: 10000, queued: 0 });
+      } finally {
+        await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+        await cdp.send('Network.setCacheDisabled', { cacheDisabled: false });
+        await cdp.send('Network.disable');
+      }
+      if (!(await cdp.until('WB.peek().drawnAt !== null', 15000))) throw new Error('the fight never drew a frame');
+    });
+
+    await t('c13 a snap opens the fight', async () => {
+      const r = await cdp.ev(`({ game: $('game').classList.contains('active'), wbf: $('game').classList.contains('wbf'),
+        chips: [...document.querySelectorAll('#weaponStrip .wchip')].map((c) => c.dataset.wid),
+        fire: { disabled: $('fireBtn').disabled, label: document.querySelector('#fireBtn .fb-label').textContent },
+        clock: !!document.querySelector('#stage > #wbHud .wbclk'), dpr: canvas.width / view.cssW,
+        cam: WB.peek().cam.vw === view.cssW && WB.peek().cam.vh === view.cssH })`);
+      assert.deepEqual(r, { game: true, wbf: true, chips: ['cannon', 'mortar', 'cluster', 'napalm'], fire: { disabled: false, label: 'FIRE' }, clock: true, dpr: 2, cam: true });
+    });
+
+    await t('c13 FIRE sends one frame and waits for the server', async () => {
+      await cdp.ev(RECORD);
+      const r = await cdp.ev(`(() => {
+        setAim(45.3, 80);
+        $('fireBtn').click();
+        const at = { disabled: $('fireBtn').disabled, label: document.querySelector('#fireBtn .fb-label').textContent };
+        $('fireBtn').click();
+        return { fires: __tx.filter((m) => m.op === 'fire'), at };
+      })()`);
+      assert.deepEqual(r.fires.map(strip), [{ type: 'wb', op: 'fire', w: 'cannon', a: 453, p: 80, f: 1 }]);
+      assert.deepEqual(r.at, { disabled: true, label: 'FIRE' });
+      // the you frame brings the reload's end: the ring and the number on the cap run to it
+      await cdp.ev(`(handle({ type: 'wb', op: 'you', ammo: ${JSON.stringify(AMMO)}, cdUntil: Math.round(WB.now()) + 5000, fuel: 4500, stun: 0 }), true)`);
+      await sleep(150);
+      const a = await cdp.ev(`({ fire: WB.peek().fire, label: document.querySelector('#fireBtn .fb-label').textContent, disabled: $('fireBtn').disabled })`);
+      await sleep(1100);
+      const b = await cdp.ev(`({ fire: WB.peek().fire, label: document.querySelector('#fireBtn .fb-label').textContent, disabled: $('fireBtn').disabled })`);
+      assert.deepEqual({ label: a.label, disabled: a.disabled, fl: a.fire.label }, { label: '5', disabled: true, fl: '5' });
+      assert.ok(a.fire.frac >= 0 && a.fire.frac < 0.1, 'ring at ' + a.fire.frac);
+      assert.deepEqual({ label: b.label, disabled: b.disabled }, { label: '4', disabled: true });
+      assert.ok(b.fire.frac > 0.2 && b.fire.frac < 0.35, 'ring at ' + b.fire.frac);
+      // a tap while it reloads sends nothing; the reload's end brings FIRE back
+      const n = await cdp.ev(`($('fireBtn').click(), __tx.filter((m) => m.op === 'fire').length)`);
+      assert.equal(n, 1);
+      await cdp.ev(`(handle({ type: 'wb', op: 'you', ammo: ${JSON.stringify(AMMO)}, cdUntil: 0, fuel: 4500, stun: 0 }), true)`);
+      if (!(await cdp.until(`!$('fireBtn').disabled && document.querySelector('#fireBtn .fb-label').textContent === 'FIRE'`, 3000))) throw new Error('FIRE did not come back');
+    });
+
+    await t('c13 driving sends press and release, at most 10 a second', async () => {
+      await cdp.ev(RECORD);
+      const x0 = await cdp.ev('WB.peek().pred.x');
+      await cdp.ev(`$('moveRight').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))`);
+      await sleep(2000);
+      const r = await cdp.ev(`($('moveRight').dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true })),
+        { drives: __tx.filter((m) => m.op === 'drive').map((m) => m.d), x: WB.peek().pred.x, fuel: WB.peek().fuel })`);
+      assert.deepEqual(r.drives, [1, 0]);
+      const moved = r.x - x0;
+      // 60 units a 45 ms tick for the 2 s held (44 ticks, give or take the CDP round trips)
+      assert.ok(moved >= 40 * 60 && moved <= 48 * 60 && moved % 60 === 0, 'the prediction drove ' + moved + ' units');
+      assert.equal(r.fuel, 4500 - moved, 'a unit of fuel a unit driven');
+      // 30 presses and releases in 1 s: at most 10 frames a second, and the last one is the release
+      await cdp.ev(RECORD);
+      const t0 = await cdp.ev(`new Promise((res) => { const b = $('moveRight'), t0 = performance.now(); let i = 0;
+        const step = () => { b.dispatchEvent(new PointerEvent(i % 2 ? 'pointerup' : 'pointerdown', { bubbles: true, cancelable: true })); if (++i < 30) setTimeout(step, 33); else res(t0); };
+        step(); })`);
+      await sleep(600);
+      const d = await cdp.ev(`__tx.filter((m) => m.op === 'drive').map((m) => ({ d: m.d, t: m.__t }))`);
+      const inSecond = d.filter((x) => x.t - t0 < 1000).length;
+      assert.ok(inSecond >= 2 && inSecond <= 10, inSecond + ' drive frames in the toggling second');
+      for (let i = 0; i + 10 < d.length; i++) assert.ok(d[i + 10].t - d[i].t >= 1000, 'eleven drive frames inside one second');
+      for (let i = 1; i < d.length; i++) assert.notEqual(d[i].d, d[i - 1].d, 'a drive frame repeated the last one');
+      assert.equal(d[d.length - 1].d, 0, 'the release was not the last frame sent');
+    });
+
+    await t('c13 aim at most 4 a second', async () => {
+      await cdp.ev(RECORD);
+      const at = await cdp.ev(`(() => { const r = canvas.getBoundingClientRect(); const x = r.left + r.width * 0.5, y = r.top + r.height * 0.3;
+        return { x, y, top: document.elementFromPoint(x, y) === canvas }; })()`);
+      assert.ok(at.top, 'the canvas is not on top at the aim point');
+      // 60 moves on a 16 ms beat (the last at 960 ms), the pull swinging round
+      // the anchor from 10 to 80 degrees below it, so every move turns the aim.
+      // The pointer events are made in the page on a timer: CDP's own mouse
+      // events are delivered a frame at a time, so on a 30 fps run (Energy
+      // Saver on a low battery) 60 of them take 2 s, not 1.
+      const span = await cdp.ev(`new Promise((res) => {
+        const R = 80, x0 = ${at.x}, y0 = ${at.y};
+        const ev = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+        const pt = (i) => { const th = ((10 + (70 * (i - 1)) / 59) * Math.PI) / 180; return [x0 - R * Math.cos(th), y0 + R * Math.sin(th)]; };
+        ev('pointerdown', x0, y0);
+        const t0 = performance.now();
+        let i = 0;
+        const step = () => {
+          ev('pointermove', ...pt(++i));
+          if (i < 60) setTimeout(step, Math.max(0, t0 + (i + 1) * 16 - performance.now()));
+          else { const span = performance.now() - t0; ev('pointerup', ...pt(60)); res(span); }
+        };
+        setTimeout(step, 16);
+      })`);
+      await sleep(700);
+      const r = await cdp.ev(`({ aims: __tx.filter((m) => m.op === 'aim').map((m) => ({ a: m.a, t: m.__t })), final: Math.round(myAim().angle * 10), mine: WB.peek().aim })`);
+      assert.ok(span >= 900 && span <= 1040, 'the 60 moves took ' + span.toFixed(0) + ' ms, not about 1 s');
+      assert.ok(r.aims.length >= 2 && r.aims.length <= 4, r.aims.length + ' aim frames for 60 moves in ' + span.toFixed(0) + ' ms');
+      for (let i = 0; i + 4 < r.aims.length; i++) assert.ok(r.aims[i + 4].t - r.aims[i].t >= 1000, 'five aim frames inside one second');
+      for (let i = 1; i < r.aims.length; i++) assert.ok(r.aims[i].t - r.aims[i - 1].t >= 250, 'two aim frames ' + (r.aims[i].t - r.aims[i - 1].t).toFixed(0) + ' ms apart');
+      assert.equal(r.aims[r.aims.length - 1].a, r.final, 'the last aim frame is not the final aim');
+      assert.equal(Math.round(r.mine.angle * 10), r.final);
+    });
+
+    await t('c13 ping on entering and every 10 s', async () => {
+      await cdp.ev(RECORD);
+      const t0 = await cdp.ev(`(() => { const t = performance.now(); handle(${JSON.stringify(snapOf({ ev: 2 }))}); return t; })()`);
+      await sleep(10700);
+      const p = await cdp.ev(`__tx.filter((m) => m.op === 'ping' && m.__t >= ${t0}).map((m) => ({ c: m.c, t: m.__t }))`);
+      assert.ok(p.length >= 2, p.length + ' pings');
+      assert.ok(p[0].t - t0 >= 0 && p[0].t - t0 <= 100, 'the first ping went ' + (p[0].t - t0).toFixed(0) + ' ms after the snap');
+      assert.ok(Math.abs(p[1].t - p[0].t - 10000) <= 300, 'the next ping went ' + (p[1].t - p[0].t).toFixed(0) + ' ms after the first');
+      for (const x of p) assert.ok(Math.abs(x.c - x.t) < 5, 'a ping carries the client clock it left at');
+    });
+
+    await t('c13 reconnect resumes the fight, not the held match', async () => {
+      const held = JSON.stringify({ code: 'HELD', token: 'tok-held' });
+      const r = await cdp.ev(`(async () => {
+        localStorage.setItem('cc_resume', ${JSON.stringify(held)});
+        const sent = [];
+        class Stand { constructor(url) { this.url = url; this.readyState = 0; window.__stand = this; } send(s) { sent.push(JSON.parse(s)); } close() { this.readyState = 3; } }
+        const Real = window.WebSocket, keep = S.ws;
+        window.WebSocket = Stand;
+        try { S.ws = null; window.__connect(); } finally { window.WebSocket = Real; }
+        const ws = window.__stand;
+        ws.readyState = 1; ws.onopen();
+        const t0 = performance.now();
+        while (performance.now() - t0 < 10000 && !sent.some((m) => m.type === 'wb')) await new Promise((res) => setTimeout(res, 50));
+        await new Promise((res) => setTimeout(res, 300));
+        S.ws = keep;
+        return { kinds: sent.map((m) => m.type + (m.op ? ':' + m.op : '')), wb: sent.filter((m) => m.type === 'wb'), held: localStorage.getItem('cc_resume'), active: wbActive() };
+      })()`);
+      assert.deepEqual(r.wb, [{ type: 'wb', op: 'resume' }]);
+      assert.ok(!r.kinds.includes('resume'), 'the held match was resumed: ' + r.kinds.join(', '));
+      assert.equal(r.held, held, 'cc_resume was not kept');
+      assert.equal(r.active, true);
+      const hello = r.kinds.indexOf('hello');
+      if (hello >= 0) assert.ok(hello < r.kinds.indexOf('wb:resume'), 'the fight resume went before the hello: ' + r.kinds.join(', '));
+      await cdp.ev(`(localStorage.removeItem('cc_resume'), true)`);
+    });
+
+    await t('c13 return from background', async () => {
+      const st = storm({ n: 50, seconds: 20, seed: 3 });
+      st.snap.ev = 3;
+      // your own blasts landing just before the return: only one of them may flash
+      const own = [0, 1, 2].map((i) => impactFrame({ id: 7000 + i, by: 'AA', hp: 50000, max: 100000, burst: [24900 + i * 200, 3000, 400] }));
+      const frames = [...st.frames.map((x) => x.m), ...own];
+      await cdp.ev(RECORD);
+      await cdp.ev(`(handle(${JSON.stringify(st.snap)}), true)`);
+      if (!(await cdp.until(`wbActive() && WB.peek().f.ev === 3 && WB.peek().drawnAt !== null`, 10000))) throw new Error('the storm fight never drew');
+      // hidden: no animation frames, document.hidden, the held match's terrain
+      // standing in (so only the fight guard can keep the interval off it)
+      await cdp.ev(`(() => {
+        window.__raf = window.requestAnimationFrame; window.requestAnimationFrame = () => 0;
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.__adv = 0; window.__advReal = window.advanceAnim; window.advanceAnim = () => { window.__adv++; };
+        window.__terrainKeep = S.terrain; S.terrain = new Array(64).fill(1000);
+        window.__connKeep = window.connect; window.__reconn = 0; window.connect = () => { window.__reconn++; };
+        return true;
+      })()`);
+      await cdp.ev(`(() => { for (const f of ${JSON.stringify(frames)}) handle(f); return true; })()`);
+      await sleep(1300);   // the hidden-tab interval runs three times
+      const back = await cdp.ev(`new Promise((res) => {
+        const p = performance.now();
+        WB.sync.sample(p, ${SERVER0 + 20100}, p);
+        __tx.length = 0;
+        delete document.hidden; delete document.visibilityState;
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.requestAnimationFrame = window.__raf;
+        requestAnimationFrame(frame);
+        const t0 = performance.now(), seen = new Set(); let last = lastFlashAt, frames = 0;
+        const loop = () => {
+          frames++;
+          if (lastFlashAt !== last) { seen.add(lastFlashAt); last = lastFlashAt; }
+          if (performance.now() - t0 < 1000) requestAnimationFrame(loop);
+          else {
+            const P = WB.peek();
+            import('/wb/wb-clock.js').then((C) => res({ flashes: seen.size, frames, t0, drawnAt: P.drawnAt,
+              drawn: P.shells.at(P.drawnAt, { max: 1e9 }).map((s) => s.id),
+              clock: document.querySelector('#wbHud .wbclk').textContent, want: C.mmss(C.fightClock(P.f.clock, P.drawnAt).left),
+              pings: __tx.filter((m) => m.op === 'ping').map((m) => m.__t - t0) }));
+          }
+        };
+        requestAnimationFrame(loop);
+      })`);
+      assert.ok(back.frames > 5, 'only ' + back.frames + ' frames after the return');
+      assert.ok(back.flashes <= 1, back.flashes + ' flash onsets in the second after the return');
+      // the shells drawn are those still in flight at server now: fired, not landed, not past their end
+      const landed = new Set(frames.filter((m) => m.op === 'impact').map((m) => m.id));
+      const flying = new Set(frames.filter((m) => m.op === 'shot' && m.t0 <= back.drawnAt && !landed.has(m.id) && m.t0 + Math.round((m.ends[0][2] * 1000) / PLAYBACK_HZ) > back.drawnAt).map((m) => m.id));
+      assert.ok(back.drawn.length > 0 && flying.size > 0, 'no shell in flight to draw');
+      for (const id of back.drawn) assert.ok(flying.has(id), 'shell ' + id + ' is drawn but is not in flight at server now');
+      assert.equal(back.clock, back.want);
+      assert.ok(back.pings.length === 1 && back.pings[0] >= -5 && back.pings[0] < 100, 'the return pinged at ' + back.pings.join(', '));
+      await sleep(2300);
+      const after = await cdp.ev(`({ reconn: window.__reconn, adv: window.__adv })`);
+      assert.equal(after.reconn, 1, 'no pong in 2 s did not open a new socket');
+      assert.equal(after.adv, 0, 'the hidden-tab interval stepped the held match ' + after.adv + ' times');
+      // a pong inside the 2 s keeps the socket
+      await cdp.ev(RECORD);
+      await cdp.ev(`(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange'));
+        delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); return true; })()`);
+      await sleep(300);
+      await cdp.ev(`(() => { const p = __tx.filter((m) => m.op === 'ping').pop(); handle({ type: 'wb', op: 'pong', c: p.c, now: Math.round(WB.now()) }); return true; })()`);
+      await sleep(2200);
+      assert.equal(await cdp.ev('window.__reconn'), 1, 'a socket that answered was closed');
+      await cdp.ev(`(() => { window.advanceAnim = window.__advReal; S.terrain = window.__terrainKeep; window.connect = window.__connKeep; return true; })()`);
+      await cdp.ev(RECORD);
+    });
+
+    await t('c13 dock toggle mid-fight', async () => {
+      await cdp.ev(`(setDockCollapsed(false, false), true)`);
+      await sleep(300);
+      const r = await cdp.ev(`new Promise((res) => {
+        window.__wbPerf = true;
+        const A = WB_ARENAS[WB.peek().f.arenaId], real = A.draw, log = [];
+        A.draw = function (g, w, h, t, o) { log.push({ w, h, vw: view.cssW, vh: view.cssH, hud: o.hud ? o.hud.map((q) => ({ ...q })) : null, marks: (window.__wbMarks || []).slice() }); return real.apply(this, arguments); };
+        const before = { vw: view.cssW, vh: view.cssH };
+        setDockCollapsed(true, false);
+        let n = 0;
+        const loop = () => {
+          if (++n < 20) { requestAnimationFrame(loop); return; }
+          A.draw = real;
+          const c = canvas.getBoundingClientRect(), k = document.querySelector('#wbHud .wbclk').getBoundingClientRect();
+          const Fr = WB_GEOM.fitFrame(view.cssW, view.cssH);
+          const hudFrac = { l: (k.left - c.left - Fr.ox) / Fr.fw, t: (k.top - c.top - Fr.oy) / Fr.fh, r: (k.right - c.left - Fr.ox) / Fr.fw, b: (k.bottom - c.top - Fr.oy) / Fr.fh };
+          res({ before, after: { vw: view.cssW, vh: view.cssH }, log, hudFrac, fw: Fr.fw, fh: Fr.fh, cam: { vw: WB.peek().cam.vw, vh: WB.peek().cam.vh, zb: WB.peek().cam.zb } });
+        };
+        requestAnimationFrame(loop);
+      })`);
+      assert.ok(r.after.vh > r.before.vh, 'collapsing the dock did not grow the view: ' + JSON.stringify(r));
+      const first = r.log.find((e) => e.vw === r.after.vw && e.vh === r.after.vh);
+      assert.ok(first, 'no frame was drawn at the new size');
+      // the first frame drawn at the new size already has the new frame, scale and HUD keep-out
+      assert.ok(Math.abs(first.w - r.fw) < 1e-9 && Math.abs(first.h - r.fh) < 1e-9, 'the arena was drawn at ' + first.w + ' x ' + first.h);
+      const U = Math.min(0.08 * first.h, 0.0368 * first.w);
+      assert.ok(Math.abs(U - 0.08 * r.after.vh) <= 0.01, 'U ' + U + ' at a view ' + r.after.vh + ' high');
+      assert.ok(first.hud && first.hud.length >= 1, 'no HUD keep-out reached the arena');
+      const h = first.hud[0];
+      for (const k of ['l', 't', 'r', 'b']) assert.ok(Math.abs(h[k] - r.hudFrac[k]) * (k === 'l' || k === 'r' ? r.fw : r.fh) <= 1, 'o.hud.' + k + ' ' + h[k] + ' against the clock at ' + r.hudFrac[k]);
+      assert.deepEqual({ vw: r.cam.vw, vh: r.cam.vh }, r.after);
+      assert.ok(Math.abs(r.cam.zb - zBase(r.after.vw, r.after.vh)) < 1e-12, 'z_base did not follow the view');
+      // the edge markers keep clear of the HUD: the camera panned off the boss and your tank
+      await cdp.ev(`(WB.gesture('pan', { dx: -900 }), true)`);
+      await sleep(300);
+      const m = await cdp.ev(`new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const c = canvas.getBoundingClientRect(), huds = [...document.querySelectorAll('#wbHud > div')].filter((e) => !e.hidden).map((e) => { const k = e.getBoundingClientRect(); return { l: k.left - c.left, t: k.top - c.top, r: k.right - c.left, b: k.bottom - c.top }; });
+        res({ marks: (window.__wbMarks || []).map((q) => ({ x: q.x, y: q.y, ang: q.ang, size: q.size, kind: q.kind })), huds });
+      })))`);
+      assert.ok(m.marks.length >= 1, 'no edge marker to test');
+      for (const q of m.marks) {
+        const cx = q.x - (q.size / 2) * Math.cos(q.ang), cy = q.y - (q.size / 2) * Math.sin(q.ang);
+        const b = { l: cx - q.size / 2, t: cy - q.size / 2, r: cx + q.size / 2, b: cy + q.size / 2 };
+        for (const hh of m.huds) assert.ok(b.r <= hh.l || hh.r <= b.l || b.b <= hh.t || hh.b <= b.t, q.kind + ' marker under the HUD');
+      }
+      await cdp.ev(`(window.__wbPerf = false, setDockCollapsed(false, false), true)`);
+    });
+
+    await t('c13 the first frame after joining a boss framing cuts to it', async () => {
+      // The cinema (task C15) asks for a pan each frame; a player who joins in
+      // the middle of one meets it at once. What the first frame did is read
+      // on the second call, before the second frame's camera step.
+      const r = await cdp.ev(`new Promise((res) => {
+        let calls = 0;
+        WB.cinema.boss = () => {
+          if (++calls === 2) { const c = WB.peek().cam; WB.cinema.boss = null; res({ cx: c.cx, trip: c.boss && { ...c.boss.trip } }); }
+          return { target: { cx: 30000, cy: 2760, z: WB.peek().cam.zb }, trip: { kind: 'pan', ms: 800 } };
+        };
+        handle(${JSON.stringify(snapOf({ ev: 4 }))});
+        setTimeout(() => { WB.cinema.boss = null; res(null); }, 5000);
+      })`);
+      assert.ok(r, 'the cinema hook was never asked twice');
+      assert.deepEqual(r.trip, { kind: 'cut', ms: 0 });
+      assert.ok(Math.abs(r.cx - 30000) < 1, 'the first frame put the camera at ' + r.cx + ', not on the framing');
+    });
+
+    await t('c13 two fingers pinch and pan the fight camera', async () => {
+      await openFight({ ev: 5 });
+      await cdp.ev(RECORD);
+      const at = await cdp.ev(`({ z: WB.peek().cam.z, cx: WB.peek().cam.cx })`);
+      // two pointers on the canvas, spreading and moving right together
+      await cdp.ev(`new Promise((res) => {
+        const r = canvas.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const ev = (type, id, px) => canvas.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, clientX: px, clientY: y, bubbles: true, cancelable: true }));
+        ev('pointerdown', 1, x - 40); ev('pointerdown', 2, x + 40);
+        let i = 0;
+        const step = () => {
+          i++;
+          ev('pointermove', 1, x - 40 - i * 8 + i * 10); ev('pointermove', 2, x + 40 + i * 8 + i * 10);
+          if (i < 8) setTimeout(step, 20); else { ev('pointerup', 1, x - 104 + 80); ev('pointerup', 2, x + 104 + 80); setTimeout(res, 200); }
+        };
+        setTimeout(step, 20);
+      })`);
+      const r = await cdp.ev(`({ z: WB.peek().cam.z, cx: WB.peek().cam.cx, hold: !!WB.peek().cam.hold, aimed: __tx.some((m) => m.op === 'aim') })`);
+      assert.ok(r.z > at.z * 1.2, 'the pinch did not zoom: ' + at.z + ' -> ' + r.z);
+      assert.equal(r.hold, true, 'the view is not held where the fingers left it');
+      assert.equal(r.aimed, false, 'two fingers aimed the tank');
+      // driving lets the view go
+      await cdp.ev(`(WB.gesture('drive', { d: -1 }), true)`);
+      await sleep(250);
+      await cdp.ev(`(WB.gesture('drive', { d: 0 }), true)`);
+      await sleep(50);
+      assert.equal(await cdp.ev('!!WB.peek().cam.hold'), false, 'driving did not release the held view');
+    });
+
+    await t('c13 idle, moved and the notices', async () => {
+      // every toast the page shows, as it is added (the long ones stay 5 s, so counting what is on screen would race)
+      await cdp.ev(`(() => { window.__toasts = []; new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes)
+        if (n.classList && n.classList.contains('toast-item')) window.__toasts.push({ text: n.textContent, long: n.classList.contains('long') }); }).observe($('toast'), { childList: true }); return true; })()`);
+      const toastN = () => cdp.ev('window.__toasts.length');
+      const lastToast = () => cdp.ev('window.__toasts[window.__toasts.length - 1] || null');
+      const held = { code: 'IDLE', token: 'tok-idle' };
+      await openFight({ ev: 6 });
+      await cdp.ev(`(${RECORD}, localStorage.setItem('cc_resume', ${JSON.stringify(JSON.stringify(held))}), handle({ type: 'wb', op: 'idle' }), true)`);
+      let r = await cdp.ev(`({ active: wbActive(), wbf: $('game').classList.contains('wbf'), sent: __tx.map(({ __t, ...m }) => m) })`);
+      assert.deepEqual(await lastToast(), { text: TEXT.idle, long: true });
+      assert.deepEqual(r, { active: false, wbf: false, sent: [{ type: 'resume', ...held }] });
+      await cdp.ev(`(localStorage.removeItem('cc_resume'), true)`);
+      // the same notice as a left frame for your own handle
+      await openFight({ ev: 7 });
+      let n0 = await toastN();
+      await cdp.ev(`(handle(${JSON.stringify(leftFrame({ h: 'AA', why: 'idle' }))}), true)`);
+      assert.equal(await cdp.ev('wbActive()'), false);
+      assert.equal(await toastN(), n0 + 1);
+      assert.deepEqual(await lastToast(), { text: TEXT.idle, long: true });
+      // moved: out with no toast, as an op or as a left frame
+      for (const [ev, m] of [[8, { type: 'wb', op: 'moved' }], [9, leftFrame({ h: 'AA', why: 'moved' })]]) {
+        await openFight({ ev });
+        n0 = await toastN();
+        await cdp.ev(`(handle(${JSON.stringify(m)}), true)`);
+        assert.equal(await cdp.ev('wbActive()'), false, m.op + ' left the fight open');
+        assert.equal(await toastN(), n0, m.op + ' raised a toast');
+      }
+      // someone else leaving changes nothing of yours
+      await openFight({ ev: 10 });
+      await cdp.ev(`(handle(${JSON.stringify(leftFrame({ h: hOf(1), why: 'idle' }))}), true)`);
+      assert.equal(await cdp.ev('wbActive()'), true);
+      // the restart notice, with its countdown, then without one
+      n0 = await toastN();
+      await cdp.ev(`(handle({ type: 'wb', op: 'resumeIn', ms: 61000 }), true)`);
+      await sleep(250);
+      r = await cdp.ev(`({ shown: !document.querySelector('#wbHud .wbn').hidden, text: document.querySelector('#wbHud .wbn-t').textContent, count: document.querySelector('#wbHud .wbn-c').textContent })`);
+      assert.deepEqual({ shown: r.shown, text: r.text }, { shown: true, text: TEXT.restart });
+      assert.ok(r.count === '01:00' || r.count === '01:01', 'countdown ' + r.count);
+      await cdp.ev(`(handle({ type: 'wb', op: 'busy', why: 'recovering' }), true)`);
+      await sleep(150);
+      r = await cdp.ev(`({ text: document.querySelector('#wbHud .wbn-t').textContent, count: document.querySelector('#wbHud .wbn-c').textContent })`);
+      assert.deepEqual(r, { text: TEXT.restart, count: '' });
+      assert.equal(await toastN(), n0, 'a notice in the fight raised a toast');
+      // the join refusals, and a bad frame reported without a word to the player
+      await cdp.ev(`(handle({ type: 'wb', op: 'busy', why: 'address' }), true)`);
+      assert.deepEqual(await lastToast(), { text: TEXT.address, long: true });
+      await cdp.ev(`(handle({ type: 'wb', op: 'full' }), true)`);
+      assert.deepEqual(await lastToast(), { text: TEXT.full, long: true });
+      n0 = await toastN();
+      r = await cdp.ev(`(() => { const real = window.reportClientError, got = []; window.reportClientError = (w, e) => got.push([w, e && e.message]);
+        try { handle({ type: 'wb', op: 'busy', why: 'input' }); } finally { window.reportClientError = real; } return got; })()`);
+      assert.equal(r.length, 1);
+      assert.equal(r[0][0], 'wb busy input');
+      assert.equal(await toastN(), n0, 'a refused frame raised a toast');
+      // with no fight open the restart notice is a toast
+      await cdp.ev(`(handle({ type: 'wb', op: 'idle' }), true)`);
+      await cdp.ev(`(handle({ type: 'wb', op: 'resumeIn', ms: 50000 }), true)`);
+      assert.deepEqual(await lastToast(), { text: TEXT.restart, long: true });
+    });
+    await t('c13 leave asks first', async () => {
+      await openFight({ ev: 11 });
+      await cdp.ev(RECORD);
+      const ask = `({ open: !$('confirmLeave').classList.contains('hidden'), title: document.querySelector('#confirmLeave .result').textContent,
+        line: document.querySelector('#confirmLeave p').textContent, yes: $('leaveYesBtn').textContent, no: $('stayBtn').textContent })`;
+      const a = await cdp.ev(`($('leaveBtn').click(), ${ask})`);
+      assert.deepEqual(a, { open: true, title: 'Leave the fight?', line: 'You can come back while it lasts.', yes: 'Leave', no: 'Stay' });
+      const b = await cdp.ev(`($('stayBtn').click(), { ...${ask}, active: wbActive(), sent: __tx.length })`);
+      assert.deepEqual(b, { open: false, title: 'Leave the game?', line: "You'll forfeit this match and return to the menu.", yes: 'Leave game', no: 'Keep playing', active: true, sent: 0 });
+      const c = await cdp.ev(`(window.__samePage = 1, $('leaveBtn').click(), $('leaveYesBtn').click(), { ...${ask}, active: wbActive(), wbf: $('game').classList.contains('wbf'), sent: __tx.map(({ __t, ...m }) => m), page: window.__samePage === 1 })`);
+      assert.deepEqual(c, { open: false, title: 'Leave the game?', line: "You'll forfeit this match and return to the menu.", yes: 'Leave game', no: 'Keep playing', active: false, wbf: false, sent: [{ type: 'wb', op: 'leave' }], page: true });
+    });
+
+    await t('c13 the arena art keeps to its memory at DPR 3', async () => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 874, height: 402, deviceScaleFactor: 3, mobile: false });
+      if (!(await cdp.until('devicePixelRatio === 3', 5000))) throw new Error('the DPR-3 emulation never took');
+      await cdp.ev(`(setDockCollapsed(true, false), true)`);
+      await cdp.ev(`(handle(${JSON.stringify(snapOf({ ev: 12, arenaId: 'skyline', bossId: 'hydra' }))}), true)`);
+      if (!(await cdp.until(`wbActive() && WB.peek().f.arenaId === 'skyline' && WB.peek().drawnAt !== null`, 30000, 200))) throw new Error('the Skyline fight never drew');
+      // The whole arena and back, a frame each 1/60 s, each frame the fight's
+      // own (WB.frame), so the art bakes its tiles into their pools as it would
+      // for a player panning along the field. 5,333 world units a second is
+      // four times wb_render's c8 pan (1,333): measured both ways for C13, the
+      // pools held the same 56.5 MB, in a quarter of the time (17 s, not 69).
+      const SPEED = 5333;
+      await cdp.ev(`(WB.gesture('pan', { dx: -1e6 }), WB.frame(1 / 60, performance.now()), true)`);
+      let max = 0, frames = 0;
+      const t0 = Date.now();
+      for (const dir of [1, -1]) {
+        for (let end = false; !end;) {
+          const r = await cdp.ev(`(() => {
+            const A = WB_ARENAS.skyline, c = WB.peek().cam; let max = 0, n = 0;
+            for (; n < 240; n++) {
+              const was = c.cx;
+              WB.gesture('pan', { dx: ${dir} * ${SPEED} / 60 * c.z });
+              WB.frame(1 / 60, performance.now());
+              max = Math.max(max, A.cacheBytes());
+              if (c.cx === was) return { max, n: n + 1, end: true };
+            }
+            return { max, n, end: false };
+          })()`);
+          max = Math.max(max, r.max); frames += r.n; end = r.end;
+          if (frames > 8000) throw new Error('the pan never reached the end of the arena');
+        }
+      }
+      const r = await cdp.ev(`({ dpr: canvas.width / view.cssW, vw: view.cssW, vh: view.cssH, bytes: WB_ARENAS.skyline.cacheBytes() })`);
+      max = Math.max(max, r.bytes);
+      console.log(`  note -- skyline ${r.vw}x${r.vh} on a DPR-3 screen: the canvas at DPR ${r.dpr}, the arena art held ${(max / 1048576).toFixed(1)} MB at most over ${frames} frames (${Date.now() - t0} ms)`);
+      assert.ok(r.dpr <= 2, 'the fight canvas is at DPR ' + r.dpr);
+      assert.ok(max <= 64 * 1048576, 'the arena art holds ' + (max / 1048576).toFixed(1) + ' MB (at most 64)');
+      await cdp.ev(`(setDockCollapsed(false, false), true)`);
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 874, height: 402, deviceScaleFactor: 2, mobile: false });
+    });
+
+    await t('c13 no page errors', () => { assert.deepEqual(cdp.errors, []); });
   } finally {
     cdp.close(); srv.stop();
   }

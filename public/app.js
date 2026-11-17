@@ -969,13 +969,18 @@ window.addEventListener('resize', () => {
   dockSlidePx();
 });
 canvas.addEventListener('wheel', (e) => {
-  cancelFollow();   // the wheel is a zoom: it takes the camera back too
   e.preventDefault();
+  // in a fight the wheel is the fight camera's pinch (task C13)
+  if (wbActive()) { WB.gesture('pinch', { scale: e.deltaY > 0 ? 0.9 : 1.111, cx: e.offsetX }); return; }
+  cancelFollow();   // the wheel is a zoom: it takes the camera back too
   S.userZoom = clampUserZoom(S.userZoom * (e.deltaY > 0 ? 0.9 : 1.111));
 }, { passive: false });
 
 const pointers = new Map();
 let pinchStart = null;
+// A fight's two-finger gesture, as the last move left it: the fingers'
+// spread and centre, so each move hands the fight camera its own step.
+let wbPinch = null;
 
 // ---------------------------------------------------------------------------
 // Resume support — an accidental disconnect keeps your seat for 2 minutes, and
@@ -1818,8 +1823,16 @@ function connect() {
     // otherwise it outlives the problem it described (ISSUE-017).
     const he = $('homeError');
     if (he && /offline|reach the server/i.test(he.textContent)) he.textContent = '';
+    // IN A FIGHT THE SOCKET RESUMES THE FIGHT, NOT THE HELD MATCH (task C13).
+    // A player who joined from a vs-computer match still has its cc_resume;
+    // sending it here would drag them out of the fight into the match. So a
+    // fight sends `wb resume` only and keeps cc_resume for when they leave
+    // (wbScreen.leaveFight resumes the match then). It goes once this
+    // socket's hello is out: the server reads a wb frame only from a socket
+    // whose hello said wb1, and seats it by the identity the hello brings.
+    const inFight = wbActive();
     const r = loadResume();
-    if (r && (S.playing || !S.code)) sendMsg({ type: 'resume', code: r.code, token: r.token });
+    if (!inFight && r && (S.playing || !S.code)) sendMsg({ type: 'resume', code: r.code, token: r.token });
     // A TAP THAT WAITED FOR THIS SOCKET GOES AFTER ITS HELLO, not here: see
     // sendHello, which sends it the moment the hello is out. The wait has a
     // limit (HELLO_WAIT_MS): the hello waits on the session's token, which a
@@ -1852,7 +1865,12 @@ function connect() {
     // A NOTIFICATION TAP that landed before this boot's first socket opened
     // waits here too (pendingPushTap), and goes after the link, the newer claim.
     const flush = () => { flushSquadJoin(ws); flushPushTap(ws); };
-    sendHello(ws).then(socialBoot, socialBoot).then(flush, flush);
+    const hello = sendHello(ws);
+    if (inFight) {
+      const back = () => { if (S.ws === ws && ws.readyState === 1 && wbActive()) sendMsg({ type: 'wb', op: 'resume' }); };
+      hello.then(back, back);
+    }
+    hello.then(socialBoot, socialBoot).then(flush, flush);
   };
   ws.onclose = () => {
     const wasUp = S.connected;
@@ -3428,6 +3446,7 @@ function playSolo() {
 //     dropped and the fight opens in the right state.
 window.CC_WB = null;
 const wbQueue = [];
+const wbQueueAt = [];           // each queued frame's arrival (performance.now), beside it
 const wbReplyTo = {};
 function wbFrame(m) {
   switch (m.op) {
@@ -3439,8 +3458,58 @@ function wbFrame(m) {
       if (typeof wbReplyTo[m.op] === 'function') wbReplyTo[m.op](m);
       break;
     default:
-      wbQueue.push(m);
+      if (WB) { WB.handle(m, performance.now()); break; }
+      wbQueuePush(m);
+      loadWB();
   }
+}
+
+// THE FIGHT'S MODULES, LOADED ON DEMAND (task C13; spec 6.1). The fight is an
+// ES-module world under public/wb/ that a player who never joins a World
+// Boss never downloads. loadWB() imports public/wb/wb.js once (with no ?v=:
+// a module's own imports carry no stamp, so the entry must not either, or the
+// page would hold two copies of every shared module; rule 7g), checks it is
+// the API this page speaks, mounts it on the bridge and replays every frame
+// that arrived while it loaded, in arrival order with the time each arrived,
+// so a snap that beat the import still opens the fight in the right state.
+// It answers the controller, or null when the import failed (reported once;
+// the queue is kept and the next fight frame tries again, after a pause, so
+// a page whose module cannot load does not retry on every tick).
+// wbActive() is the one test every seam below asks: the module is mounted
+// and a fight is open.
+let WB = null, wbLoading = null, wbLoadFailedAt = -Infinity;
+const WB_RETRY_MS = 10000;
+const WB_QUEUE_MAX = 4096;
+function wbActive() { return !!WB && WB.active(); }
+// A queue that cannot drain (the module failed to load) is capped: a snap
+// carries the whole fight, so what came before the newest snap is dropped
+// first; with no snap in it, the oldest frame goes.
+function wbQueuePush(m) {
+  if (wbQueue.length >= WB_QUEUE_MAX) {
+    let cut = -1;
+    for (let i = wbQueue.length - 1; i > 0; i--) if (wbQueue[i].op === 'snap') { cut = i; break; }
+    const n = cut > 0 ? cut : 1;
+    wbQueue.splice(0, n); wbQueueAt.splice(0, n);
+  }
+  wbQueue.push(m); wbQueueAt.push(performance.now());
+}
+function loadWB() {
+  if (WB) return Promise.resolve(WB);
+  if (wbLoading) return wbLoading;
+  if (performance.now() - wbLoadFailedAt < WB_RETRY_MS) return Promise.resolve(null);
+  wbLoading = import('./wb/wb.js').then((mod) => {
+    if (!mod || mod.API !== 1 || typeof mod.mount !== 'function') throw new Error('wb.js speaks API ' + (mod && mod.API) + ', this page speaks 1');
+    WB = mod.mount(WB_HOST);
+    wbLoading = null;
+    const q = wbQueue.splice(0), at = wbQueueAt.splice(0);
+    for (let i = 0; i < q.length; i++) WB.handle(q[i], at[i]);
+    return WB;
+  }).catch((e) => {
+    wbLoading = null; wbLoadFailedAt = performance.now();
+    if (typeof window.reportClientError === 'function') window.reportClientError('wb load', e);
+    return null;
+  });
+  return wbLoading;
 }
 
 // THE DEVELOPER MENU'S ASK (task C20; spec 5.11). bay.js's Developer sheet
@@ -4518,9 +4587,14 @@ function golfHoledMe() { return !!(S.golf && S.golf.done && S.golf.done[S.you]);
 function myTurn() { return S.turn === S.you && S.playing && !S.anim && !S.shotSent && !golfHoledMe(); }
 // You may line up your NEXT shot (aim + weapon) at any time — even while the
 // opponent is shooting. Only moving and firing wait for your turn.
-function canAim() { return S.playing && !golfHoledMe(); }
+// In a World Boss fight there are no turns: you may always aim (the fight
+// decides when FIRE is on, task C13).
+function canAim() { return wbActive() || (S.playing && !golfHoledMe()); }
 
 function updateDock() {
+  // A fight sets FIRE and the drive buttons itself (WB_HOST.dock); a turn
+  // check here would switch them off.
+  if (wbActive()) { updateDockMini(); return; }
   const active = myTurn();
   const pin = S.golf && S.golf.cup && S.tanks[S.you]
     ? ` · ${Math.max(0, Math.round(Math.abs(S.golf.cup.x - S.tanks[S.you].x))).toLocaleString()} to the pin`
@@ -4613,7 +4687,8 @@ function buildWeaponStrip() {
       // correctly does not come through here.
       const changed = w.id !== S.selected;
       S.selected = w.id; buildWeaponStrip(); flashWeaponName(w.id);
-      if (changed && S.turn === S.you) coachPass('club');
+      if (wbActive()) WB.gesture('weapon', { id: w.id });
+      else if (changed && S.turn === S.you) coachPass('club');
     };
     strip.appendChild(chip);
   }
@@ -4759,7 +4834,9 @@ function setAim(angle, power) {
   const a = myAim();
   a.angle = clampAimC(angle);
   a.power = Math.max(5, Math.min(100, power));
-  updateAimUI(); relayAim();
+  updateAimUI();
+  // a fight's aim goes to its controller, which sends at most 4 a second
+  if (wbActive()) WB.gesture('aim', { angle: a.angle, power: a.power }); else relayAim();
 }
 
 document.querySelectorAll('.mini').forEach(btn => {
@@ -4813,16 +4890,17 @@ canvas.addEventListener('pointerdown', (e) => {
   // consumed here — it must never anchor an aim drag.
   // Only a FIRST finger: a second one landing on the marker mid-aim is a pinch
   // and must reach the two-pointer branch below, never pan the view.
-  if (pointers.size === 0 && cupMarkerHit(evX(e), evY(e))) { panToCup(); return; }
+  if (pointers.size === 0 && !wbActive() && cupMarkerHit(evX(e), evY(e))) { panToCup(); return; }
   pointers.set(e.pointerId, { x: evX(e), y: evY(e) });
   guideHoldOff = performance.now() + 2600;   // the aim guide yields to a real finger
   // Capture is a nicety (keeps the drag alive off-canvas), never a dependency —
   // if it throws (synthetic pointers, exotic browsers) aiming must still work.
   try { canvas.setPointerCapture(e.pointerId); } catch {}
   if (pointers.size === 2) {
-    cancelFollow();   // a pinch takes the camera back from a shot follow
     S.charging = false; S.pullPointer = null; S.pullAnchor = null;
     const [a, b] = [...pointers.values()];
+    if (wbActive()) { wbPinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2 }; return; }
+    cancelFollow();   // a pinch takes the camera back from a shot follow
     pinchStart = { d: Math.hypot(a.x - b.x, a.y - b.y), zoom: S.userZoom, cy: (a.y + b.y) / 2, panY: S.panY || 0, cx: (a.x + b.x) / 2, panX: S.panX || 0 };
     return;
   }
@@ -4836,6 +4914,17 @@ canvas.addEventListener('pointerdown', (e) => {
 canvas.addEventListener('pointermove', (e) => {
   if (!pointers.has(e.pointerId)) return;
   pointers.set(e.pointerId, { x: evX(e), y: evY(e) });
+  // A fight's two fingers: the spread's change is a pinch, the centre's
+  // travel a pan the other way (the view follows the fingers), each from
+  // the last move (task C13; wb-camera.js pinch and pan).
+  if (pointers.size === 2 && wbPinch && wbActive()) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2;
+    if (wbPinch.d > 0 && d > 0 && d !== wbPinch.d) WB.gesture('pinch', { scale: d / wbPinch.d, cx });
+    if (cx !== wbPinch.cx) WB.gesture('pan', { dx: wbPinch.cx - cx });
+    wbPinch = { d, cx };
+    return;
+  }
   if (pointers.size === 2 && pinchStart) {
     cancelFollow();   // and keeps it for as long as the pinch moves
     const [a, b] = [...pointers.values()];
@@ -4854,13 +4943,16 @@ canvas.addEventListener('pointermove', (e) => {
     const dx = x - S.pullAnchor.x, dy = y - S.pullAnchor.y;
     const pull = Math.hypot(dx, dy);
     if (pull > AIM_DEADZONE) aimFromVector(dx, dy);
-    if (pull > 48) { markAimGuideDone(); coachPass('pull'); }   // a real pull — the gesture is learned
+    if (pull > 48) { markAimGuideDone(); if (!wbActive()) coachPass('pull'); }   // a real pull — the gesture is learned
   }
 });
 const endPointer = (e) => {
-  pointers.delete(e.pointerId);
-  if (pointers.size < 2) pinchStart = null;
-  if (pointers.size === 0) { S.charging = false; S.pullPointer = null; S.pullAnchor = null; }
+  const had = pointers.delete(e.pointerId);
+  if (pointers.size < 2) { pinchStart = null; wbPinch = null; }
+  if (pointers.size === 0) {
+    S.charging = false; S.pullPointer = null; S.pullAnchor = null;
+    if (had && wbActive()) WB.gesture('up', {});   // the pan stays held (wb-camera.js hold)
+  }
 };
 canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
@@ -5273,14 +5365,23 @@ function drawGuideHand(x, y, H, lean, dir, pressed) {
 }
 
 function holdMove(btn, dir) {
-  let iv = null;
+  let iv = null, wbHeld = false;
   const tick = () => {
     if (!myTurn() || S.fuel < MOVE_MIN) return;
     sendMsg({ type: 'move', dir });
     coachPass('drive');                        // a move actually sent, not just a press
   };
-  const start = (e) => { e.preventDefault(); tick(); iv = setInterval(tick, 45); };
-  const stop = () => { clearInterval(iv); iv = null; };
+  // In a fight a press and a release are each one frame: the server drives
+  // the tank on its own 45 ms tick while it is held (fight.js driveTick).
+  const start = (e) => {
+    e.preventDefault();
+    if (wbActive()) { wbHeld = true; WB.gesture('drive', { d: dir }); return; }
+    tick(); iv = setInterval(tick, 45);
+  };
+  const stop = () => {
+    clearInterval(iv); iv = null;
+    if (wbHeld) { wbHeld = false; if (wbActive()) WB.gesture('drive', { d: 0 }); }
+  };
   btn.addEventListener('pointerdown', start);
   btn.addEventListener('pointerup', stop);
   btn.addEventListener('pointerleave', stop);
@@ -5295,6 +5396,7 @@ holdMove($('moveRight'), 1);
 
 $('fireBtn').onclick = () => {
   Audio.ensure();
+  if (wbActive()) { WB.fire(); return; }       // the fight's own FIRE (task C13)
   if (!myTurn()) return;
   const left = S.ammo[S.selected] ?? 99;
   if (left <= 0) { showToast('Out of ammo — pick another weapon'); return; }
@@ -6673,10 +6775,15 @@ $('rematchBtn').onclick = () => sendMsg({ type: 'rematch' });
 $('exitBtn').onclick = () => { clearResume(); sendMsg({ type: 'leave' }); location.href = location.origin; };
 
 // Leave mid-game — always behind an "are you sure?" so a stray tap can't quit.
-$('leaveBtn').onclick = () => { closeStageMenus(); $('confirmLeave').classList.remove('hidden'); };
-$('stayBtn').onclick = () => $('confirmLeave').classList.add('hidden');
-$('confirmLeave').onclick = (e) => { if (e.target.id === 'confirmLeave') $('confirmLeave').classList.add('hidden'); };
-$('leaveYesBtn').onclick = () => { clearResume(); sendMsg({ type: 'leave' }); location.href = location.origin; };
+// In a fight the same buttons ask the fight's own question (wbScreen.askLeave,
+// task C13): Leave takes the player out of the fight, never out of a held match.
+$('leaveBtn').onclick = () => { closeStageMenus(); if (wbActive()) { WB.leave(); return; } $('confirmLeave').classList.remove('hidden'); };
+$('stayBtn').onclick = () => { if (wbAsk) { wbScreen.closeAsk(); return; } $('confirmLeave').classList.add('hidden'); };
+$('confirmLeave').onclick = (e) => { if (e.target.id !== 'confirmLeave') return; if (wbAsk) { wbScreen.closeAsk(); return; } $('confirmLeave').classList.add('hidden'); };
+$('leaveYesBtn').onclick = () => {
+  if (wbAsk) { const yes = wbAsk.onYes; wbScreen.closeAsk(); if (typeof yes === 'function') yes(); return; }
+  clearResume(); sendMsg({ type: 'leave' }); location.href = location.origin;
+};
 
 // ---------------------------------------------------------------------------
 // Help — controls guide + full arsenal, one row per weapon, built from the
@@ -6882,14 +6989,30 @@ let frameFailAt = 0;
 function frame(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
   try {
-    if (S.terrain) {
-      stepKillcam(dt);                     // real time: bars, phases, audio cue
-      const sdt = dt * killcamScale();     // battlefield time (=== dt outside a killcam)
-      advanceAnim(sdt); stepTerrainAnim(sdt); stepEffects(sdt);
-      updateCamera(dt);                    // camera eases in REAL time, so it never crawls
+    if (wbActive()) {
+      // THE FIGHT'S FRAME (task C13; spec 6.1). The turn-based frame below
+      // reads `S` from top to bottom; the fight never does, so it owns its
+      // own state, camera and replay, and this loop only hands it the time.
+      // Only what a fight borrows from `S` is stepped here: the flash and the
+      // shake its blasts add through detonate decay as stepEffects decays
+      // them, and the flash is washed over the picture as draw() washes it,
+      // so a held match comes back with neither left over.
+      if (view.dispW !== (canvas.clientWidth || 0) || view.dispH !== (canvas.clientHeight || 0)) resize();
+      WB.frame(dt, now);
+      S.flash = Math.max(0, S.flash - dt * 1.6);
+      S.shake = Math.max(0, S.shake - dt * 30);
+      const flashA = MOTION_OK ? S.flash : S.flash * 0.25;
+      if (flashA > 0.01) { ctx.fillStyle = `rgba(255,240,210,${flashA})`; ctx.fillRect(0, 0, view.cssW, view.cssH); }
+    } else {
+      if (S.terrain) {
+        stepKillcam(dt);                     // real time: bars, phases, audio cue
+        const sdt = dt * killcamScale();     // battlefield time (=== dt outside a killcam)
+        advanceAnim(sdt); stepTerrainAnim(sdt); stepEffects(sdt);
+        updateCamera(dt);                    // camera eases in REAL time, so it never crawls
+      }
+      draw();
+      if (S.playing) updateWatching();   // rides the existing loop; no new timer
     }
-    draw();
-    if (S.playing) updateWatching();   // rides the existing loop; no new timer
   } catch (err) {
     // ONE bad frame must never kill the loop. Before this guard, any throw in
     // here skipped the rAF re-arm below and froze the canvas on whatever had
@@ -6918,7 +7041,10 @@ setInterval(() => {
   const now = performance.now();
   const dt = Math.min(2, (now - bgLast) / 1000);
   bgLast = now;
-  if (document.hidden && S.terrain) {
+  // Never during a fight: the held match waits, untouched, until the player
+  // leaves it (its resume brings it back), and the fight replays from server
+  // time on its own when the page is shown again.
+  if (document.hidden && S.terrain && !wbActive()) {
     stepKillcam(dt);                     // must still run, or pendingOver never releases
     const sdt = dt * killcamScale();
     advanceAnim(sdt); stepTerrainAnim(sdt); stepEffects(sdt);
@@ -9866,6 +9992,10 @@ const wbDock = {
     S.you = 0;
     S.facing[0] = facing === -1 ? -1 : 1;
     S.aim[0] = { angle: 45, power: 60 };
+    // the fight's aim range is game-core's own (a held golf match may have
+    // narrowed it), and its drive buttons answer at once (task C13)
+    S.aimMin = -60; S.aimMax = 240;
+    $('moveLeft').disabled = false; $('moveRight').disabled = false;
     S.selected = 'cannon';
     S.weapons = Array.isArray(weapons) ? weapons.slice() : [];
     S.weaponById = Object.fromEntries(S.weapons.map((w) => [w.id, w]));
@@ -9875,6 +10005,8 @@ const wbDock = {
     updateAimUI();
   },
   ammo(map) { S.ammo = { ...(map || {}), cannon: 99 }; buildWeaponStrip(); },
+  // the weapon in hand, chosen by the fight (a special used up leaves the Cannon)
+  select(id) { if (S.weaponById[id]) { S.selected = id; buildWeaponStrip(); } },
   aim() { return myAim(); },
   // frac is the reload's progress, for the ring task C14 adds around FIRE.
   fire({ label, disabled } = {}) {
@@ -9893,7 +10025,29 @@ const wbDock = {
 // draw. Out: the full canvas resolution back, then the match the player held
 // (its resume, on the open socket, brings it back through 'restore'), or home.
 // The reason (`why`) is for the caller's own notice; leaving is the same.
+// The fight's Leave question borrows the match's #confirmLeave with its own
+// words (wbScreen.askLeave, task C13): Stay or a tap outside closes it and
+// sends nothing; Leave runs the fight's own leave. The match's words go back
+// the moment it closes, so a held match's confirm is never the fight's.
+let wbAsk = null;
 const wbScreen = {
+  askLeave({ title, line, yes, no } = {}, onYes) {
+    const box = $('confirmLeave');
+    const t = box.querySelector('.result'), p = box.querySelector('p'), y = $('leaveYesBtn'), n = $('stayBtn');
+    if (!wbAsk) wbAsk = { keep: [t.textContent, p.textContent, y.textContent, n.textContent] };
+    wbAsk.onYes = onYes;
+    t.textContent = title || ''; p.textContent = line || ''; y.textContent = yes || ''; n.textContent = no || '';
+    box.classList.remove('hidden');
+  },
+  closeAsk() {
+    if (!wbAsk) return;
+    const box = $('confirmLeave');
+    const [t, p, y, n] = wbAsk.keep;
+    box.querySelector('.result').textContent = t; box.querySelector('p').textContent = p;
+    $('leaveYesBtn').textContent = y; $('stayBtn').textContent = n;
+    box.classList.add('hidden');
+    wbAsk = null;
+  },
   enterFight() {
     showScreen('game');
     $('game').classList.add('wbf');
@@ -9902,6 +10056,7 @@ const wbScreen = {
     wbFxClear();
   },
   leaveFight(why) {
+    wbScreen.closeAsk();
     $('game').classList.remove('wbf');
     setDprCap(3);
     const r = loadResume();
@@ -9922,6 +10077,17 @@ window.WB_HOST = Object.freeze({
   rack: wbRack, skin: mySkin,
   dock: Object.freeze(wbDock),
   screen: Object.freeze(wbScreen),
+  // A socket that went quiet under a suspended app (task C13): stop believing
+  // it and open a new one at once, as resyncOnReturn's watchdog does; its
+  // onopen sends the fight's resume. The old socket's handlers are taken off
+  // first, so its late close neither marks the new one down nor schedules a
+  // second reconnect.
+  reconnect() {
+    const old = S.ws;
+    if (old) { old.onclose = null; old.onmessage = null; old.onerror = null; try { old.close(); } catch { /* already dying */ } }
+    S.ws = null;
+    connect();
+  },
 });
 
 // ---------------------------------------------------------------------------

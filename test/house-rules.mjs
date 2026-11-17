@@ -479,6 +479,65 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
   else ok(`the ${cards.length * 3} mode-card stills are WebP, within 120 KB, and precached under bay.js's ?v=${stamp}`);
 }
 
+// ---- 7g. THE WORLD BOSS FILES ARE WHERE THE LOADER ASKS FOR THEM ------------
+// The fight is an ES-module world under public/wb/ that app.js loads on demand
+// (loadWB, task C13), and its art is classic scripts under public/wb/art/ that
+// the controller (public/wb/wb.js) injects. Four ways it could break with
+// nothing louder than a fight that never opens on some phones:
+//   * a ?v= on app.js's import('./wb/wb.js'): a module's own imports carry no
+//     stamp, so a stamped entry would load a second copy of every module it
+//     shares with them (two clocks, two sets of constants);
+//   * an art URL built any other way than 'wb/art/' + file + host.assetV:
+//     the stamp is how a new build's art replaces an old cached copy, and the
+//     URL shape is what sw.js's precache (task R11) must list;
+//   * ART_FILES out of step with public/wb/art/: a new art file the loader
+//     never injects, or a name it asks for that is not there;
+//   * a module under public/wb/ that wb.js never reaches through its imports:
+//     a file no fight loads is a file no fight tests.
+// Comments are taken out before the imports are read, so a comment that
+// quotes an import is never mistaken for one.
+{
+  const bad = [];
+  const code = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"\\])\/\/.*$/gm, '$1');
+  const app = code(read('public/app.js'));
+  const entries = [...app.matchAll(/\bimport\(\s*(['"`])([^'"`]*wb\/wb\.js[^'"`]*)\1\s*\)/g)].map((m) => m[2]);
+  if (!entries.length) bad.push("app.js has no import('./wb/wb.js')");
+  for (const e of entries) if (e !== './wb/wb.js') bad.push(`app.js imports '${e}', not './wb/wb.js' (no query: rule 7g)`);
+  const wbRel = 'public/wb/wb.js';
+  const wb = existsSync(path.join(ROOT, wbRel)) ? code(read(wbRel)) : '';
+  if (!wb) bad.push('public/wb/wb.js is missing');
+  else {
+    if (!wb.includes("'wb/art/' + file + host.assetV")) bad.push("wb.js no longer builds the art URL as 'wb/art/' + file + host.assetV");
+    const urls = (wb.match(/['"`]wb\/art\//g) || []).length;
+    if (urls !== 1) bad.push(`wb.js names 'wb/art/' ${urls} times; every art URL must come from the one 'wb/art/' + file + host.assetV`);
+    const list = wb.match(/export const ART_FILES = Object\.freeze\(\[([^\]]*)\]\)/);
+    const named = list ? (list[1].match(/'([^']+)'/g) || []).map((x) => x.slice(1, -1)) : null;
+    const onDisk = readdirSync(path.join(ROOT, 'public/wb/art'), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
+    if (!named) bad.push('wb.js has no `export const ART_FILES = Object.freeze([...])`');
+    else {
+      if (new Set(named).size !== named.length) bad.push('wb.js ART_FILES names a file twice');
+      for (const f of named) if (!onDisk.includes(f)) bad.push(`wb.js ART_FILES names ${f}, which is not in public/wb/art/`);
+      for (const f of onDisk) if (!named.includes(f)) bad.push(`public/wb/art/${f} is not in wb.js ART_FILES, so no fight loads it`);
+    }
+    // every module wb.js reaches: static imports, re-exports and dynamic imports, followed file to file
+    const reached = new Set(), todo = [wbRel];
+    while (todo.length) {
+      const rel = todo.pop();
+      if (reached.has(rel)) continue;
+      reached.add(rel);
+      const src = rel === wbRel ? wb : code(read(rel));
+      for (const m of src.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.{1,2}\/[^'"]+)\1/g)) {
+        const to = path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[2]));
+        if (existsSync(path.join(ROOT, to))) todo.push(to); else bad.push(`${rel} imports ${m[2]}, which is not there`);
+      }
+    }
+    const modules = walkUi('public/wb', ['.js']).filter((f) => !f.startsWith('public/wb/art/'));
+    for (const f of modules) if (!reached.has(f)) bad.push(`${f} is under public/wb/ but wb.js never imports it, nor any module it imports`);
+    if (!bad.length) ok(`app.js loads wb.js unstamped; its ${named.length} art files are public/wb/art/ exactly, each under 'wb/art/' + file + host.assetV; all ${modules.length} modules under public/wb/ are reached from wb.js`);
+  }
+  if (bad.length) fail(`the World Boss files and their loader disagree:\n      ${bad.join('\n      ')}`);
+}
+
 // ---- 8. VERSION MUST AGREE ACROSS ALL THREE PROJECTS (ISSUE-016) ------------
 // package.json is the source; `npm run version:sync` pushes it into the native
 // projects. Nothing forces anyone to run it, and the failure is invisible
