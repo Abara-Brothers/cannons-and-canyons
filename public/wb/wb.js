@@ -48,6 +48,9 @@
 //     that brings no pong in 2 s is closed so connect() resumes the fight.
 //   * The notices of 5.9 (idle, moved, busy, resumeIn, full) and the Leave
 //     confirm, in the approved words.
+//   * The fight's HUD (wb-hud.js, task C14): mounted with the fight, fed
+//     every frame at that frame's server time, handed the pops the frames
+//     bring, and asked where it lies so the arena and the markers keep clear.
 //
 // What it must never do: read or write `S` or anything else of app.js except
 // through the bridge; draw a tank except through the renderer (which uses
@@ -63,8 +66,9 @@ import { createShells } from './wb-shells.js';
 import { shotState } from './shot-state.js';
 import { createRenderer } from './wb-draw.js';
 import { createSprites } from './wb-sprites.js';
-import { createCamera, resize as resizeCamera, stepCamera, framing, pinch, pan } from './wb-camera.js';
-import { ClockSync, fightClock, cooldownAt, mmss } from './wb-clock.js';
+import { createCamera, resize as resizeCamera, stepCamera, framing, pinch, pan, toScreen } from './wb-camera.js';
+import { createHud } from './wb-hud.js';
+import { ClockSync, fightClock, cooldownAt } from './wb-clock.js';
 import { LEVELS as DETAIL, startLevel } from './wb-detail.js';
 import { surfaceY } from './wb-world.js';
 import { reach } from './boss-script.js';
@@ -167,66 +171,6 @@ function detailStart() {
   try { choice = localStorage.getItem('cc_wb_detail'); } catch { /* private mode: Auto */ }
   try { auto = JSON.parse(localStorage.getItem('cc_wb_detail_auto') || 'null'); } catch { /* none kept */ }
   return startLevel({ choice, auto }).level;
-}
-
-// ---- the fight's clock and notices, until the full HUD (task C14) -------------------------
-// The smallest HUD the controller needs: the fight's clock (mm:ss of
-// fightClock's time left) and the notice line, top centre over the canvas,
-// never taking a touch. rects() answers where they are in canvas CSS px, for
-// the arena (o.hud) and the edge markers, which must keep clear of them. The
-// rectangles come from layout offsets, not getBoundingClientRect, because the
-// portrait rotation shim turns the whole app and a client rect is then in the
-// rotated screen's axes, not the canvas's.
-function createMiniHud(host) {
-  const stage = host.canvas.parentNode;
-  const el = document.createElement('div');
-  el.id = 'wbHud';
-  el.style.cssText = 'position:absolute;left:0;right:0;top:8px;display:flex;flex-direction:column;align-items:center;gap:4px;pointer-events:none;z-index:5;';
-  const pill = 'font:700 13px/18px system-ui,-apple-system,sans-serif;color:#f2efe6;background:rgba(8,10,16,0.84);border-radius:8px;padding:3px 10px;';
-  const clk = document.createElement('div');
-  clk.className = 'wbclk';
-  clk.style.cssText = pill + 'font-variant-numeric:tabular-nums;letter-spacing:0.04em;';
-  const note = document.createElement('div');
-  note.className = 'wbn';
-  note.style.cssText = pill + 'max-width:min(560px,86%);text-align:center;font-weight:600;';
-  note.hidden = true;
-  const noteText = document.createElement('span');
-  noteText.className = 'wbn-t';
-  const noteClock = document.createElement('span');
-  noteClock.className = 'wbn-c';
-  noteClock.style.cssText = 'margin-left:8px;font-variant-numeric:tabular-nums;';
-  note.append(noteText, noteClock);
-  el.append(clk, note);
-  if (stage) stage.appendChild(el);
-  let shownClk = null, shownNote = null, shownCount = null;
-  const at = (n) => { let x = 0, y = 0; for (let e = n; e; e = e.offsetParent) { x += e.offsetLeft; y += e.offsetTop; } return { x, y }; };
-  return {
-    update(f, serverNow) {
-      const t = mmss(fightClock(f.clock, serverNow).left);
-      if (t !== shownClk) { clk.textContent = t; shownClk = t; }
-    },
-    // text, and the seconds of a countdown beside it (or null for none);
-    // a null text hides the line.
-    notice(text, secs) {
-      const c = text && finite(secs) ? mmss(secs) : '';
-      if (text === shownNote && c === shownCount) return;
-      shownNote = text; shownCount = c;
-      note.hidden = !text;
-      noteText.textContent = text || '';
-      noteClock.textContent = c;
-      noteClock.hidden = !c;
-    },
-    rects() {
-      const c = at(host.canvas), out = [];
-      for (const n of [clk, note]) {
-        if (n.hidden || !n.offsetWidth || !n.offsetHeight) continue;
-        const p = at(n);
-        out.push({ l: p.x - c.x, t: p.y - c.y, r: p.x - c.x + n.offsetWidth, b: p.y - c.y + n.offsetHeight });
-      }
-      return out;
-    },
-    unmount() { el.remove(); },
-  };
 }
 
 // ---- your tank, predicted ----------------------------------------------------------------
@@ -388,9 +332,11 @@ export function mount(host) {
     const f = F.f, me = f.me;
     if (F.fireWait !== null && c - F.fireWait >= FIRE_WAIT_MS) F.fireWait = null;
     const cd = cooldownAt(me.cdUntil, sNow);
+    const paused = fightClock(f.clock, sNow).paused;
     let disabled = F.fireWait !== null || !cd.ready;
-    if (!me.alive || f.end || sNow < f.clock.startAt || fightClock(f.clock, sNow).paused) disabled = true;
-    return { label: cd.ready ? 'FIRE' : String(cd.secs), disabled, frac: cd.frac };
+    if (!me.alive || f.end || sNow < f.clock.startAt || paused) disabled = true;
+    // the merge holds firing with the clock: the cap reads PAUSED (spec 6.8)
+    return { label: paused ? 'PAUSED' : cd.ready ? 'FIRE' : String(cd.secs), disabled, frac: cd.frac };
   }
   function showFire(c, sNow) {
     const L = fireLook(c, sNow);
@@ -436,7 +382,8 @@ export function mount(host) {
     shells.setDetail(level);
     for (const sh of Array.isArray(m.shells) ? m.shells : []) shells.onShot(sh);
     const sprites = createSprites(host);
-    const hud = createMiniHud(host);
+    const hud = createHud(host, { onLeave: () => ctl.leave() });
+    hud.mount();
     const stretches = stretchesOf(band(f.arenaId, f.you.side));
     const pred = createPrediction(stretches, toServer, oneWay);
     const me0 = f.players.get(f.you.h);
@@ -459,6 +406,8 @@ export function mount(host) {
     pred.fuelIs(f.me.fuel, at);
     host.dock.enter({ facing: D.facing, weapons: D.weapons, ammo: f.me.ammo });
     showFire(at, toServer(at));
+    // the first fight only: how it works (cc_wb_seen)
+    hud.firstTime();
   }
 
   // A snap of the fight already open (a resume after a dropped socket, or the
@@ -543,8 +492,14 @@ export function mount(host) {
       case 'impact': {
         const r = D.shells.onImpact(m);
         if (r && r.hz) addHazard(f, r.hz, f.lastHit ? f.lastHit.at : f.lastT);
+        // your own hit on the weak spot pops WEAK SPOT; fifty players' would never stop
+        if (m.weak && !m.fz && m.by === f.you.h) D.hud.pop('weak');
         break;
       }
+      case 'volley': D.hud.pop('volley', { n: m.n }); break;
+      case 'minion':
+        if (m.ev === 'down') D.hud.pop('minion', { kind: m.m && m.m.kind, boss: f.bossId });
+        break;
       case 'tick':
         if (Array.isArray(m.m)) for (const row of m.m) if (Array.isArray(row) && row[0] === f.you.h) D.pred.reconcile(m.t, row[1]);
         break;
@@ -616,8 +571,9 @@ export function mount(host) {
     }, h);
     D.reframe = null;
     showFire(c, sNow);
-    D.hud.update(f, sNow);
-    D.hud.notice(D.notice, D.resumeAt === null ? null : Math.max(0, (D.resumeAt - c) / 1000));
+    const yx = D.pred.x + D.pred.disp, gy = surfaceY(f.world, yx);
+    D.hud.update({ f, fuel: D.pred.fuelAtNow(c), you: finite(gy) ? toScreen(cam, null, yx, gy - TANK_R * 0.6) : null }, sNow);
+    D.hud.notice(D.notice ? 'restart' : null, { text: D.notice, secs: D.resumeAt === null ? null : Math.max(0, (D.resumeAt - c) / 1000) });
     D.renderer.draw(sNow, h);
     D.drawnAt = sNow;
   }

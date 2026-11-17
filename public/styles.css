@@ -3320,3 +3320,174 @@ body.reduce-motion #bay .bcard::after,body.reduce-motion #bay .mbi::after,body.r
 .wbd-tp b{font:700 calc(24 * var(--u))/1 Rajdhani,system-ui,sans-serif;min-width:3.2em;text-align:center;font-variant-numeric:tabular-nums}
 .wbd-cf{border:1px solid rgba(255,90,82,.5);background:rgba(255,90,82,.08);border-radius:calc(7 * var(--u));padding:calc(8 * var(--u)) calc(10 * var(--u));display:grid;gap:calc(8 * var(--u))}
 .wbd-cf.mild{border-color:rgba(140,168,214,.3);background:#161d2e}
+
+/* ===== WORLD BOSS: THE FIGHT HUD (task C14; approved screens section B) =====
+   Every rule here is under .wbf, the class the game screen carries only while
+   a World Boss fight is open (app.js wbScreen.enterFight), so nothing of it
+   reaches a match. The values are the approved screen's own (preview
+   screens/screens.html section B, CSS px at 874 x 402): the boss bar is a
+   24 px strip above the battlefield, and the stage below it holds your chip,
+   the menu, the pops, the merge banner and the destroyed card. The match's
+   own HUD stands down: its player cards, its golf buttons, its coach card and
+   its camera and "..." buttons, which drive the turn-based camera and the
+   match's own menu (the fight has its own Leave in its menu). */
+#game.wbf #hud-top, #game.wbf .golf-only, #game.wbf #coach,
+#game.wbf #camBtn, #game.wbf #stage .zoomctl, #game.wbf #metaBtn, #game.wbf #stage .metamenu { display: none; }
+#game.wbf #stage { padding-top: 24px; }
+.wbf #wbHud {
+  --g-hud: rgba(10,14,30,.66); --g-line: #2a3358; --g-text: #eaf0ff; --g-muted: #8f9bc4; --g-well: #0e142b;
+  --g-bb-edge: #552e33; --g-bb-a: #ff3b30; --g-bb-b: #ff7a2e; --g-tick: rgba(234,240,255,.85); --g-hp: #3ce88f; --g-good: #3ce88f;
+  --g-scrim: rgba(6,9,20,.52); --g-volley: #ffd23f; --g-volley-ink: #2a1d00; --b-amber: #ffc94a; --b-red: #ff5a52; --b-cy: #54c8ff;
+  --mega: #ffcf4a; --mega-2: #ff4fd8; --ink: #05070f; --display: 'Rajdhani','Barlow',system-ui,sans-serif;
+  position: absolute; inset: 0; z-index: 5; pointer-events: none; color: var(--g-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+.wbf #wbHud [hidden] { display: none !important; }
+/* the boss bar */
+.wbf #wbHud .whud { position: absolute; left: 0; right: 0; top: 0; height: 24px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  background: var(--g-hud); border-bottom: 1px solid var(--g-line); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); white-space: nowrap; }
+.wbf #wbHud .lvb { display: inline-flex; align-items: center; height: 16px; padding: 0 5px; border-radius: 4px; background: var(--lc); color: var(--ink);
+  font-size: 12px; font-weight: 900; letter-spacing: .03em; flex: none; }
+.wbf #wbHud .lvb.mega { background: linear-gradient(90deg, var(--mega), var(--mega-2)); }
+.wbf #wbHud .pips { height: 10px; width: 46px; flex: none; display: block; }
+.wbf #wbHud .lw { font-size: 12px; font-weight: 900; letter-spacing: .08em; color: var(--lc); }
+.wbf #wbHud .bn { font-size: 13px; font-weight: 900; letter-spacing: .08em; color: var(--b-red); white-space: nowrap; }
+.wbf #wbHud .bt { position: relative; flex: 1; height: 11px; box-sizing: border-box; border-radius: 6px; background: var(--g-well); border: 1px solid var(--g-bb-edge); min-width: 60px; }
+.wbf #wbHud .bt > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: linear-gradient(90deg, var(--g-bb-a), var(--g-bb-b)); transition: width .35s ease; }
+.wbf #wbHud.mega .bt > i { background: linear-gradient(90deg, var(--mega-2), var(--mega)); }
+.wbf #wbHud .bt s { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--g-tick); border-radius: 1px; text-decoration: none; box-shadow: 0 0 0 1px rgba(5,7,15,.7); }
+/* a phase change: the crossed tick flashes once in the approved amber, never white */
+.wbf #wbHud .bt s.flash { animation: wbTickFlash .9s ease-out 1; }
+.wbf #wbHud.calm .bt s.flash { animation: wbTickFade 1.2s ease-in-out 1; }
+@keyframes wbTickFlash { 0% { background: var(--g-tick); transform: scaleY(1); } 15%, 45% { background: var(--b-amber); transform: scaleY(1.6); } 100% { background: var(--g-tick); transform: scaleY(1); } }
+@keyframes wbTickFade { 0% { background: var(--g-tick); } 30%, 60% { background: var(--b-amber); } 100% { background: var(--g-tick); } }
+.wbf #wbHud .bp { font-size: 12px; font-weight: 800; color: var(--g-muted); font-variant-numeric: tabular-nums; min-width: 30px; text-align: right; }
+.wbf #wbHud .sep { width: 1px; height: 14px; background: var(--g-line); flex: none; }
+.wbf #wbHud .clk, .wbf #wbHud .ppl { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.wbf #wbHud .clk svg, .wbf #wbHud .ppl svg { width: 14px; height: 14px; flex: none; }
+.wbf #wbHud .clk b { font-size: 15px; font-weight: 900; font-variant-numeric: tabular-nums; min-width: 41px; }
+.wbf #wbHud .clk.paused, .wbf #wbHud .clk.paused b { color: var(--g-muted); }
+.wbf #wbHud .ppl b { font-size: 14px; font-weight: 900; font-variant-numeric: tabular-nums; }
+.wbf #wbHud .ppl em { font-style: normal; font-size: 12px; font-weight: 700; color: var(--g-muted); }
+/* the stage's overlays: only the menu, its button and the first-time card take a touch */
+.wbf #wbHud .stg { position: absolute; left: 0; right: 0; top: 24px; bottom: 0; }
+.wbf #wbHud .gbtn { position: absolute; display: flex; align-items: center; justify-content: center; border-radius: 9px; border: 1px solid var(--g-line);
+  background: rgba(10,14,30,.6); color: var(--g-text); padding: 0; pointer-events: auto; cursor: pointer; }
+/* the menu's button and the menu stay on top of every overlay: Leave is always in reach */
+.wbf #wbHud .gbtn.meta { right: 10px; top: 10px; width: 44px; height: 44px; border-radius: 12px; z-index: 3; }
+.wbf #wbHud .gbtn.meta svg { width: 21px; height: 21px; }
+.wbf #wbHud .gbtn.meta.on { border-color: #54c8ff; color: #54c8ff; }
+.wbf #wbHud .wbmenu { position: absolute; right: 10px; top: 60px; z-index: 3; padding: 4px; border-radius: 12px; border: 1px solid var(--g-line); background: rgba(10,14,30,.94); pointer-events: auto; }
+.wbf #wbHud .wbml { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px 0 10px; border: 0; border-radius: 9px; background: transparent; color: var(--g-text);
+  font: 700 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; cursor: pointer; white-space: nowrap; }
+.wbf #wbHud .wbml svg { width: 20px; height: 20px; flex: none; }
+.wbf #wbHud .wbml:hover, .wbf #wbHud .wbml:focus-visible { background: #1c2444; outline: none; }
+.wbf #wbHud .gbtn:focus-visible, .wbf #wbHud .wbx:focus-visible { outline: 2px solid #54c8ff; outline-offset: 2px; }
+/* you: your health and your share, one small chip in the corner (the coin is the kill credit) */
+.wbf #wbHud .you { position: absolute; left: 48px; top: 13px; height: 26px; box-sizing: border-box; display: flex; align-items: center; gap: 5px; padding: 0 8px 0 7px;
+  border-radius: 8px; border: 1px solid var(--g-line); background: rgba(10,14,30,.74); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); white-space: nowrap; }
+.wbf #wbHud .you .yl { font-size: 12px; font-weight: 800; letter-spacing: .06em; color: var(--b-cy); }
+.wbf #wbHud .you .hp { font-size: 14px; font-weight: 900; font-variant-numeric: tabular-nums; min-width: 24px; }
+.wbf #wbHud .you .hb { width: 22px; height: 5px; border-radius: 3px; background: var(--g-well); border: 1px solid var(--g-line); overflow: hidden; flex: none; }
+.wbf #wbHud .you .hb i { display: block; height: 100%; background: var(--g-hp); }
+.wbf #wbHud .you .vs { width: 1px; height: 14px; background: var(--g-line); margin: 0 2px; flex: none; }
+.wbf #wbHud .you .dv { font-size: 14px; font-weight: 900; font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
+.wbf #wbHud .you .db { position: relative; width: 38px; height: 6px; border-radius: 3px; background: var(--g-well); border: 1px solid var(--g-line); flex: none; }
+.wbf #wbHud .you .db > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #3a8fd0, var(--b-cy)); transition: width .5s ease; }
+.wbf #wbHud .you .db s { position: absolute; left: 50%; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--b-amber); text-decoration: none; border-radius: 1px; }
+.wbf #wbHud .you.credit .db > i { background: linear-gradient(90deg, #24a866, var(--g-good)); }
+.wbf #wbHud .you.credit .db s { background: var(--g-good); }
+.wbf #wbHud .you.credit .dv { color: var(--g-good); }
+/* the coin: a 3D body (two faces, a rim of five discs between them for its
+   thickness, a sheen that follows the key light) that turns in perspective;
+   its shadow on the chip narrows as it turns. At rest it is flat, showing the
+   face it is on; reduced motion fades the tick in or out over the target. */
+.wbf #wbHud .kc { position: relative; width: 17px; height: 17px; flex: none; --kr: #6f7aa3; }
+.wbf #wbHud .kc3 { position: absolute; inset: 0; transform-style: preserve-3d; }
+.wbf #wbHud .kc canvas, .wbf #wbHud .kc .kgl { position: absolute; inset: 0; width: 17px; height: 17px; display: block; backface-visibility: hidden; -webkit-backface-visibility: hidden; border-radius: 50%; }
+.wbf #wbHud .kc canvas.kcoin, .wbf #wbHud .kc .kgl { transform: translateZ(1.2px); }
+.wbf #wbHud .kc canvas.kcb, .wbf #wbHud .kc .kglb { transform: rotateY(180deg) translateZ(1.2px); }
+.wbf #wbHud .kc .kgl { opacity: 0; pointer-events: none; background: linear-gradient(105deg, rgba(255,246,228,0) 38%, rgba(255,246,228,.26) 50%, rgba(255,246,228,0) 62%) 50% 0 / 300% 100% no-repeat;
+  mix-blend-mode: screen; }
+.wbf #wbHud .kc .kr { position: absolute; left: 1.14px; top: 1.14px; width: 14.72px; height: 14.72px; border-radius: 50%; background: var(--kr); }
+.wbf #wbHud .kc .kr:nth-child(1) { transform: translateZ(-1px); }
+.wbf #wbHud .kc .kr:nth-child(2) { transform: translateZ(-.5px); }
+.wbf #wbHud .kc .kr:nth-child(3) { transform: translateZ(0); }
+.wbf #wbHud .kc .kr:nth-child(4) { transform: translateZ(.5px); }
+.wbf #wbHud .kc .kr:nth-child(5) { transform: translateZ(1px); }
+.wbf #wbHud .kc:not(.turning) .kr, .wbf #wbHud .kc:not(.turning) .kgl { visibility: hidden; }
+.wbf #wbHud .kc .kcs { position: absolute; left: 2px; right: 2px; bottom: -3px; height: 3px; border-radius: 50%; background: radial-gradient(ellipse at 50% 50%, rgba(0,0,0,.6), rgba(0,0,0,0) 70%); opacity: .55; }
+.wbf #wbHud .kc.earned:not(.turning) canvas.kcoin { visibility: hidden; }
+.wbf #wbHud .kc.earned:not(.turning) canvas.kcb, .wbf #wbHud .kc.calm canvas.kcb { transform: translateZ(1.2px); }
+.wbf #wbHud .kc.calm canvas.kcb { opacity: 0; }
+/* the notice line (the restart notice): under your chip, on the left, so it
+   never runs under the destroyed card on the right; over the destroyed scrim */
+.wbf #wbHud .wbn { position: absolute; left: 48px; top: 46px; z-index: 1; max-width: min(420px, 44%); box-sizing: border-box; padding: 4px 12px; border-radius: 8px;
+  border: 1px solid var(--g-line); background: rgba(8,10,16,.9); font: 600 13px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: #f2efe6; }
+.wbf #wbHud .wbn-c { margin-left: 8px; font-weight: 800; font-variant-numeric: tabular-nums; }
+/* VOLLEY: extruded 3D letters that swing up out of the floor of the screen toward you, then tip away */
+.wbf #wbHud .volley { position: absolute; left: 62.4%; top: 6px; transform: translate(-50%, 0); opacity: 0; text-align: center; white-space: nowrap; perspective: 420px; perspective-origin: 50% 90%; }
+.wbf #wbHud .volley .vx { position: relative; display: grid; justify-items: center; transform-style: preserve-3d; transform-origin: 50% 100%; }
+.wbf #wbHud .volley .vt { position: relative; display: block; height: 26px; transform-style: preserve-3d; }
+.wbf #wbHud .volley .vt b { display: block; font: 700 26px/1 var(--display); letter-spacing: .08em; color: var(--g-volley); }
+.wbf #wbHud .volley .vt b + b { position: absolute; left: 0; top: 0; width: 100%; }
+.wbf #wbHud .volley .vt b.x1 { transform: translateZ(-1.2px); color: #d8a514; }
+.wbf #wbHud .volley .vt b.x2 { transform: translateZ(-2.4px); color: #b38409; }
+.wbf #wbHud .volley .vt b.x3 { transform: translateZ(-3.6px); color: #8c6406; }
+.wbf #wbHud .volley .vt b.x4 { transform: translateZ(-4.8px); color: #664704; }
+.wbf #wbHud .volley .vt b.x5 { transform: translateZ(-6px); color: #3a2802; }
+.wbf #wbHud .volley .vt b.x0 { transform: translateZ(.4px); color: #ffe066; text-shadow: 0 0 12px rgba(255,180,40,.45); }
+.wbf #wbHud .volley .vs, .wbf #wbHud .wbpop span { display: inline-block; margin-top: 4px; font-size: 12px; font-weight: 900; letter-spacing: .05em; color: var(--g-volley-ink);
+  background: var(--g-volley); border-radius: 4px; padding: 2px 6px; box-shadow: 0 2px 0 #8c6406; }
+/* the small pops (WEAK SPOT, a minion down), in the volley's place */
+.wbf #wbHud .wbpop { position: absolute; left: 62.4%; top: 12px; transform: translate(-50%, 0); opacity: 0; white-space: nowrap; perspective: 300px; perspective-origin: 50% 100%; }
+.wbf #wbHud .wbpop span { margin-top: 0; font-size: 13px; padding: 3px 8px; transform-origin: 50% 100%; }
+/* destroyed: the countdown to your respawn, a spotlight on your wreck; the
+   card keeps left of the menu button's column (10 + 44 + 10 px) */
+.wbf #wbHud .respawn { position: absolute; inset: 0; display: none; align-items: center; justify-content: flex-end; padding-right: 64px;
+  background: radial-gradient(circle at var(--sx, 50%) var(--sy, 60%), transparent 0, transparent 30px, var(--g-scrim) 62px); }
+.wbf #wbHud.st-dead .respawn { display: flex; }
+.wbf #wbHud .respawn .card { display: grid; justify-items: center; gap: 3px; padding: 10px 16px; max-width: 236px; border-radius: 14px; border: 1px solid var(--g-line);
+  background: rgba(8,12,26,.94); text-align: center; box-shadow: 0 16px 36px -12px rgba(0,0,0,.9); }
+.wbf #wbHud .respawn .h { font: 700 18px/1 var(--display); letter-spacing: .12em; color: var(--b-red); }
+.wbf #wbHud .respawn .n { font: 700 30px/1 var(--display); letter-spacing: .03em; color: var(--g-text); }
+.wbf #wbHud .respawn .n em { font-style: normal; color: var(--b-amber); display: inline-block; min-width: 1.1em; }
+.wbf #wbHud .respawn .s { font-size: 13px; color: #b3c0de; font-weight: 600; }
+.wbf #wbHud .respawn svg { width: 36px; height: 36px; }
+/* the mega merge: the banner over the fusion (and over the destroyed scrim); firing and the clock wait */
+.wbf #wbHud .merge { position: absolute; left: 0; right: 0; top: 73%; z-index: 1; display: none; justify-content: center; }
+/* destroyed while it merges: the card keeps to its count, clear of the banner */
+.wbf #wbHud.st-merge .respawn svg, .wbf #wbHud.st-merge .respawn .s { display: none; }
+.wbf #wbHud.st-merge .merge { display: flex; }
+.wbf #wbHud .merge .band { display: grid; grid-template-columns: auto auto; align-items: center; column-gap: 14px; row-gap: 4px; padding: 6px 16px 7px; max-width: 92%; box-sizing: border-box;
+  border-radius: 10px; border: 1px solid var(--mega); background: linear-gradient(90deg, rgba(40,10,36,.92), rgba(20,8,26,.94) 50%, rgba(40,10,36,.92)); box-shadow: 0 0 22px -6px rgba(255,79,216,.55); }
+.wbf #wbHud .merge .h { font: 700 21px/1 var(--display); letter-spacing: .16em; white-space: nowrap; background: linear-gradient(90deg, var(--mega), var(--mega-2), var(--mega));
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+.wbf #wbHud .merge .s { font-size: 12px; font-weight: 700; color: var(--g-text); }
+.wbf #wbHud .merge .p { grid-column: 1 / -1; width: 100%; height: 4px; border-radius: 2px; background: rgba(255,255,255,.12); overflow: hidden; }
+.wbf #wbHud .merge .p i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--mega-2), var(--mega)); }
+/* the first-time card: how it works, until a tap closes it */
+.wbf #wbHud .wbft { position: absolute; inset: 0; display: grid; place-items: center; background: var(--g-scrim); pointer-events: auto; cursor: pointer; z-index: 2; }
+.wbf #wbHud .wbft .card { position: relative; display: grid; gap: 6px; box-sizing: border-box; width: min(440px, 88%); max-height: 94%; overflow: auto; padding: 12px 48px 13px 16px;
+  border-radius: 14px; border: 1px solid var(--g-line); background: rgba(8,12,26,.96); box-shadow: 0 16px 36px -12px rgba(0,0,0,.9); }
+.wbf #wbHud .wbft .t { font: 700 18px/1.1 var(--display); letter-spacing: .1em; text-transform: uppercase; color: var(--b-amber); }
+.wbf #wbHud .wbft .ftl { font-size: 13px; line-height: 1.35; font-weight: 600; color: var(--g-text); }
+.wbf #wbHud .wbft .wbx { position: absolute; right: 2px; top: 2px; width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: 12px; background: transparent; color: var(--g-text); padding: 0; cursor: pointer; }
+.wbf #wbHud .wbft .wbx svg { width: 18px; height: 18px; }
+/* FIRE in a fight: an amber ring fills its band through the 5 s reload and
+   the seconds left show on the cap (the H05 button's own scale: every size
+   here is a multiple of --u, --fs / 210, never a fixed px) */
+.wbf .fire-btn .cdr { position: absolute; left: calc(4.2 * var(--u)); top: calc(4.2 * var(--u)); width: calc(201.6 * var(--u)); height: calc(201.6 * var(--u));
+  transform: scaleY(.62); z-index: 4; overflow: visible; pointer-events: none; }
+.wbf .fire-btn .cdr circle { fill: none; }
+.wbf .fire-btn .cdr .bg { stroke: rgba(255,201,74,.18); }
+.wbf .fire-btn .cdr .fg { stroke: #ffc94a; stroke-linecap: butt; }
+.wbf .fire-btn:not(.cool) .cdr { opacity: 0; }
+.wbf .fire-btn.cool:disabled { filter: none; }
+.wbf .fire-btn.cool .fb-face, .wbf .fire-btn.cool .fb-sheen, .wbf .fire-btn.cool .fb-skirt,
+.wbf .fire-btn.off .fb-face, .wbf .fire-btn.off .fb-sheen, .wbf .fire-btn.off .fb-skirt { filter: grayscale(.6) brightness(.55); }
+.wbf .fire-btn.cool .fb-label { color: #ffc94a; font-size: calc(var(--fs) * .22); top: 33%; letter-spacing: .02em; text-shadow: 0 calc(1 * var(--u)) calc(4 * var(--u)) rgba(20,10,0,.95); }
+.wbf .fire-btn.off .fb-label { color: #8f9bc4; }
+.wbf .fire-btn.cool .fb-band, .wbf .fire-btn.off .fb-band { opacity: .22; }
+.wbf .fire-btn.ready .fb-band { animation: wbFireReady .9s ease-out; }
+@keyframes wbFireReady { 0% { opacity: var(--rest); } 30% { opacity: 1; } 100% { opacity: var(--rest); } }

@@ -25,8 +25,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHROME, ROOT, hasChrome, sleep, startServer, openChrome, openGame, stubSocket, inject, pixelHash, TAP_SOCKET } from './fixtures/wb-page.mjs';
-import { snapFrame, impactFrame, leftFrame, storm, SERVER0, handle as hOf } from './fixtures/wb-frames.mjs';
-import { PLAYBACK_HZ } from '../public/wb/wb-const.js';
+import { snapFrame, impactFrame, leftFrame, storm, SERVER0, handle as hOf, tickFrame, hitFrame, respawnFrame, megaFrame, phaseFrame, volleyFrame, minionFrame } from './fixtures/wb-frames.mjs';
+import { PLAYBACK_HZ, BOSSES, LEVELS } from '../public/wb/wb-const.js';
 import { zBase } from '../public/wb/wb-camera.js';
 
 if (!hasChrome()) { console.log(`SKIP  wb_ui tests -- no Chrome at ${CHROME}`); process.exit(3); }
@@ -1108,7 +1108,8 @@ if (want('c13')) {
     full: 'All World Boss arenas are full. Try again in a minute.',
   };
   try {
-    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2 });
+    // The fight HUD's first-time card (task C14) would cover these fights: seen already.
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: `try { localStorage.setItem('cc_wb_seen', '1'); } catch {}` });
     await stubSocket(cdp);
     await cdp.ev(RECORD);
 
@@ -1357,7 +1358,8 @@ if (want('c13')) {
         const loop = () => {
           if (++n < 20) { requestAnimationFrame(loop); return; }
           A.draw = real;
-          const c = canvas.getBoundingClientRect(), k = document.querySelector('#wbHud .wbclk').getBoundingClientRect();
+          // the HUD's first keep-out is your chip (the clock is in the boss bar, above the canvas, since C14)
+          const c = canvas.getBoundingClientRect(), k = document.querySelector('#wbHud .you').getBoundingClientRect();
           const Fr = WB_GEOM.fitFrame(view.cssW, view.cssH);
           const hudFrac = { l: (k.left - c.left - Fr.ox) / Fr.fw, t: (k.top - c.top - Fr.oy) / Fr.fh, r: (k.right - c.left - Fr.ox) / Fr.fw, b: (k.bottom - c.top - Fr.oy) / Fr.fh };
           res({ before, after: { vw: view.cssW, vh: view.cssH }, log, hudFrac, fw: Fr.fw, fh: Fr.fh, cam: { vw: WB.peek().cam.vw, vh: WB.peek().cam.vh, zb: WB.peek().cam.zb } });
@@ -1373,14 +1375,14 @@ if (want('c13')) {
       assert.ok(Math.abs(U - 0.08 * r.after.vh) <= 0.01, 'U ' + U + ' at a view ' + r.after.vh + ' high');
       assert.ok(first.hud && first.hud.length >= 1, 'no HUD keep-out reached the arena');
       const h = first.hud[0];
-      for (const k of ['l', 't', 'r', 'b']) assert.ok(Math.abs(h[k] - r.hudFrac[k]) * (k === 'l' || k === 'r' ? r.fw : r.fh) <= 1, 'o.hud.' + k + ' ' + h[k] + ' against the clock at ' + r.hudFrac[k]);
+      for (const k of ['l', 't', 'r', 'b']) assert.ok(Math.abs(h[k] - r.hudFrac[k]) * (k === 'l' || k === 'r' ? r.fw : r.fh) <= 1, 'o.hud.' + k + ' ' + h[k] + ' against your chip at ' + r.hudFrac[k]);
       assert.deepEqual({ vw: r.cam.vw, vh: r.cam.vh }, r.after);
       assert.ok(Math.abs(r.cam.zb - zBase(r.after.vw, r.after.vh)) < 1e-12, 'z_base did not follow the view');
       // the edge markers keep clear of the HUD: the camera panned off the boss and your tank
       await cdp.ev(`(WB.gesture('pan', { dx: -900 }), true)`);
       await sleep(300);
       const m = await cdp.ev(`new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(() => {
-        const c = canvas.getBoundingClientRect(), huds = [...document.querySelectorAll('#wbHud > div')].filter((e) => !e.hidden).map((e) => { const k = e.getBoundingClientRect(); return { l: k.left - c.left, t: k.top - c.top, r: k.right - c.left, b: k.bottom - c.top }; });
+        const c = canvas.getBoundingClientRect(), huds = [...document.querySelectorAll('#wbHud .wbk')].filter((e) => !e.hidden && e.offsetWidth > 0).map((e) => { const k = e.getBoundingClientRect(); return { l: k.left - c.left, t: k.top - c.top, r: k.right - c.left, b: k.bottom - c.top }; });
         res({ marks: (window.__wbMarks || []).map((q) => ({ x: q.x, y: q.y, ang: q.ang, size: q.size, kind: q.kind })), huds });
       })))`);
       assert.ok(m.marks.length >= 1, 'no edge marker to test');
@@ -1554,6 +1556,507 @@ if (want('c13')) {
     });
 
     await t('c13 no page errors', () => { assert.deepEqual(cdp.errors, []); });
+  } finally {
+    cdp.close(); srv.stop();
+  }
+}
+
+// ---- c14: the fight HUD -------------------------------------------------------
+// WHY c14 EXISTS. The HUD (public/wb/wb-hud.js) is the approved section B
+// screen drawn as DOM over the fight, and every number on it must be the one
+// every other player sees at the server time of the frame drawn: the boss bar
+// and its merge, the clock that holds through the merge, your share and its
+// kill-credit coin, FIRE's reload ring inside the H05 button's own scale, the
+// destroyed countdown, the pops, the first-time card once, and the match's own
+// HUD standing down while a fight is open. Time is driven, not waited for:
+// FROZEN holds the page's clock still (performance.now, which is both the
+// controller's client clock and the HUD's own animation clock) for one
+// synchronous evaluate, so no real frame can run between a frame drawn at a
+// chosen server time and the DOM read after it; the real clock is put back
+// in `finally`. Only the tick's CSS flash is sampled on the real clock.
+if (want('c14')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  const AMMO = { mortar: 2, cluster: 2, napalm: 2 };
+  let EV = 100;
+  // A fight opened by a snap (a new ev each time, so the last one is torn
+  // down and this one mounted), once its first frame is drawn.
+  const openFight = async (o = {}) => {
+    const snap = snapFrame({ ammo: AMMO, ...o, ev: ++EV });
+    await cdp.ev(`(handle(${JSON.stringify(snap)}), true)`);
+    if (!(await cdp.until(`wbActive() && WB.peek().f.ev === ${snap.ev} && WB.peek().drawnAt !== null`, 30000, 150))) throw new Error('fight ' + snap.ev + ' never drew a frame');
+    return snap;
+  };
+  // body runs with the clock frozen: at(S) draws a frame at server time S,
+  // step(ms) moves the clock on and draws a frame ms later.
+  const FROZEN = (body) => `(() => {
+    let T = performance.now();
+    performance.now = () => T;
+    const at = (S) => { T += S - WB.now(); WB.frame(0, T); return T; };
+    const step = (ms) => { T += ms; WB.frame(ms / 1000, T); return T; };
+    const q = (s) => document.querySelector(s);
+    try { ${body} } finally { delete performance.now; }
+  })()`;
+  const nowS = () => cdp.ev('Math.round(WB.now())');
+  // prefers-reduced-motion as the player sets it; app.js's MOTION_OK follows the media query
+  const motion = async (reduced) => {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' }] });
+    if (!(await cdp.until(`MOTION_OK === ${!reduced}`, 5000))) throw new Error('MOTION_OK did not follow the media query');
+  };
+  // Spec 2.4 item 10, both columns verbatim.
+  const MERGE_LINES = {
+    hydra: ['15+ players: its spark snakes braid into new necks. Firing and the clock pause.', 'Nine heads, one health bar, a new weapon: Laser Grid. Firing resumes in a moment.'],
+    cratermaw: ['15+ players: its armour flies in and locks on. Firing and the clock pause.', 'Suited up, one health bar, new weapons: Orbital Drill and Crown Grinder. Firing resumes in a moment.'],
+    scorpion: ['15+ players: crystal armour flies in and locks on. Firing and the clock pause.', 'Two tails, one health bar, new weapons: Twin Stinger Beams and Claw Mortar. Firing resumes in a moment.'],
+    stormwing: ['15+ players: its storm armour flies in and locks on. Firing and the clock pause.', 'Jet engines lit, one health bar, a new weapon: Railstorm. Firing resumes in a moment.'],
+    warden: ['15+ players: its relics fly in and lock on. Firing and the clock pause.', 'Great arms raised, one health bar, new weapons: Black Sun and Sun Chakrams. Firing resumes in a moment.'],
+  };
+  // Spec 2.3, the first-time card's four lines.
+  const CARD = [
+    'Everyone fires at once. After each shot you reload for 5 seconds.',
+    'Red on the ground means a big attack lands there in 1.5 seconds. Drive out.',
+    'Hit the glowing weak spot for double damage. Three players on it within a second is a VOLLEY: +25% each.',
+    'Deal 1% of its health to earn kill credit.',
+  ];
+  // CSS matrix3d (column-major) of perspective(d) rotateY(a) translateY(t):
+  // columns [c, 0, -s, s/d], [0, 1, 0, 0], [s, 0, c, -c/d], [0, t, 0, 1].
+  const m3d = (s) => { const m = /^matrix3d\((.*)\)$/.exec(s); return m ? m[1].split(',').map(Number) : null; };
+  const near = (a, b, e) => Math.abs(a - b) <= e;
+  const rgb = (s) => (String(s).match(/[\d.]+/g) || []).map(Number);
+
+  try {
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: `try { localStorage.setItem('cc_wb_seen', '1'); } catch {}` });
+    await stubSocket(cdp);
+    const fuel0 = await cdp.ev(`$('fuelBar').style.width`);
+
+    await t('c14 the boss bar', async () => {
+      await openFight({ lv: 3, arenaId: 'skyline', bossId: 'hydra', hpFrac: 0.62 });
+      const r = await cdp.ev(FROZEN(`at(WB.now());
+        const bt = q('#wbHud .bt').getBoundingClientRect(), inner = bt.width - 2;
+        const tick = (s) => { const k = q('#wbHud .bt ' + s).getBoundingClientRect(); return (k.left + k.width / 2 - (bt.left + 1)) / inner; };
+        const bar = q('#wbHud .whud').getBoundingClientRect(), cv = canvas.getBoundingClientRect();
+        return { lvb: q('#wbHud .lvb').textContent, lvbBg: getComputedStyle(q('#wbHud .lvb')).backgroundColor,
+          pips: [...document.querySelectorAll('#wbHud .pips polygon')].map((p) => p.getAttribute('fill')),
+          word: q('#wbHud .lw').textContent, wordColor: getComputedStyle(q('#wbHud .lw')).color, name: q('#wbHud .bn').textContent,
+          t66: tick('.t66'), t33: tick('.t33'), fill: q('#wbHud .bt > i').style.width, pct: q('#wbHud .bp').textContent,
+          above: bar.top >= -0.5 && bar.bottom <= cv.top + 0.5 };`));
+      const { t66, t33, ...rest } = r;
+      assert.deepEqual(rest, { lvb: 'LVL 3', lvbBg: 'rgb(255, 138, 46)', pips: ['#ff8a2e', '#ff8a2e', '#ff8a2e', 'none', 'none'], word: 'BRUTAL', wordColor: 'rgb(255, 138, 46)', name: 'NEON HYDRA', fill: '62%', pct: '62%', above: true });
+      assert.ok(near(t66, 0.66, 0.004) && near(t33, 0.33, 0.004), 'ticks at ' + t66 + ' and ' + t33);
+    });
+
+    await t('c14 the merge, for all five bosses', async () => {
+      for (const [id, lines] of Object.entries(MERGE_LINES)) {
+        const B = BOSSES[id], L = LEVELS[B.level];
+        await openFight({ lv: B.level, arenaId: B.arena, bossId: id, hpFrac: 0.4 });
+        const A = await nowS();
+        await cdp.ev(`(handle(${JSON.stringify(megaFrame({ at: A, xm: 0.3, max: 30000 }))}), true)`);
+        const r = await cdp.ev(FROZEN(`const look = (S) => { at(S); const clk = q('#wbHud .clk');
+            return { merge: q('#wbHud').classList.contains('st-merge'), h: q('#wbHud .merge .h').textContent, s: q('#wbHud .merge .s').textContent,
+              fill: q('#wbHud .bt > i').style.width, lvb: q('#wbHud .lvb').textContent, mega: q('#wbHud .lvb').classList.contains('mega'),
+              pips: [...document.querySelectorAll('#wbHud .pips polygon')].map((p) => p.getAttribute('fill')),
+              clock: q('#wbHud .clk b').textContent, paused: clk.classList.contains('paused'), pauseIcon: clk.querySelectorAll('svg rect').length === 2 && !clk.querySelector('svg circle'),
+              fire: q('#fireBtn .fb-label').textContent, disabled: q('#fireBtn').disabled }; };
+          const out = {}; for (const ms of [10, 1000, 3000, 4000, 4590, 4610, 4700, 6500]) out[ms] = look(${A} + ms); return out;`));
+        const pips = [0, 1, 2, 3, 4].map((i) => (i < B.level ? L.color : 'none'));
+        for (const ms of [10, 1000]) assert.deepEqual({ merge: r[ms].merge, h: r[ms].h, s: r[ms].s }, { merge: true, h: 'MEGA MERGE', s: lines[0] }, id + ' at +' + ms + ' ms');
+        assert.deepEqual({ h: r[4700].h, s: r[4700].s }, { h: B.mega, s: lines[1] }, id + ' at +4.7 s');
+        assert.deepEqual([r[3000].fill, r[4000].fill, r[4610].fill], ['30%', '65%', '100%'], id + ' bar');
+        assert.deepEqual({ lvb: r[4590].lvb, mega: r[4590].mega }, { lvb: 'LVL ' + B.level, mega: false }, id + ' badge before 4.6 s');
+        for (const ms of [4610, 4700]) assert.deepEqual({ lvb: r[ms].lvb, mega: r[ms].mega, pips: r[ms].pips }, { lvb: 'MEGA', mega: true, pips }, id + ' badge at +' + ms + ' ms');
+        for (const ms of [10, 1000, 4700]) {
+          assert.deepEqual({ paused: r[ms].paused, icon: r[ms].pauseIcon, clock: r[ms].clock, fire: r[ms].fire, disabled: r[ms].disabled },
+            { paused: true, icon: true, clock: r[10].clock, fire: 'PAUSED', disabled: true }, id + ' held at +' + ms + ' ms');
+        }
+        assert.deepEqual({ merge: r[6500].merge, paused: r[6500].paused, icon: r[6500].pauseIcon, fire: r[6500].fire, disabled: r[6500].disabled },
+          { merge: false, paused: false, icon: false, fire: 'FIRE', disabled: false }, id + ' after the merge');
+      }
+    });
+
+    await t('c14 the clock and players', async () => {
+      await openFight({ n: 23 });
+      // the snap's clock reads 08:00 at SERVER0; 17.5 s on, 07:42 (whole seconds, floored)
+      const r = await cdp.ev(FROZEN(`at(${SERVER0 + 17500}); return { clock: q('#wbHud .clk b').textContent, ppl: q('#wbHud .ppl').textContent.trim() };`));
+      assert.deepEqual(r, { clock: '07:42', ppl: '23 / 50' });
+    });
+
+    await t("c14 the YOU chip's coin turns in 3D", async () => {
+      const hit = (id, dmg) => impactFrame({ id, by: 'AA', dmg, hp: 9000, max: 10000, burst: [24900, 3000, 300] });
+      // the coin as it stands: the face shown and its centre pixel, the body's pose, the rim, the shadow
+      const COIN = `const coin = () => { const kc = q('#wbHud .kc'), kc3 = q('#wbHud .kc3'), f = q('#wbHud canvas.kcoin'), b = q('#wbHud canvas.kcb');
+          // the target's centre is its amber dot; a quarter down from the top of the tick's face is its green, clear of the tick's stroke
+          const px = (cv, fy) => [...cv.getContext('2d').getImageData(cv.width >> 1, Math.round(cv.height * fy), 1, 1).data].slice(0, 3);
+          return { earned: kc.classList.contains('earned'), inline: kc3.style.transform, computed: getComputedStyle(kc3).transform,
+            front: getComputedStyle(f).visibility, frontPx: px(f, 0.5), backPx: px(b, 0.25), backOpacity: +getComputedStyle(b).opacity,
+            faces: getComputedStyle(f).transform + ' | ' + getComputedStyle(b).transform, rim: getComputedStyle(q('#wbHud .kc .kr')).visibility,
+            shadow: getComputedStyle(q('#wbHud .kcs')).transform, share: q('#wbHud .you .dv').textContent, label: f.getAttribute('aria-label'),
+            credit: q('#wbHud .you').classList.contains('credit') }; };`;
+      const amber = (p) => p[0] > 230 && p[1] > 170 && p[1] < 225 && p[2] < 120;
+      const green = (p) => p[1] > 150 && p[1] > p[0] + 60 && p[1] > p[2] + 30;
+      await openFight({});
+      const S0 = await nowS();
+      const r = await cdp.ev(FROZEN(`${COIN}
+        handle(${JSON.stringify(hit(801, 60))}); at(${S0}); const before = coin();
+        handle(${JSON.stringify(hit(802, 40))}); at(${S0 + 20});
+        const turn = []; for (let i = 0; i < 10; i++) { step(70); turn.push(coin()); }
+        step(200); const after = coin();
+        handle(${JSON.stringify(megaFrame({ at: S0 + 2000, xm: 0.6, max: 30000 }))}); at(${S0 + 2000});
+        const back = []; for (let i = 0; i < 5; i++) { step(140); back.push(coin()); }
+        step(300); const end = coin();
+        return { before, turn, after, back, end };`));
+      // 0.6%: the amber target, flat
+      assert.deepEqual({ earned: r.before.earned, front: r.before.front, inline: r.before.inline, computed: r.before.computed, share: r.before.share, credit: r.before.credit, label: r.before.label },
+        { earned: false, front: 'visible', inline: '', computed: 'none', share: '0.6%', credit: false, label: 'Kill credit at 1%: not reached yet' });
+      assert.ok(amber(r.before.frontPx), 'the target is not amber: ' + r.before.frontPx);
+      // 1.0%: ten frames of a turn about the upright axis, in perspective, never a flat squash
+      let last = -1;
+      for (const [i, s] of r.turn.entries()) {
+        assert.ok(/^perspective\(46px\) rotateY\(-?[\d.]+deg\)/.test(s.inline), 'frame ' + i + ' is not a rotateY under perspective: ' + s.inline);
+        const m = m3d(s.computed);
+        assert.ok(m && m.length === 16, 'frame ' + i + ' has no 3D matrix: ' + s.computed);
+        assert.ok(near(m[1], 0, 1e-6) && near(m[4], 0, 1e-6) && near(m[5], 1, 1e-6) && near(m[6], 0, 1e-6) && near(m[7], 0, 1e-6), 'frame ' + i + ' turns about another axis: ' + s.computed);
+        assert.ok(near(Math.hypot(m[0], m[2]), 1, 1e-4), 'frame ' + i + ' scales X by ' + Math.hypot(m[0], m[2]));
+        assert.ok(near(Math.hypot(m[3], m[11]), 1 / 46, 1e-6), 'frame ' + i + ' has no 46 px perspective');
+        const yaw = Number(/rotateY\((-?[\d.]+)deg\)/.exec(s.inline)[1]);
+        const deg = ((Math.atan2(-m[2], m[0]) * 180) / Math.PI + 360) % 360;
+        assert.ok(near(deg, ((yaw % 360) + 360) % 360, 0.05) || near(Math.abs(deg - ((yaw % 360) + 360) % 360), 360, 0.05), 'frame ' + i + ' computed ' + deg + ' against ' + yaw);
+        assert.ok(yaw > 0 && yaw < 186 && yaw >= last - 6, 'frame ' + i + ' at ' + yaw + ' deg (last ' + last + ')');
+        last = yaw;
+        assert.equal(s.rim, 'visible', 'frame ' + i + ' turns with no rim');
+        const sx = m3d(s.shadow) ? m3d(s.shadow)[0] : rgb(s.shadow)[0];
+        assert.ok(sx >= 0.45, 'frame ' + i + ' shadow scaleX ' + sx);
+      }
+      assert.ok(last > 150, 'the turn never came round: ' + last);
+      assert.deepEqual({ earned: r.after.earned, front: r.after.front, inline: r.after.inline, computed: r.after.computed, share: r.after.share, credit: r.after.credit, label: r.after.label, rim: r.after.rim },
+        { earned: true, front: 'hidden', inline: '', computed: 'none', share: '1.0%', credit: true, label: 'Kill credit earned: you have dealt 1% or more', rim: 'hidden' });
+      assert.ok(green(r.after.backPx), 'the tick is not green: ' + r.after.backPx);
+      // the merge drops the share to 0.7%: the coin goes on round, back to the target
+      for (const [i, s] of r.back.entries()) {
+        const yaw = Number((/rotateY\((-?[\d.]+)deg\)/.exec(s.inline) || [])[1]);
+        assert.ok(yaw > 180 && yaw < 372, 'back frame ' + i + ' at ' + yaw + ' (' + s.inline + ')');
+      }
+      assert.deepEqual({ earned: r.end.earned, front: r.end.front, inline: r.end.inline, share: r.end.share, credit: r.end.credit },
+        { earned: false, front: 'visible', inline: '', share: '0.7%', credit: false });
+
+      // reduced motion: the tick fades in over the target where it stands; nothing turns
+      await motion(true);
+      try {
+        await openFight({});
+        const S1 = await nowS();
+        const c = await cdp.ev(FROZEN(`${COIN}
+          handle(${JSON.stringify(hit(811, 60))}); at(${S1}); const before = coin();
+          handle(${JSON.stringify(hit(812, 40))}); at(${S1 + 20});
+          const fade = []; for (let i = 0; i < 6; i++) { step(70); fade.push(coin()); }
+          step(300); const after = coin();
+          return { before, fade, after };`));
+        const all = [c.before, ...c.fade, c.after];
+        for (const s of all) assert.deepEqual({ inline: s.inline, computed: s.computed }, { inline: '', computed: 'none' }, 'the coin moved under reduced motion');
+        for (const s of c.fade) assert.equal(s.faces, c.fade[0].faces, 'a face moved under reduced motion');
+        const ops = c.fade.map((s) => s.backOpacity);
+        assert.ok(ops[0] < 0.5 && ops[ops.length - 1] > 0.9 && ops.every((o, i) => i === 0 || o >= ops[i - 1] - 1e-6), 'the tick did not fade in: ' + ops.join(', '));
+        assert.deepEqual({ earned: c.after.earned, share: c.after.share }, { earned: true, share: '1.0%' });
+      } finally { await motion(false); }
+    });
+
+    await t('c14 the FIRE ring', async () => {
+      await openFight({});
+      const r = await cdp.ev(FROZEN(`const S = WB.now();
+        const look = () => { const ring = q('#fireBtn > svg.cdr'), fg = ring && ring.querySelector('circle.fg');
+          return { ring: !!ring, r: fg && fg.getAttribute('r'), sw: fg && fg.getAttribute('stroke-width'), dash: fg && fg.getAttribute('stroke-dasharray'),
+            off: fg && Number(fg.getAttribute('stroke-dashoffset')), shown: ring && getComputedStyle(ring).opacity,
+            cap: q('#fireBtn .fb-label').textContent, cool: q('#fireBtn').classList.contains('cool'), disabled: q('#fireBtn').disabled }; };
+        handle({ type: 'wb', op: 'you', ammo: ${JSON.stringify(AMMO)}, cdUntil: S + 2400, fuel: 4500, stun: 0 });
+        at(S); const a = look();
+        handle({ type: 'wb', op: 'you', ammo: ${JSON.stringify(AMMO)}, cdUntil: 0, fuel: 4500, stun: 0 });
+        at(S + 50); const b = look();
+        return { a, b };`));
+      const { off, ...a } = r.a;
+      assert.deepEqual(a, { ring: true, r: '46', sw: '7', dash: '289.03', shown: '1', cap: '3', cool: true, disabled: true });
+      assert.ok(near(off, 138.73, 0.5), 'stroke-dashoffset ' + off);
+      assert.deepEqual({ ring: r.b.ring, shown: r.b.shown, cap: r.b.cap, cool: r.b.cool, disabled: r.b.disabled }, { ring: true, shown: '0', cap: 'FIRE', cool: false, disabled: false });
+    });
+
+    await t('c14 the ring stays inside the button at every size', async () => {
+      // [page w, page h, dock collapsed, the --fs that page gives the button]
+      const sizes = [[874, 402, false, 104], [750, 402, false, 92], [1180, 820, false, 132], [874, 402, true, 96]];
+      try {
+        for (const [w, h, collapsed, fs] of sizes) {
+          await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: false });
+          await cdp.ev(`(setDockCollapsed(${collapsed}, false), true)`);
+          if (!(await cdp.until(`innerWidth === ${w} && innerHeight === ${h} && view.cssW === ${w}`, 5000))) throw new Error('the page never took ' + w + ' x ' + h);
+          const r = await cdp.ev(`new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(() => {
+            // the sizes as the CSS computes them (typed OM); layout then snaps each box to 1/64 px
+            const b = $('fireBtn'), ring = b.querySelector('svg.cdr'), cs = ring.computedStyleMap(), br = b.getBoundingClientRect(), rr = ring.getBoundingClientRect();
+            const px = (k) => { const v = cs.get(k); return v && v.unit === 'px' ? v.value : NaN; };
+            res({ fs: b.computedStyleMap().get('width').value, left: px('left'), top: px('top'), width: px('width'), height: px('height'),
+              b: [br.left, br.top, br.right, br.bottom], g: [rr.left, rr.top, rr.right, rr.bottom] });
+          })))`);
+          const at = w + ' x ' + h + (collapsed ? ' collapsed' : '');
+          assert.equal(r.fs, fs, 'the button at ' + at);
+          const u = fs / 210;
+          for (const [k, n] of [['left', 4.2], ['top', 4.2], ['width', 201.6], ['height', 201.6]]) {
+            assert.ok(Math.abs(r[k] - n * u) <= 0.01, 'the ring ' + k + ' ' + r[k] + ' px is not ' + n + ' x fs/210 (' + (n * u).toFixed(4) + ') at ' + at);
+          }
+          assert.ok(r.g[0] >= r.b[0] - 0.01 && r.g[1] >= r.b[1] - 0.01 && r.g[2] <= r.b[2] + 0.01 && r.g[3] <= r.b[3] + 0.01, 'the ring ' + r.g + ' is outside the button ' + r.b + ' at ' + at);
+        }
+      } finally {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 874, height: 402, deviceScaleFactor: 2, mobile: false });
+        await cdp.ev(`(setDockCollapsed(false, false), true)`);
+        await cdp.until('innerWidth === 874 && view.cssW === 874', 5000);
+      }
+    });
+
+    await t('c14 destroyed', async () => {
+      await openFight({});
+      const S0 = await nowS();
+      const r = await cdp.ev(FROZEN(`
+        const look = () => ({ dead: q('#wbHud').classList.contains('st-dead'), shown: getComputedStyle(q('#wbHud .respawn')).display !== 'none',
+          h: q('#wbHud .respawn .h').textContent, n: q('#wbHud .respawn .n').textContent, s: q('#wbHud .respawn .s').textContent,
+          disabled: q('#fireBtn').disabled, off: q('#fireBtn').classList.contains('off'), sx: q('#wbHud .respawn').style.getPropertyValue('--sx') });
+        handle(${JSON.stringify(tickFrame({ t: S0 }))});
+        handle(${JSON.stringify(hitFrame({ id: 1401, hits: [['AA', 150, 0, 1]] }))});
+        at(${S0 + 10}); const a = look();
+        at(${S0 + 1010}); const b = look();
+        handle(${JSON.stringify(respawnFrame({}))});
+        at(${S0 + 1100}); const c = look();
+        return { a, b, c };`));
+      const { sx, ...a } = r.a;
+      assert.deepEqual(a, { dead: true, shown: true, h: 'DESTROYED', n: 'Back in 10', s: 'You come back at a safe spot, full health.', disabled: true, off: true });
+      assert.ok(/px$/.test(sx), 'no spotlight on the wreck: ' + sx);
+      assert.equal(r.b.n, 'Back in 9');
+      assert.deepEqual({ dead: r.c.dead, shown: r.c.shown, off: r.c.off }, { dead: false, shown: false, off: false });
+    });
+
+    await t('c14 volley', async () => {
+      await openFight({});
+      const S0 = await nowS();
+      const POP = `const pop = (sel) => ({ text: q(sel + ' span').textContent, op: +getComputedStyle(q(sel)).opacity });`;
+      const r = await cdp.ev(FROZEN(`${POP}
+        handle(${JSON.stringify(volleyFrame({ n: 4, hs: ['AA', hOf(1), hOf(2), hOf(3)], at: S0 }))});
+        at(${S0}); step(16);
+        const rise = q('#wbHud .volley .vx').style.transform;
+        step(300);
+        const v = { vt: [...document.querySelectorAll('#wbHud .volley .vt b')].map((b) => b.textContent), vs: q('#wbHud .volley .vs').textContent, op: +getComputedStyle(q('#wbHud .volley')).opacity };
+        step(1500); const gone = +getComputedStyle(q('#wbHud .volley')).opacity;
+        handle(${JSON.stringify(impactFrame({ id: 1501, by: 'AA', weak: true, dmg: 50, hp: 8000, max: 10000, burst: [24900, 3000, 300] }))});
+        step(400); const weak = pop('#wbHud .wbpop'); step(1000);
+        handle(${JSON.stringify(minionFrame({ ev: 'down', m: { id: 9, kind: 'driller', x: 20000, y: 4000 } }))});
+        step(400); const down = pop('#wbHud .wbpop'); step(1000);
+        return { rise, v, gone, weak, down };`));
+      assert.deepEqual(r.v, { vt: Array(6).fill('VOLLEY x4'), vs: 'WEAK SPOT +25% EACH', op: 1 });
+      assert.ok(/rotateX\((\d[\d.]*)deg\)/.test(r.rise) && Number(/rotateX\(([\d.]+)deg\)/.exec(r.rise)[1]) > 45, 'VOLLEY does not swing up out of the floor: ' + r.rise);
+      assert.equal(r.gone, 0);
+      assert.deepEqual(r.weak, { text: 'WEAK SPOT', op: 1 });
+      assert.deepEqual(r.down, { text: 'DRILLER DOWN', op: 1 });
+      // reduced motion: VOLLEY fades in where it stands
+      await motion(true);
+      try {
+        const S1 = await nowS();
+        const c = await cdp.ev(FROZEN(`
+          handle(${JSON.stringify(volleyFrame({ n: 3, at: S1 }))});
+          const out = []; at(${S1}); for (let i = 0; i < 6; i++) { step(60); out.push({ tf: q('#wbHud .volley .vx').style.transform, op: +getComputedStyle(q('#wbHud .volley')).opacity }); }
+          step(1700); return out;`));
+        assert.ok(c.every((x) => x.tf === ''), 'VOLLEY moved under reduced motion');
+        assert.ok(c[0].op > 0 && c[0].op < 1 && c[c.length - 1].op === 1, 'VOLLEY did not fade in: ' + c.map((x) => x.op).join(', '));
+      } finally { await motion(false); }
+    });
+
+    await t('c14 fuel drains and refills', async () => {
+      // lane 6 (x 17,700): 5,220 units of the band to its right
+      await openFight({ youLane: 6 });
+      const r = await cdp.ev(FROZEN(`at(WB.now());
+        const w = () => parseFloat($('fuelBar').style.width);
+        const full = w();
+        WB.gesture('drive', { d: 1 });
+        for (let i = 0; i < 60; i++) step(1000 / 60);
+        const driven = w();
+        WB.gesture('drive', { d: 0 });
+        step(800); const waited = w();
+        step(500); const half = w();
+        step(500); const one = w();
+        return { full, driven, waited, half, one };`));
+      const drop = (100 * 1333) / 4500;
+      assert.equal(r.full, 100);
+      assert.ok(near(r.full - r.driven, drop, 2), 'a 1 s drive took ' + (r.full - r.driven).toFixed(2) + '% of the bar, not ' + drop.toFixed(2) + '%');
+      assert.ok(near(r.waited, r.driven, 0.05), 'the bar refilled before 0.8 s: ' + r.driven + ' -> ' + r.waited);
+      assert.ok(near(r.half - r.waited, 10, 0.1) && near(r.one - r.waited, 20, 0.1), 'not 900 a second: ' + [r.waited, r.half, r.one].join(' -> '));
+    });
+
+    await t('c14 a phase change flashes its tick once, amber', async () => {
+      const AMBER = 'rgb(255, 201, 74)', REST = 'rgba(234, 240, 255, 0.85)';
+      // the ticks' colours each animation frame for 1.6 s, on the real clock (the flash is CSS)
+      const SAMPLE = `new Promise((res) => { const a = document.querySelector('#wbHud .t66'), b = document.querySelector('#wbHud .t33'), out = [], t0 = performance.now();
+        const loop = () => { out.push({ a: getComputedStyle(a).backgroundColor, b: getComputedStyle(b).backgroundColor, ta: getComputedStyle(a).transform, tb: getComputedStyle(b).transform });
+          if (performance.now() - t0 < 1600) requestAnimationFrame(loop); else res(out); };
+        requestAnimationFrame(loop); })`;
+      const check = (s, key, other, label) => {
+        assert.ok(s.length >= 20, label + ': only ' + s.length + ' frames sampled');
+        assert.ok(!s.some((x) => x[key] === 'rgb(255, 255, 255)' || x[other] === 'rgb(255, 255, 255)'), label + ': a tick went white');
+        assert.ok(s.every((x) => Math.min(...rgb(x[key]).slice(0, 3)) < 250), label + ': a tick went near white');
+        let runs = 0;
+        for (let i = 0; i < s.length; i++) if (s[i][key] === AMBER && (i === 0 || s[i - 1][key] !== AMBER)) runs++;
+        assert.equal(runs, 1, label + ': the tick went amber ' + runs + ' times');
+        assert.equal(s[s.length - 1][key], REST, label + ': the tick did not come back');
+        assert.ok(s.every((x) => x[other] === REST), label + ': the other tick changed');
+      };
+      await openFight({});
+      await cdp.ev(`(handle(${JSON.stringify(phaseFrame({ phase: 2, at: SERVER0 + 1000 }))}), true)`);
+      const s2 = await cdp.ev(SAMPLE);
+      check(s2, 'a', 'b', 'phase 2');
+      assert.ok(s2.some((x) => x.ta !== 'none'), 'the 66% tick did not glow');
+      // reduced motion: a plain fade, the tick never grows
+      await motion(true);
+      try {
+        if (!(await cdp.until(`document.querySelector('#wbHud').classList.contains('calm')`, 3000))) throw new Error('the HUD never went calm');
+        await cdp.ev(`(handle(${JSON.stringify(phaseFrame({ phase: 3, at: SERVER0 + 2000 }))}), true)`);
+        const s3 = await cdp.ev(SAMPLE);
+        check(s3, 'b', 'a', 'phase 3, reduced motion');
+        assert.ok(s3.every((x) => x.tb === 'none'), 'the 33% tick moved under reduced motion');
+      } finally { await motion(false); }
+    });
+
+    await t('c14 the first-time card shows once', async () => {
+      await cdp.ev(`(localStorage.removeItem('cc_wb_seen'), window.__tx.length = 0, true)`);
+      await openFight({});
+      const a = await cdp.ev(`(() => { const k = document.querySelector('#wbHud .wbft .card').getBoundingClientRect();
+        return { shown: !document.querySelector('#wbHud .wbft').hidden, lines: [...document.querySelectorAll('#wbHud .wbft .ftl')].map((e) => e.textContent),
+          seen: localStorage.getItem('cc_wb_seen'), x: k.left + k.width / 2, y: k.top + k.height / 2 }; })()`);
+      assert.deepEqual({ shown: a.shown, lines: a.lines, seen: a.seen }, { shown: true, lines: CARD, seen: null });
+      // a tap on the card, as a finger makes it
+      for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x: a.x, y: a.y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 });
+      if (!(await cdp.until(`document.querySelector('#wbHud .wbft').hidden`, 3000))) throw new Error('the tap did not close the card');
+      const b = await cdp.ev(`({ seen: localStorage.getItem('cc_wb_seen'), active: wbActive(), sent: window.__tx.filter((m) => m.op === 'fire' || m.op === 'aim').length })`);
+      assert.deepEqual(b, { seen: '1', active: true, sent: 0 });
+      await openFight({});
+      assert.equal(await cdp.ev(`document.querySelector('#wbHud .wbft').hidden`), true, 'the card showed in the next fight');
+    });
+
+    await t('c14 legible at both views', async () => {
+      // Every HUD text (and the reload's seconds on FIRE) at least 12 px; every body text at
+      // least 7:1 against what is behind it: the HUD's own layers from #wbHud
+      // down, over a white battlefield (the brightest the canvas can show), a
+      // gradient counted as its lightest stop. Nothing clipped by the stage;
+      // the card fits without scrolling; the boss bar keeps its parts in it.
+      await cdp.ev(`window.__legible = () => {
+        const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+        const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+        const cols = (s) => (String(s).match(/rgba?\\([^)]*\\)/g) || []).map((x) => { const n = x.match(/-?[\\d.]+/g).map(Number); return [n[0], n[1], n[2], n.length > 3 ? n[3] : 1]; });
+        const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3]));
+        const hud = document.getElementById('wbHud'), st = document.getElementById('stage').getBoundingClientRect();
+        const backdrop = (el) => {
+          const chain = []; for (let e = el; e && e !== hud.parentNode; e = e.parentElement) chain.unshift(e);
+          let bg = [255, 255, 255];
+          for (const e of chain) {
+            const cs = getComputedStyle(e), c = cols(cs.backgroundColor)[0];
+            if (c && c[3] > 0) bg = over(c, bg);
+            const stops = cols(cs.backgroundImage);
+            if (stops.length) { const under = bg; bg = stops.map((s) => over(s, under)).reduce((p, q) => (lum(q) > lum(p) ? q : p)); }
+          }
+          return bg;
+        };
+        const ratio = (el) => { const bg = backdrop(el), fg = over(cols(getComputedStyle(el).color)[0], bg), a = lum(fg), b = lum(bg); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+        const shown = (e) => e.offsetWidth > 0 && e.offsetHeight > 0 && getComputedStyle(e).visibility !== 'hidden';
+        const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        // a text under a later overlay of the stage that paints over it (the destroyed scrim): its contrast would be that overlay's, not its own
+        const stg = hud.querySelector('.stg'), zi = (e) => parseInt(getComputedStyle(e).zIndex, 10) || 0;
+        const covered = (el) => { let top = el; while (top.parentElement !== stg) top = top.parentElement; const k = el.getBoundingClientRect();
+          for (let n = top.nextElementSibling; n; n = n.nextElementSibling) { const cs = getComputedStyle(n);
+            if (shown(n) && (cols(cs.backgroundColor).some((c) => c[3] > 0) || cs.backgroundImage !== 'none') && hit(k, n.getBoundingClientRect()) && zi(n) >= zi(top)) return true; }
+          return false; };
+        const name = (e) => (e.getAttribute('class') || e.tagName) + ' "' + e.textContent.trim().slice(0, 30) + '"';
+        const texts = [...hud.querySelectorAll('*')].filter((e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
+        const fire = document.getElementById('fireBtn'), cap = fire.querySelector('.fb-label');
+        const bar = hud.querySelector('.whud'), br = bar.getBoundingClientRect(), card = hud.querySelector('.wbft .card');
+        return {
+          view: [view.cssW, view.cssH],
+          // the reload's seconds on FIRE's cap (the HUD's; the word FIRE is the H05 button's own)
+          cap: fire.classList.contains('cool') ? parseFloat(getComputedStyle(cap).fontSize) : null,
+          small: texts.filter((e) => parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => name(e) + ' ' + getComputedStyle(e).fontSize),
+          clipped: texts.filter((e) => hud.contains(e) && shown(e)).filter((e) => { const k = e.getBoundingClientRect(); return k.left < st.left - 0.5 || k.right > st.right + 0.5 || k.top < st.top - 0.5 || k.bottom > st.bottom + 0.5; }).map(name),
+          body: ['.wbft .ftl', '.respawn .s', '.merge .s', '.wbn-t'].flatMap((s) => [...hud.querySelectorAll(s)].filter(shown).map((e) => ({ s, ratio: ratio(e), covered: covered(e) }))),
+          bar: [...bar.children].every((c) => { const k = c.getBoundingClientRect(); return k.left >= br.left - 0.5 && k.right <= br.right + 0.5; }),
+          card: !shown(card) || card.scrollHeight <= card.clientHeight + 1,
+          // the panels never cover each other (the first-time card is a sheet over all of it)
+          overlap: (() => { const ks = [...hud.querySelectorAll('.wbk, .respawn .card, .merge .band')].filter((e) => !e.classList.contains('wbft') && !e.hidden && shown(e)).map((e) => [e.getAttribute('class'), e.getBoundingClientRect()]), out = [];
+            for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) if (hit(ks[i][1], ks[j][1])) out.push(ks[i][0] + ' / ' + ks[j][0]);
+            return out; })(),
+        };
+      }, true`);
+      const views = [];
+      try {
+        for (const [w, wantH] of [[874, null], [750, 238]]) {
+          let h = 402;
+          await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: false });
+          if (!(await cdp.until(`innerWidth === ${w} && view.cssW === ${w}`, 5000))) throw new Error('the page never took ' + w + ' wide');
+          if (wantH !== null) {
+            // the page height that leaves a view wantH high with the dock open
+            h = Math.round(402 - (await cdp.ev('view.cssH')) + wantH);
+            await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: false });
+            if (!(await cdp.until(`innerHeight === ${h} && Math.abs(view.cssH - ${wantH}) < 1`, 5000))) throw new Error('no ' + w + ' x ' + wantH + ' view: ' + (await cdp.ev('[view.cssW, view.cssH]')));
+          }
+          const got = [];
+          // the widest bar the fights have (the longest level word, the longest mega name), the card shown
+          await cdp.ev(`(localStorage.removeItem('cc_wb_seen'), true)`);
+          await openFight({ lv: 5, arenaId: 'citadel', bossId: 'stormwing', n: 50 });
+          got.push(['card, FIRE reloading', await cdp.ev(FROZEN(`handle({ type: 'wb', op: 'you', ammo: ${JSON.stringify(AMMO)}, cdUntil: WB.now() + 2400, fuel: 4500, stun: 0 });
+            at(WB.now()); const g = __legible(); handle({ type: 'wb', op: 'you', ammo: ${JSON.stringify(AMMO)}, cdUntil: 0, fuel: 4500, stun: 0 }); at(WB.now()); return g;`))]);
+          await cdp.ev(`(document.querySelector('#wbHud .wbft').click(), true)`);
+          // the restart notice, then destroyed
+          const S0 = await nowS();
+          await cdp.ev(`(handle({ type: 'wb', op: 'resumeIn', ms: 61000 }), true)`);
+          got.push(['notice + destroyed', await cdp.ev(FROZEN(`handle(${JSON.stringify(tickFrame({ t: S0 }))}); handle(${JSON.stringify(hitFrame({ id: 1601, hits: [['AA', 150, 0, 1]] }))});
+            at(${S0 + 10}); return __legible();`))]);
+          // the merge, before and after the parts fuse, while still destroyed
+          got.push(['merge while destroyed', await cdp.ev(FROZEN(`handle(${JSON.stringify(megaFrame({ at: S0 + 100, xm: 0.3, max: 30000 }))});
+            at(${S0 + 1100}); const a = __legible(); at(${S0 + 4800}); const b = __legible();
+            return { ...b, small: [...a.small, ...b.small], clipped: [...a.clipped, ...b.clipped], body: [...a.body, ...b.body], overlap: [...a.overlap, ...b.overlap], bar: a.bar && b.bar };`))]);
+          views.push({ w, h, got });
+        }
+      } finally {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 874, height: 402, deviceScaleFactor: 2, mobile: false });
+        await cdp.until('innerWidth === 874 && innerHeight === 402', 5000);
+      }
+      for (const { w, h, got } of views) {
+        const seen = new Set();
+        for (const [state, g] of got) {
+          const at = w + ' x ' + h + ' page (view ' + g.view.map((v) => Math.round(v)).join(' x ') + '), ' + state;
+          assert.deepEqual(g.small, [], 'text under 12 px at ' + at);
+          assert.deepEqual(g.clipped, [], 'text clipped at ' + at);
+          assert.ok(g.bar, 'the boss bar overflows at ' + at);
+          assert.ok(g.card, 'the card scrolls at ' + at);
+          assert.deepEqual(g.overlap, [], 'HUD parts cover each other at ' + at);
+          if (g.cap !== null) assert.ok(g.cap >= 12, 'the reload number is ' + g.cap + ' px at ' + at);
+          for (const b of g.body) { seen.add(b.s); assert.ok(b.ratio >= 7, b.s + ' contrast ' + b.ratio.toFixed(2) + ':1 at ' + at); assert.equal(b.covered, false, b.s + ' is under an overlay at ' + at); }
+        }
+        assert.deepEqual([...seen].sort(), ['.merge .s', '.respawn .s', '.wbft .ftl', '.wbn-t'], 'body text not measured at ' + w + ' x ' + h);
+        assert.ok(got[0][1].cap !== null, 'FIRE was not reloading for the cap check at ' + w + ' x ' + h);
+      }
+      assert.ok(Math.abs(views[1].got[0][1].view[1] - 238) < 1 && views[1].got[0][1].view[0] === 750, 'the small view is ' + views[1].got[0][1].view);
+    });
+
+    await t('c14 the turn-based HUD stands down in a fight', async () => {
+      await openFight({});
+      // golf's buttons and the coach card as a leaked golf match or a first battle would show them
+      const SHOW = `(document.body.classList.add('golf'), $('coach').classList.remove('hidden'), true)`;
+      const LOOK = `({ wbf: $('game').classList.contains('wbf'), cards: getComputedStyle($('hud-top')).display, golf: getComputedStyle($('golfCardBtn')).display,
+        coach: getComputedStyle($('coach')).display, cam: getComputedStyle($('camBtn')).display, meta: getComputedStyle($('metaBtn')).display,
+        hud: !!document.getElementById('wbHud'), ring: !!document.querySelector('#fireBtn svg.cdr'), fuel: $('fuelBar').style.width,
+        state: ['cool', 'off', 'ready'].filter((k) => $('fireBtn').classList.contains(k)) })`;
+      try {
+        const { fuel, state, ...a } = await cdp.ev(`(${SHOW}, ${LOOK})`);
+        void fuel; void state;
+        assert.deepEqual(a, { wbf: true, cards: 'none', golf: 'none', coach: 'none', cam: 'none', meta: 'none', hud: true, ring: true });
+        // out of the fight it all comes back, and nothing of the fight's is left behind
+        await cdp.ev(`(handle({ type: 'wb', op: 'moved' }), true)`);
+        const b = await cdp.ev(LOOK);
+        assert.deepEqual({ wbf: b.wbf, hud: b.hud, ring: b.ring, fuel: b.fuel, state: b.state }, { wbf: false, hud: false, ring: false, fuel: fuel0, state: [] });
+        for (const k of ['cards', 'golf', 'coach']) assert.notEqual(b[k], 'none', k + ' stayed hidden after the fight');
+      } finally {
+        await cdp.ev(`(document.body.classList.remove('golf'), $('coach').classList.add('hidden'), true)`);
+      }
+    });
+
+    await t('c14 no page errors', () => { assert.deepEqual(cdp.errors, []); });
   } finally {
     cdp.close(); srv.stop();
   }
