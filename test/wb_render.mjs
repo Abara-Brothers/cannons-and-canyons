@@ -49,8 +49,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { CHROME, ROOT, hasChrome, startServer, openChrome, openGame, artHarness, pixelDiff } from './fixtures/wb-page.mjs';
-import { SERVER0, handle, snapFrame, tickFrame, impactFrame, atkFrame, hitFrame, growFrame, storm } from './fixtures/wb-frames.mjs';
+import { CHROME, ROOT, hasChrome, startServer, openChrome, openGame, artHarness, pixelDiff, stubSocket } from './fixtures/wb-page.mjs';
+import { SERVER0, handle, snapFrame, tickFrame, impactFrame, atkFrame, hitFrame, growFrame, storm, megaFrame, endFrame } from './fixtures/wb-frames.mjs';
 import { baseTerrain, laneX, inGap, groundY01 } from '../public/wb/arena-ground.js';
 import * as CAM from '../public/wb/wb-camera.js';
 import { chooseMarkers, layoutMarkers } from '../public/wb/wb-markers.js';
@@ -58,6 +58,7 @@ import { WB_W, WB_H, WB_FX, WB_FW, BOSS_X, LEVELS, BOSSES, ENTRANCE_MS, MERGE_MS
 import { PARTS as SCRIPT_PARTS, BONES, createScript, applyRecord, artPoseAt, poseOfArt } from '../public/wb/boss-script.js';
 import { WEAPONS, BOSSES as SB } from '../server/worldboss/bosses.js';
 import { TANK_HW } from '../public/game-core.js';
+import { MEGA_ZOOM, MEGA_ZOOM_FH, megaZoom } from '../public/wb/wb-cinema.js';
 
 const RUN_MS = 900000;
 const watchdog = setTimeout(() => { console.error(`FAIL wb_render overran ${RUN_MS} ms -- a CDP peer stopped answering`); process.exit(1); }, RUN_MS);
@@ -239,42 +240,26 @@ const C10_PORTED = ['cratermaw', 'scorpion', 'hydra', 'stormwing', 'warden'];
 const C10_RUN = C10_PORTED.filter((id) => want('c10') || want('c10-' + id));
 const C10_FILE = want('c10') || want('c10-file');
 {
-  const blocks = ['c8', 'c10', 'c10-file', ...C10_PORTED.map((id) => 'c10-' + id), 'c12'], bad = ONLY.filter((k) => !blocks.includes(k));
+  const blocks = ['c8', 'c10', 'c10-file', ...C10_PORTED.map((id) => 'c10-' + id), 'c12', 'c15'], bad = ONLY.filter((k) => !blocks.includes(k));
   if (bad.length) { console.error(`FAIL WB_RENDER_ONLY names no block: ${bad.join(', ')} (the blocks: ${blocks.join(', ')})`); process.exit(1); }
 }
 // the bosses the art clips at a ground line while they sink (ruling C10-N13 1.2: Cratermaw's burrow alone)
 const SINKS = ['cratermaw'];
-// The cinema's bottom (C10a review finding, open for the controller's ruling): bossFraming keeps the
-// ground at 0.80 of the view and animBounds has no reach below it, so in the finale and the escape the
-// near-side arm's bucket passes the view's bottom. Until C12/C15 pass a bottom reach (or the overflow is
-// accepted as approved), each boss's measured overflow is pinned here as a ceiling in px, per
-// '<kind> <S|M|L|mega> <vw>x<vh>'; an unpinned cell keeps the sides' 1 px. Lower a pin when the
-// framing improves; never raise one without a ruling.
-const C10_BOTTOM = {
-  // measured at 0f81f43 (C10a): the L and mega finale, the mega escape
-  cratermaw: {
-    'finale L 750x238': 3, 'finale L 874x402': 4, 'finale L 667x375': 2,
-    'finale mega 750x238': 16, 'finale mega 874x402': 13,
-    'escape mega 750x238': 16, 'escape mega 874x402': 26, 'escape mega 667x375': 24,
-  },
-  // measured over ruling C10-N10's full sweep (C10b2: the finale and the escape from each of the 4,536 fight
-  // samples' poses, and the entrances; at all three views): every cell from one start, C10_BOTTOM_AT's. Each
-  // pin is removed by C15 (its bottom reach)
-  scorpion: {
-    'finale L 750x238': 2, 'finale L 874x402': 4,
-    'escape L 750x238': 27, 'escape L 874x402': 45, 'escape L 667x375': 42,
-  },
-  // measured over C10-N10's full sweep (C10c: the finale and the escape from each of the 4,274 fight samples'
-  // poses, and the entrances; at all three views): one cell, from one start, C10_BOTTOM_AT's. Removed by C15
-  hydra: {
-    'finale L 750x238': 11,
-  },
-};
-// the full sweep's start poses that reach a pinned cell, which the c10 cinema case measures too (so no pin is
-// stale for want of its pose): [the sample's src, its clock in ms, the size drawn, the kinds]
-const C10_BOTTOM_AT = {
-  scorpion: [['fuzz 23', 1055601, 'L', ['finale', 'escape']]],
-  hydra: [['fuzz 23', 1078601, 'L', ['finale']]],
+// The cinema's bottom (ruling C10-N10): cineFraming (wb-cinema.js) moves the framing's bottom down to each
+// boss's bottom reach, CINE_BOTTOM, sized from a full sweep of every fight sample's pose (the finale and the
+// escape) and each size's opening (the entrance), the body and its effects; and raises animBounds' top to the
+// body's highest point where that sweep found it higher (CINE_TOP), as the eased-out framing leaves only its
+// pad above the top. No pin is left: the c10 cinema case asserts the body inside the view to 1 px (the sides'
+// tolerance) for every boss, and measures the sweep's lowest and highest start of each cell besides its own.
+// C10_REACH_AT: [the sample's src, its clock in ms, the size drawn, the kinds], the starts CINE_BOTTOM's and
+// CINE_TOP's cells were measured from, and the two that passed the old framing's bottom the most (C10b2's
+// Scorpion fuzz 23 at 1055601, C10c's Hydra fuzz 23 at 1078601).
+const C10_REACH_AT = {
+  cratermaw: [['probe p2', 1036501, 'S', ['finale', 'escape']], ['probe p3', 1028701, 'S', ['finale', 'escape']], ['fuzz 11', 1041201, 'M', ['finale', 'escape']], ['probe p3', 1028701, 'M', ['finale', 'escape']], ['fuzz 37', 1055601, 'L', ['finale', 'escape']], ['fuzz 23', 1070601, 'L', ['finale', 'escape']], ['fuzz 37', 1136601, 'L', ['finale']], ['probe mega', 1023201, 'L', ['finale']], ['fuzz 37', 1143201, 'L', ['escape']], ['probe mega', 1023501, 'L', ['escape']]],
+  scorpion: [['probe p3', 1038101, 'S', ['finale', 'escape']], ['probe p1', 1020801, 'S', ['finale']], ['probe p3', 1038101, 'M', ['finale', 'escape']], ['fuzz 23', 1021001, 'M', ['finale']], ['fuzz 37', 1092801, 'L', ['finale', 'escape']], ['fuzz 37', 1078201, 'L', ['finale']], ['probe mega', 1024101, 'L', ['finale', 'escape']], ['fuzz 37', 1140601, 'L', ['finale']], ['probe p2', 1039001, 'S', ['escape']], ['probe p1', 1024601, 'M', ['escape']], ['probe p1', 1024601, 'L', ['escape']], ['fuzz 23', 1120801, 'L', ['escape']], ['fuzz 23', 1055601, 'L', ['finale', 'escape']]],
+  hydra: [['probe p3', 1037901, 'S', ['finale']], ['probe p3', 1038001, 'M', ['finale']], ['probe p3', 1037901, 'M', ['finale']], ['fuzz 23', 1078601, 'L', ['finale']], ['fuzz 23', 1078401, 'L', ['finale']], ['probe mega', 1016801, 'L', ['finale']], ['fuzz 37', 1148601, 'L', ['finale']], ['probe p1', 1013001, 'S', ['escape']], ['probe p3', 1030101, 'S', ['escape']], ['probe p1', 1013001, 'M', ['escape']], ['probe p3', 1029301, 'M', ['escape']], ['probe p1', 1013001, 'L', ['escape']], ['probe p3', 1030101, 'L', ['escape']], ['probe mega', 1015001, 'L', ['escape']], ['fuzz 41', 1109401, 'L', ['escape']]],
+  stormwing: [['probe p2', 1027401, 'S', ['finale']], ['probe p2', 1034501, 'S', ['finale']], ['probe p2', 1027401, 'M', ['finale']], ['fuzz 23', 1042201, 'M', ['finale']], ['probe p2', 1027401, 'L', ['finale']], ['fuzz 23', 1066001, 'L', ['finale']], ['probe mega', 1021101, 'L', ['finale', 'escape']], ['fuzz 11', 1116401, 'L', ['finale']], ['fuzz 41', 1014201, 'S', ['escape']], ['probe p2', 1037701, 'S', ['escape']], ['fuzz 41', 1032001, 'M', ['escape']], ['probe p2', 1037701, 'M', ['escape']], ['fuzz 23', 1071801, 'L', ['escape']], ['probe p2', 1037701, 'L', ['escape']], ['probe mega', 1022501, 'L', ['escape']]],
+  warden: [['probe p2', 1028301, 'S', ['finale']], ['probe p2', 1029201, 'S', ['finale']], ['fuzz 41', 1039401, 'M', ['finale', 'escape']], ['fuzz 41', 1039801, 'M', ['finale']], ['fuzz 37', 1058601, 'L', ['finale']], ['fuzz 23', 1080201, 'L', ['finale']], ['fuzz 23', 1127401, 'L', ['finale']], ['fuzz 37', 1126001, 'L', ['finale']], ['probe p2', 1028601, 'S', ['escape']], ['probe p2', 1034601, 'S', ['escape']], ['probe p2', 1034501, 'M', ['escape']], ['fuzz 11', 1062201, 'L', ['escape']], ['fuzz 23', 1062401, 'L', ['escape']], ['fuzz 11', 1122201, 'L', ['escape']], ['fuzz 41', 1099801, 'L', ['escape']]],
 };
 // the hand-off record's sha1s (.superpowers/sdd3/wb-preview/shared/handoff.json, approved
 // 2026-11-12): the frozen copies must be exactly these bytes
@@ -1286,6 +1271,7 @@ function pageLib10(cfg) {
     L.SCRIPT = await import('/wb/boss-script.js');
     L.GROUND = await import('/wb/arena-ground.js');
     L.CAM = await import('/wb/wb-camera.js');
+    L.CINE = await import('/wb/wb-cinema.js');
     return true;
   };
   // the approved frame's projection (874 x 402, U), the script's frame fractions onto it, and the boss's
@@ -1481,13 +1467,10 @@ function pageLib10(cfg) {
   L.cinema = (id, a, vw, vh, size, kinds) => {
     const B = Bof('game', id), F = window.WB_GEOM.fitFrame(vw, vh), mx = Math.round(vw * 0.25), my = Math.round(vh * 0.5), cw = vw + 2 * mx, ch = vh + 2 * my;
     const out = { kinds: {} };
-    // the framing's anchor: the pose's ground point in the fitted frame's fractions (the frame's own
-    // projection: x01 fw, y01 fh, U)
-    const g0 = a.x01 !== undefined ? null : gpOf(id, a, { x: (x01) => x01 * F.fw, y: (y01) => y01 * F.fh, u: F.U, ground: groundOf(id) });
-    const anchor = g0 ? { x01: g0.x / F.fw, y01: g0.y / F.fh } : { x01: a.x01, y01: a.groundY01 };
     for (const kind of kinds) {
+      // the game's own cinema framing (C15): bossFraming from animBounds, its bottom at the boss's reach
       const b = B.animBounds(kind, size, !!a.mega);
-      const c = L.CAM.bossFraming({ anchor, bounds: b, fw: F.fw, fh: F.fh, U: F.U, vw, vh, zBase: 1 });
+      const c = L.CINE.cineFraming({ B, bossId: id, kind, pose: a, size, F, vw, vh });
       const P = { x: (x01) => F.ox + F.fw / 2 + (x01 - c.x) * F.fw * c.z, y: (y01) => F.oy + F.fh / 2 + (y01 - c.y) * F.fh * c.z, u: F.U * c.z, ground: groundOf(id) };
       const ga = gpOf(id, a, P), ax = ga.x, ay = ga.y, box = [ax - b.l * P.u, ax + b.r * P.u, ay - b.top * P.u];
       const r = { c, F: { fw: F.fw, fh: F.fh, ox: F.ox, oy: F.oy, U: F.U }, body: [], full: [], frames: 0 };
@@ -1764,11 +1747,12 @@ if (C10_FILE || C10_RUN.length) {
         }
         for (const face of [-1, 1]) { const l = SAMPLES[id].out.filter((s) => s.src === 'probe mega' && faceOf(s) === face); if (l.length) starts.push([l[Math.floor(l.length / 2)].a, 'L', ['finale', 'escape'], face]); }
         assert.ok(starts.length >= 10, `${id}: ${starts.length} start poses`);
-        // and the full sweep's starts that reach a pinned cell (ruling C10-N10)
-        for (const [src, at, z, kinds] of C10_BOTTOM_AT[id] || []) {
-          const sm = SAMPLES[id].out.find((s) => s.src === src && s.t === at);
-          assert.ok(sm && !sm.hidden, `${id}: no sample ${src} at ${at} (C10_BOTTOM_AT)`);
-          starts.push([sm.a, z, kinds, faceOf(sm)]);
+        // and the full sweep's deepest start of each cell (ruling C10-N10)
+        // (a sample's src and clock can name more than one pose, each facing or key: every one is measured)
+        for (const [src, at, z, kinds] of C10_REACH_AT[id] || []) {
+          const l = SAMPLES[id].out.filter((s) => !s.hidden && s.src === src && s.t === at && (s.mega ? 'L' : s.size) === z);
+          assert.ok(l.length, `${id}: no sample ${src} at ${at} of size ${z} (C10_REACH_AT)`);
+          for (const sm of l) starts.push([sm.a, z, kinds, faceOf(sm)]);
         }
         let frames = 0;
         const over = {}, below = {}, bottom = {};
@@ -1779,8 +1763,7 @@ if (C10_FILE || C10_RUN.length) {
             frames += q.frames;
             assert.ok(q.frames > 0, `${at}: the body drew nothing`);
             // the boss's sides and top inside the view, as bossFraming frames them from animBounds; its lowest
-            // point may pass the view's bottom only up to its pinned ceiling in C10_BOTTOM, asserted after the loop
-            // (bossFraming keeps the ground to 0.80 of the frame, animBounds has no bottom reach)
+            // point too, as cineFraming's bottom reach frames it (asserted after the loop, per cell)
             const out = q.body.filter((f) => f.box[0] < -1 || f.box[1] > vw + 1 || f.box[2] < -1);
             assert.deepEqual(out.slice(0, 3), [], `${at}: the body leaves the view at a side or the top (${out.length} frames)`);
             const cell = `${kind} ${a.mega ? 'mega' : z} ${vw}x${vh}`;
@@ -1805,13 +1788,9 @@ if (C10_FILE || C10_RUN.length) {
         // for C12's framing, not a failure (the boss itself stays in view above)
         for (const [kind, v] of Object.entries(over)) console.log(`    c10 ${id} ${kind}: the effects reach ${v.o.toFixed(2)} tank heights past animBounds at most (${v.at})`);
         for (const [kind, v] of Object.entries(below)) console.log(`    c10 ${id} ${kind}: the body reaches below the view's bottom in ${v.n} frames, by ${v.o} px at most (${v.at})`);
-        // the body's bottom against its pinned ceiling, per kind, form and view (1 px, the sides' tolerance,
-        // where nothing is pinned); every pinned cell must still pass the bottom, so a stale pin cannot hide
-        const pins = C10_BOTTOM[id] || {};
-        const high = Object.entries(bottom).filter(([cell, o]) => o > (pins[cell] || 1)).map(([cell, o]) => `${cell}: ${o} px (ceiling ${pins[cell] || 1})`);
-        assert.deepEqual(high, [], `${id}: the body reaches further below the view's bottom than pinned; measured ${J(bottom)}`);
-        const stale = Object.keys(pins).filter((cell) => !(cell in bottom));
-        assert.deepEqual(stale, [], `${id}: pinned bottom cells now stay inside the view (lower or remove the pin); measured ${J(bottom)}`);
+        // the body's bottom inside the view to 1 px (the sides' tolerance), per kind, form and view: bottom holds
+        // each cell that passed it, by its most px
+        assert.deepEqual(bottom, {}, `${id}: the body passes the view's bottom in the cinema (ruling C10-N10: no part of the boss is cut)`);
       }
     });
 
@@ -2680,6 +2659,240 @@ if (want('c12')) {
       }
       assert.deepEqual(cdp.errors.splice(0), [], 'page errors');
     });
+  } finally { cdp.close(); srv.stop(); }
+}
+
+// ---- c15: the cinema in the real page (the merge, the trips, the finale's flash) ----
+// WHY c15 EXISTS HERE. The cinema is a function of the fight's server time: two
+// players whose clocks differ by seconds must see the same merge frame, the
+// trips to the boss and back must be the approved ones (a pan within one view
+// width, else a crossfade; a cut under reduced motion), the mega fight must sit
+// at its approved zoom, the finale must flash once at its beat, and no edge
+// marker may be drawn while a cinema has the screen.
+if (want('c15')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  const J = (v) => JSON.stringify(v);
+  let EV = 900;
+  const openFight = async (o = {}) => {
+    const snap = snapFrame({ hpFrac: 0.4, ...o, ev: ++EV });
+    await cdp.ev(`(handle(${J(snap)}), true)`);
+    if (!(await cdp.until(`wbActive() && WB.peek().f.ev === ${snap.ev} && WB.peek().drawnAt !== null`, 30000, 150))) throw new Error('fight ' + snap.ev + ' never drew a frame');
+    return snap;
+  };
+  // the clock frozen for body, which runs in one go: at(S) draws a frame at server time S
+  const FROZEN = (body) => `(() => {
+    let T = performance.now();
+    performance.now = () => T;
+    const at = (S) => { T += S - WB.now(); WB.frame(1 / 60, T); return T; };
+    const span = (a, b, fn) => { const n = Math.round((b - a) * 60 / 1000); for (let i = 0; i <= n; i++) { const S = a + i * 1000 / 60; at(S); fn(S, i); } };
+    const cam = () => { const c = WB.peek().cam; return { cx: c.cx, cy: c.cy, z: c.z, zb: c.zb, vw: c.vw, vh: c.vh, frame: c.frame && { cx: c.frame.cx, z: c.frame.z } }; };
+    window.__wbPerf = true;
+    try { ${body} } finally { delete performance.now; window.__wbPerf = false; }
+  })()`;
+  const motion = async (reduced) => {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' }] });
+    if (!(await cdp.until(`MOTION_OK === ${!reduced}`, 5000))) throw new Error('MOTION_OK did not follow the media query');
+  };
+  const page = async () => {
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: `try { localStorage.setItem('cc_wb_seen', '1'); } catch {}` });
+    await stubSocket(cdp);
+    await motion(false);
+  };
+  // every arena tile the fight's view needs baked, so a frame drawn now does not depend on how many
+  // frames the page happened to draw before it
+  const settled = () => cdp.until(`(() => { const A = WB_ARENAS[WB.peek().f.arenaId]; return !A.tileStats || A.tileStats().waiting === 0; })()`, 20000, 100);
+  const MEGA_AT = SERVER0 + 4000;
+  const mega = megaFrame({ at: MEGA_AT, xm: 0.4, max: 30000 });
+
+  try {
+    await t('c15 the mega fight\'s zoom is the approved one', async () => {
+      const DATA = JSON.parse(readFileSync(join(ROOT, 'test/fixtures/wb-approved/wb-cam-data.json'), 'utf8'));
+      assert.deepEqual(DATA.frames.map((f) => f[1]), [...MEGA_ZOOM_FH], 'the approved frames\' heights');
+      for (const id of C10_ALL) {
+        assert.deepEqual([...MEGA_ZOOM[id]], [DATA.megaZoom[id]['518x238'], DATA.megaZoom[id]['874x402']], id + ': MEGA_ZOOM is not wb-cam-data.json megaZoom');
+        assert.equal(megaZoom(id, 238.3), DATA.megaZoom[id]['518x238'], id + ' at the dock-open frame');
+        assert.equal(megaZoom(id, 402), DATA.megaZoom[id]['874x402'], id + ' at 874 x 402');
+      }
+      await page();
+      for (const id of C10_ALL) {
+        const B = BOSSES[id];
+        await openFight({ bossId: id, arenaId: B.arena, lv: B.level });
+        const r = await cdp.ev(FROZEN(`at(${MEGA_AT - 100}); const before = cam();
+          handle(${J(mega)}); span(${MEGA_AT}, ${MEGA_AT + 8000}, () => {});
+          const F = WB_GEOM.fitFrame(WB.peek().cam.vw, WB.peek().cam.vh);
+          return { before, after: cam(), fh: F.fh };`));
+        const want = Math.max(megaZoom(id, r.fh), CAM.Z_FIGHT_MIN);
+        console.log(`    c15 ${id}: the fight at ${(r.before.frame.z / r.before.zb).toFixed(4)} z_base, after the merge ${(r.after.frame.z / r.after.zb).toFixed(4)} (megaZoom ${megaZoom(id, r.fh).toFixed(4)} at fh ${r.fh.toFixed(1)}; the fight's floor ${CAM.Z_FIGHT_MIN})`);
+        assert.ok(Math.abs(r.after.frame.z / r.after.zb - want) < 1e-9, `${id}: the mega fight's framing at ${r.after.frame.z / r.after.zb} z_base, not ${want}`);
+        assert.ok(Math.abs(r.after.z - r.after.frame.z) < 1e-3 * r.after.zb, `${id}: the camera at ${r.after.z}, not its framing's ${r.after.frame.z}`);
+      }
+    });
+
+    await t('c15 trips to the boss', async () => {
+      // pinch: your two-finger zoom before the merge (x z_base, held), else the fight's own framing
+      const trip = async (lane, reduced, pinch = 0) => {
+        await motion(reduced);
+        await openFight({ youLane: lane });
+        return cdp.ev(FROZEN(`${pinch ? `WB.gesture('pinch', { scale: ${pinch} }); span(${MEGA_AT - 1500}, ${MEGA_AT - 600}, () => {});` : ''}
+          at(${MEGA_AT - 100}); const c0 = cam(); handle(${J(mega)});
+          const go = [], back = [];
+          span(${MEGA_AT}, ${MEGA_AT + 1000}, (S) => { const w = window.__wbCine; go.push({ S, cx: WB.peek().cam.cx, z: WB.peek().cam.z, fade: w.fade && w.fade.a }); });
+          const tin = WB.peek().cine.trip;
+          span(${MEGA_AT + 1000}, ${MEGA_AT + 5990}, () => {}); const boss = cam();
+          span(${MEGA_AT + 6000}, ${MEGA_AT + 7200}, (S) => { const w = window.__wbCine; back.push({ S, cx: WB.peek().cam.cx, fade: w.fade && w.fade.a, back: w.back }); });
+          return { c0, go, back, tin, boss, tout: WB.peek().cine.back, end: cam() };`));
+      };
+      // bossTrip's rule (wb-camera.js): a pan when the boss is within one view width of the camera, else a crossfade
+      const near = (c, x) => Math.abs(x - c.cx) <= c.vw / c.z;
+      try {
+        // lane 3 at 874 x 402: the boss within one view width, a 0.8 s pan there and a 0.9 s pan back
+        const a = await trip(3, false);
+        assert.ok(near(a.c0, BOSS_X), 'lane 3: the boss more than one view width from the fight camera');
+        assert.deepEqual({ kind: a.tin.kind, ms: a.tin.ms, of: a.tin.of }, { kind: 'pan', ms: 800, of: 'merge' }, 'lane 3: the trip there');
+        const d0 = Math.abs(a.c0.cx - BOSS_X), at = (list, ms) => list.find((f) => f.S >= list[0].S + ms - 1e-6);
+        assert.ok(d0 > 50, 'lane 3: the fight camera already on the boss');
+        assert.ok(Math.abs(at(a.go, 100).cx - BOSS_X) > 0.3 * d0, 'lane 3: no pan, the camera was at the boss within 0.1 s');
+        assert.ok(Math.abs(at(a.go, 900).cx - BOSS_X) < 0.01 * d0, 'lane 3: the pan had not arrived by 0.9 s: ' + at(a.go, 900).cx);
+        for (let i = 1; i < a.go.length; i++) assert.ok(Math.abs(a.go[i].cx - BOSS_X) <= Math.abs(a.go[i - 1].cx - BOSS_X) + 1e-6, 'lane 3: the pan turned back at ' + a.go[i].S);
+        assert.ok(a.go.every((f) => f.fade === null), 'lane 3: a crossfade on a pan');
+        assert.deepEqual({ kind: a.tout.kind, ms: a.tout.ms, of: a.tout.of }, { kind: 'pan', ms: 900, of: 'merge' }, 'lane 3: the way back');
+        assert.ok(Math.abs(at(a.back, 100).cx - a.end.cx) > 0.3 * Math.abs(BOSS_X - a.end.cx), 'lane 3: no pan back');
+        assert.ok(a.back.some((f) => f.back !== null && f.back > 0.5), 'lane 3: the fusion was not drawn on the way back');
+        assert.ok(Math.abs(a.end.cx - a.end.frame.cx) < 0.01 * Math.abs(BOSS_X - a.end.frame.cx), 'lane 3: not back on the fight framing by 1.2 s');
+
+        // lane 20, zoomed in (the real page's fight view is 874 x 259 under the HUD and the dock: at z_base it
+        // spans 18,625 world units, more than the 15,587 the clamp lets the camera stand from the boss, so a
+        // crossfade needs your pinch): farther than one view width, a 0.3 s crossfade (the camera cuts under it)
+        const b = await trip(20, false, CAM.K.PINCH_MAX);
+        assert.ok(b.c0.z / b.c0.zb > 2, 'lane 20: the pinch did not zoom in: ' + b.c0.z / b.c0.zb);
+        assert.ok(!near(b.c0, BOSS_X), 'lane 20: the boss within one view width of the pinched camera');
+        assert.deepEqual({ kind: b.tin.kind, ms: b.tin.ms }, { kind: 'fade', ms: 300 }, 'lane 20: the trip there');
+        assert.ok(Math.abs(b.go[0].cx - BOSS_X) < 1, 'lane 20: the camera did not cut to the boss');
+        const fades = b.go.filter((f) => f.fade !== null);
+        assert.ok(fades.length >= 15 && fades.length <= 19, `lane 20: the crossfade lasted ${fades.length} frames`);
+        for (let i = 1; i < fades.length; i++) assert.ok(fades[i].fade < fades[i - 1].fade, 'lane 20: the old frame did not fade out');
+        assert.ok(b.go.filter((f) => f.S >= MEGA_AT + 300).every((f) => f.fade === null), 'lane 20: the crossfade outlasted 0.3 s');
+        // the way back by the same rule, from the boss's camera to the fight's framing (the pinch is spent)
+        const nb = near(b.boss, b.end.frame.cx);
+        assert.deepEqual({ kind: b.tout.kind, ms: b.tout.ms, of: b.tout.of }, { kind: nb ? 'pan' : 'fade', ms: nb ? 900 : 300, of: 'merge' }, 'lane 20: the way back');
+        if (nb) assert.ok(Math.abs(at(b.back, 100).cx - b.end.cx) > 0.3 * Math.abs(BOSS_X - b.end.cx), 'lane 20: no pan back');
+        else { assert.ok(Math.abs(b.back[0].cx - b.end.frame.cx) < 1, 'lane 20: the camera did not cut back'); assert.ok(b.back.filter((f) => f.fade !== null).length >= 15, 'lane 20: no crossfade back'); }
+        console.log(`    c15 trips: lane 3 a ${a.tin.kind} ${a.tin.ms} ms there and a ${a.tout.kind} ${a.tout.ms} ms back; lane 20 pinched to ${(b.c0.z / b.c0.zb).toFixed(2)} z_base a ${b.tin.kind} ${b.tin.ms} ms there and a ${b.tout.kind} ${b.tout.ms} ms back`);
+
+        // reduced motion: cuts both ways, no crossfade
+        const c = await trip(3, true);
+        assert.deepEqual({ kind: c.tin.kind, ms: c.tin.ms }, { kind: 'cut', ms: 0 }, 'reduced: the trip there');
+        assert.ok(Math.abs(c.go[0].cx - BOSS_X) < 1, 'reduced: the camera did not cut to the boss');
+        assert.deepEqual({ kind: c.tout.kind, ms: c.tout.ms }, { kind: 'cut', ms: 0 }, 'reduced: the way back');
+        assert.ok(Math.abs(c.back[0].cx - c.end.frame.cx) < 1, 'reduced: the camera did not cut back');
+        assert.ok([...c.go, ...c.back].every((f) => f.fade === null && !f.back), 'reduced: a crossfade or a pan');
+      } finally { await motion(false); }
+    });
+
+    await t('c15 every player sees the same merge frame', async () => {
+      // the merge late enough that neither clock has passed it after the tiles bake (up to 20 s) and the pong
+      const M2 = SERVER0 + 40000, mega2 = megaFrame({ at: M2, xm: 0.4, max: 30000 });
+      const looks = [];
+      for (const d of [3000, -2000]) {
+        await page();
+        await openFight({});
+        assert.ok(await settled(), 'the arena\'s tiles never finished baking');
+        // the server's clock d ms off what the snap set: a pong, round trip 0
+        // (the frame hashed in the same frozen evaluation: the page's own next frame would draw at its real time)
+        const r = await cdp.ev(FROZEN(`const c = performance.now(), off0 = WB.now() - c; handle({ type: 'wb', op: 'pong', c, now: WB.now() + ${d} });
+          const off = WB.now() - c, early = WB.now() < ${M2 - 100}; at(${M2 - 100}); handle(${J(mega2)});
+          span(${M2}, ${M2 + 2500}, () => {});
+          const cv = WB_HOST.canvas, hashOf = () => { const px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+            let h = 0x811c9dc5; for (let i = 0; i < px.length; i++) { h ^= px[i]; h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(16).padStart(8, '0'); };
+          const out = { early, moved: off - off0, tf: window.__wbCine.tf, kind: window.__wbCine.kind, order: [...(window.__wbOrder || [])], cam: cam(), hash: hashOf(), w: cv.width, h: cv.height };
+          at(${M2 + 2550}); out.next = hashOf();
+          return out;`));
+        looks.push(r);
+      }
+      console.log(`    c15 merge frame at +2.5 s: the pongs moved the clocks ${looks.map((l) => Math.round(l.moved)).join(' and ')} ms, hashes ${looks.map((l) => l.hash).join(' and ')} (${looks[0].w} x ${looks[0].h})`);
+      assert.ok(looks.every((l) => l.early), 'a clock had passed the merge before it came');
+      assert.ok(Math.abs(looks[0].moved - looks[1].moved - 5000) < 1000, 'the two clocks were not set apart');
+      for (const l of looks) assert.deepEqual({ kind: l.kind, tf: l.tf, order: l.order }, { kind: 'merge', tf: 2.5, order: ['fusion'] }, 'the merge at +2.5 s');
+      assert.ok(looks.every((l) => l.next !== l.hash), 'the fusion did not move in 50 ms (a blank or frozen frame)');
+      assert.deepEqual(looks[0].cam, looks[1].cam, 'the two cameras');
+      assert.equal(looks[0].hash, looks[1].hash, 'the two frames differ');
+    });
+
+    await t('c15 joining mid-merge shows the right second', async () => {
+      await page();
+      await openFight({});
+      const snap = snapFrame({ hpFrac: 0.4, ev: ++EV, megaAt: SERVER0 - 2500, max: 30000, xm: 0.4 });
+      const r = await cdp.ev(FROZEN(`at(${SERVER0} - 300); handle(${J(snap)});
+        const out = []; span(${SERVER0}, ${SERVER0 + 100}, (S) => out.push({ S, ev: WB.peek().f.ev, kind: window.__wbCine && window.__wbCine.kind, tf: window.__wbCine && window.__wbCine.tf, bar: document.querySelector('#wbHud .bp').textContent }));
+        return { out, trip: WB.peek().cine.trip };`));
+      const ST = await import('../public/wb/wb-state.js');
+      assert.equal(r.out[0].ev, snap.ev, 'the snap did not open at once (its art not loaded?)');
+      assert.deepEqual({ kind: r.trip.kind, ms: r.trip.ms }, { kind: 'cut', ms: 0 }, 'the trip for a player who joins mid-merge');
+      for (const f of r.out) {
+        assert.equal(f.kind, 'merge');
+        assert.ok(Math.abs(f.tf - (f.S - (SERVER0 - 2500)) / 1000) <= 1 / 60 + 1e-9, `at ${f.S}: the fusion at ${f.tf} s`);
+      }
+      assert.ok(Math.abs(r.out[0].tf - 2.5) <= 1 / 60 + 1e-9, 'the first frame at ' + r.out[0].tf + ' s');
+      // the bar as bossBar says at that moment
+      const f = ST.createFight(snap);
+      for (const q of r.out) assert.equal(q.bar, ST.bossBar(f, q.S).pct + '%', `the bar at ${q.S}`);
+    });
+
+    await t('c15 one flash in the finale', async () => {
+      await page();
+      await openFight({});
+      const E = SERVER0 + 5000;
+      const r = await cdp.ev(FROZEN(`at(${E} - 100); handle(${J(endFrame({ kind: 'defeat', at: E, fb: null }))}); S.flash = 0;
+        const on = []; let last = S.flash, fs = null, shake = 0;
+        span(${E}, ${E} + 7200, (S0) => { const c = WB.peek().cine, w = window.__wbCine; if (c.kind === 'finale' && fs === null) fs = c.at; if (c.kind === 'finale' && w && w.shake > shake) shake = w.shake; if (S.flash > last + 1e-9) on.push(S0); last = S.flash; });
+        return { on, fs, shake, flashAt: window.__wbCine && window.__wbCine.flashAt };`));
+      console.log(`    c15 the finale from ${r.fs - E} ms after the end: flash onsets at ${r.on.map((x) => (x - r.fs).toFixed(0)).join(', ')} ms into it, the shake at most ${r.shake}`);
+      assert.equal(r.fs, E + 3000, 'the finale\'s start');
+      assert.equal(r.on.length, 1, 'flash onsets');
+      assert.ok(Math.abs(r.on[0] - r.fs - 2800) <= 50, 'the flash at ' + (r.on[0] - r.fs) + ' ms into the finale');
+      assert.ok(r.shake > 0 && r.shake <= 14, 'the finale\'s shake at most ' + r.shake);
+      // a finale whose beat is already past when it is first drawn (a page that slept, a late tab): no flash
+      await openFight({});
+      const late = await cdp.ev(FROZEN(`at(${E} - 100); handle(${J(endFrame({ kind: 'defeat', at: E, fb: null }))}); S.flash = 0;
+        span(${E}, ${E + 100}, () => {}); at(${E + 3000 + 2800 + 600}); const a = S.flash, k = WB.peek().cine.kind;
+        span(${E + 3000 + 2800 + 617}, ${E + 3000 + 3900}, () => {}); return { a, b: S.flash, k };`));
+      assert.deepEqual(late, { a: 0, b: 0, k: 'finale' }, 'a flash for a beat that had already passed');
+    });
+
+    await t('c15 no edge markers during the cinema', async () => {
+      // the Hydra from lane 20: its mega fight's framing (0.94 z_base) leaves the boss off the view, so markers
+      // would show in the last quarter of the pan back, while the fusion still fades out over the fight
+      await openFight({ youLane: 20, bossId: 'hydra', arenaId: BOSSES.hydra.arena, lv: BOSSES.hydra.level });
+      const marks = `const marks = (from, to) => { const n = []; span(from, to, (S) => n.push(window.__wbMarks.length)); return n; };`;
+      const r = await cdp.ev(FROZEN(`${marks}
+        const fight = marks(${MEGA_AT - 500}, ${MEGA_AT - 100});
+        handle(${J(mega)});
+        const merge = marks(${MEGA_AT}, ${MEGA_AT + 5990});
+        const back = marks(${MEGA_AT + 6000}, ${MEGA_AT + 6890}), trip = WB.peek().cine.back;
+        const after = marks(${MEGA_AT + 6900}, ${MEGA_AT + 7400});
+        return { fight, merge, back, trip, after };`));
+      assert.ok(r.fight.every((n) => n > 0), 'no edge marker in the fight before the merge (the boss is off the view from lane 20)');
+      assert.ok(r.merge.every((n) => n === 0), 'an edge marker during the merge');
+      assert.deepEqual({ kind: r.trip.kind, ms: r.trip.ms }, { kind: 'pan', ms: 900 }, 'lane 20: the way back');
+      assert.ok(r.back.every((n) => n === 0), 'an edge marker while the camera comes back from the merge (the fusion still over the fight)');
+      assert.ok(r.after.every((n) => n > 0), 'the edge markers did not come back after the merge (the boss off the view)');
+      // the end's cinema from lane 20 of a fresh fight (one evaluation each: CDP answers within 15 s)
+      await openFight({ youLane: 20 });
+      const E = SERVER0 + 3000;
+      const rE = await cdp.ev(FROZEN(`${marks} const fight = marks(${E - 500}, ${E - 100}); handle(${J(endFrame({ kind: 'defeat', at: E, fb: null }))});
+        return { fight, end: marks(${E}, ${E + 7000}) };`));
+      assert.ok(rE.fight.every((n) => n > 0), 'no edge marker in the fight before the end (the boss is off the view from lane 20)');
+      assert.ok(rE.end.every((n) => n === 0), 'an edge marker during the replay, the finale or the card');
+      await openFight({ youLane: 20 });
+      const r2 = await cdp.ev(FROZEN(`handle(${J(endFrame({ kind: 'escape', at: SERVER0 + 3000, fb: null }))});
+        const n = [], k = []; span(${SERVER0 + 3000}, ${SERVER0 + 6000}, (S) => { n.push(window.__wbMarks.length); const c = WB.peek().cine; k.push([S, c.kind, c.card]); }); return { n, k };`));
+      assert.ok(r2.n.every((n) => n === 0), 'an edge marker during the escape');
+      // the escape's 3 s, then the score card at end.at + 3000
+      for (const [S, kind, card] of r2.k) assert.deepEqual({ kind, card }, S < SERVER0 + 6000 ? { kind: 'escape', card: false } : { kind: null, card: true }, `the escape at ${S - SERVER0 - 3000} ms`);
+    });
+
+    await t('c15 no page errors', () => { assert.deepEqual(cdp.errors.splice(0), []); });
   } finally { cdp.close(); srv.stop(); }
 }
 

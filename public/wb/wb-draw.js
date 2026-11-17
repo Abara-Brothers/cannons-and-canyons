@@ -35,8 +35,24 @@
 // effects (back then front) and hit sparks, damage numbers, arena.drawFront,
 // then the edge markers (none while suppressed) and C15's letterbox hook.
 //
+// The cinema (task C15; wb-cinema.js times it, wb.js steps its camera and
+// hands its state in as `cinema`): the entrance and the end draw the boss
+// with its module's entrance, finale or escape (the same draw rules as the
+// fight: no groundAt, the real hp, the cinema scale s.cine of the Arena
+// detail level, ruling C10-N5) inside the fight's own frame; the final-blow
+// replay draws the shell flown again, on the replay's clock, under the
+// killcam's look (host.killcamLook), or under reduced motion a still card;
+// the merge draws the module's fusion in game mode (its own arena camera,
+// the tanks through drawPlay from the sprite cache, the letterbox bars by
+// fusionLetterbox), wrapped in the fight camera so a pan there and back
+// travels between the fight and the module's own framing. A crossfade there
+// or back is the last frame drawn before it, faded out over the new one.
+// During the end cinema no attack, warning or live shell is drawn (firing
+// has stopped), and the finale's one flash, its boom and its shake (at most
+// 14, motion only) come at its beat (finaleBeats, 2.8 s).
+//
 // createRenderer({host, art, fight, world, shells, camera, detail, sprites,
-// hud, you, letterbox}):
+// hud, you, letterbox, cinema}):
 //   host     window.WB_HOST (app.js)
 //   art      {arena, boss, geom, arenaCam}: WB_ARENAS[arenaId],
 //            WB_BOSSES[bossId], WB_GEOM, WB_ARENA_CAM; any left out is read
@@ -51,7 +67,11 @@
 //            {l, t, r, b} or {x0, y0, x1, y1} (C14's hud.rects)
 //   you      optional () -> {x, facing, aimDeg, recoil, lean}: your tank as
 //            the controller predicts it (C13); else the fight's own
-//   letterbox optional (ctx, vw, vh, serverNow): C15's pass, drawn last
+//   letterbox optional (ctx, vw, vh, serverNow): a pass drawn last (the
+//            suites' hook; the merge's own bars are the cinema's)
+//   cinema   optional: wb.js's D.cine, the cinema at the frame's server time
+//            ({kind, k, t, at, len, card, skip, replay, rp, label, trip, back,
+//            puffs}); without it nothing of the cinema is drawn
 // It answers {draw(serverNow, dt) (dt the frame's seconds), arenaOnly(serverNow), hudRects(),
 // names(), numbers(), resize(w, h), release(), onFrame(m)}. onFrame(m) is
 // handed every wb frame right after wb-state's applyFrame (and the shells'
@@ -62,10 +82,12 @@
 // (the sections in the order drawn), __wbMs (each section's ms),
 // __wbCounts {sprites, tanks}, __wbTanks (the handles in draw order), __wbCam
 // (the host camera the frame was drawn at),
-// __wbBoss {core, h, k, plane, mega}, __wbSparks, __wbMarks (the edge
-// markers drawn, and __wbMarksT their clock), and window.__wbOnly (a list of
-// section names: the canvas is cleared and only those are drawn).
-import { WB_H, WB_FX, WB_FW, BOSS_X, MERGE_MS, LEVELS as BOSS_LEVELS, MINIONS } from './wb-const.js';
+// __wbBoss {core, h, k, plane, mega} (or {anim, k} in a cinema), __wbSparks,
+// __wbMarks (the edge markers drawn, and __wbMarksT their clock), __wbCine
+// (the cinema as drawn: {kind, t, k, tf, still, label, shell, mix, bars,
+// fade, back, flashAt, puffs}), and window.__wbOnly (a list of section
+// names: the canvas is cleared and only those are drawn).
+import { WB_H, WB_FX, WB_FW, BOSS_X, MERGE_MS, PLAYBACK_HZ, LEVELS as BOSS_LEVELS, MINIONS } from './wb-const.js';
 import { arenaO, arenaT, tanksAt, minionsAt, hazardsAt } from './wb-state.js';
 import { toSurface, surfaceY } from './wb-world.js';
 import { artCam } from './wb-camera.js';
@@ -140,6 +162,20 @@ const CRATE_BODY = '#b07a24', CRATE_BAND = '#ffd23f', CRATE_RIM = 'rgba(20,14,4,
 // ---- The YOU marker: the approved youMark (wb-preview screens.js) ------------------------
 const YOU_W = 34;
 
+// ---- The cinema (task C15) ------------------------------------------------------------------
+// s.cine for the Arena detail level (spec 6.10: finale and fusion particles
+// 35% / 60% / 100%), which the modules map to their own thinning (C10-N5).
+const CINE = Object.freeze([0.35, 0.6, 1]);
+// the finale's blast: its boom at full size and volume, and the shake cap
+const FINALE_BOOM_R = 1400, FINALE_SHAKE = 14;
+// a fizzle's puff: grey, small, gone in 0.45 s (no blast, no crater, no sound)
+const PUFF_LIFE = 0.45, PUFF_COL = 'rgba(150,158,176,1)';
+// the merge's bars (the approved MEGA letterbox: dark, a lilac inner edge)
+const BAR_COL = '#05070f', MEGA_EDGE = '#c9a6ff';
+// the replay's accent on the killcam's bars, and the reduced-motion still card
+const KC_ACCENT = '#ffd23f', TRAIL_PTS = 14;
+const CARD_FONT = '700 16px Rajdhani, Barlow, system-ui, sans-serif', CARD_TEXT = '#f2f5ff';
+
 // A canvas with a picture drawn once: the few gradients the renderer needs
 // are baked into these on the first frame and only ever drawn with drawImage.
 function bake(w, h, paint) {
@@ -153,7 +189,7 @@ function roundRect(g, x, y, w, h, r) {
 }
 const overlaps = (a, b, gap) => a.l < b.r + gap && b.l < a.r + gap && a.t < b.b + gap && b.t < a.b + gap;
 
-export function createRenderer({ host, art = {}, fight, world, shells, camera, detail = 2, sprites, hud = null, you = null, letterbox = null } = {}) {
+export function createRenderer({ host, art = {}, fight, world, shells, camera, detail = 2, sprites, hud = null, you = null, letterbox = null, cinema = null } = {}) {
   if (!host || !host.ctx || !host.canvas || typeof host.drawTankLive !== 'function' || !host.fx) throw new TypeError('wb-draw createRenderer: host is window.WB_HOST');
   if (!fight || !fight.boss || !fight.players) throw new TypeError('wb-draw createRenderer: fight is the Fight (wb-state.js createFight)');
   if (!world || !world.h) throw new TypeError('wb-draw createRenderer: world is the fight\'s World (wb-world.js)');
@@ -334,6 +370,12 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
       g.translate(px, py); g.scale(easeK, easeK); g.translate(-px, -py);
     }
     try {
+      if (anim) {
+        // the cinema: the module's entrance, finale or escape, drawn by the same rules as the fight
+        B[anim.fn](g, anim.s, anim.k);
+        if (perf) G.__wbBoss = { anim: anim.fn, k: anim.k, plane, mega };
+        return;
+      }
       (mega ? B.drawMega : B.draw)(g, bs);
       if (perf) {
         // (for the tests only) the core and the height as drawn, in canvas CSS px
@@ -348,6 +390,204 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
   }
   let behindPerf = false;
   const behind = (g) => { if (plane === 'behind') drawBody(g, behindPerf); };
+
+  // ---- the cinema (task C15) ----
+  const CI = cinema && typeof cinema === 'object' ? cinema : null;
+  // the boss's animation this frame: {fn: 'entrance' | 'finale' | 'escape', s, k}, or null
+  let anim = null;
+  const animS = { game: true, pose: null, P: PX, u: 0, hp: 1, reduced: false, cine: 1 };
+  const animO = { fn: 'finale', s: animS, k: 0 };
+  let beatFor = null, kcFor = null, blastFor = null, flashAt = null;
+  // the last frame before a crossfade, and a layer for the fusion fading out over the fight (each
+  // made once by bake, spec 6.13, and kept at the canvas's size)
+  let snapC = null, snapAt = NaN, snapOf = null, layerC = null;
+  const sizeTo = (cv) => { if (cv.width !== canvas.width || cv.height !== canvas.height) { cv.width = canvas.width; cv.height = canvas.height; } return cv; };
+
+  // The end of the fight's beat as the boss draws it: the end record, and
+  // the kind the score card follows ('finale' after a defeat, else 'escape').
+  const endRec = () => f.end || f.boss.script.records.end || null;
+  const endFn = () => { const e = endRec(); return e && e.kind === 'escape' ? 'escape' : 'finale'; };
+
+  // The boss's animation for the beat mk (k its progress), from its pose at
+  // the end (or, for the entrance, the pose it lands in when the clock starts).
+  function setAnim(mk) {
+    anim = null;
+    if (!CI || !mk || mk === 'merge' || mk === 'replay') return;
+    const sc = f.boss.script;
+    let a;
+    if (mk === 'entrance') {
+      const st = f.clock && f.clock.startAt;
+      if (!finite(st) || typeof B.entrance !== 'function') return;
+      a = artPoseAt(sc, st + 1);
+      animO.fn = 'entrance';
+    } else {
+      const e = endRec();
+      if (!e || !finite(e.at)) return;
+      a = artPoseAt(sc, e.at);
+      animO.fn = mk === 'card' ? endFn() : mk;
+      if (typeof B[animO.fn] !== 'function') return;
+    }
+    animS.pose = a; animS.u = F.U; animS.reduced = reduced; animS.cine = CINE[level];
+    animS.hp = animO.fn === 'finale' ? 0 : bs.hp;
+    animO.k = mk === 'card' ? 1 : clamp01(CI.k);
+    // the module keeps its own size and form: no size ease in a cinema
+    mega = !!a.mega; easeK = 1;
+    anim = animO;
+  }
+
+  // The finale's beat (its one flash, its boom, its shake) and the replay's
+  // killcam sound, each once, and only when the frame is not late for it (a
+  // player back from the background never gets a stale flash).
+  function cineSounds(now, mk) {
+    if (mk === 'replay' && CI.at !== kcFor) {
+      kcFor = CI.at;
+      if (now - CI.at <= STALE_MS && host.audio && typeof host.audio.killcam === 'function') host.audio.killcam();
+    }
+    if (mk !== 'finale' || CI.at === beatFor) return;
+    const list = (anim && anim.s.pose && anim.s.pose.mega ? B.finaleBeatsMega : B.finaleBeats) || [];
+    let bt = null;
+    for (const q of list) if (q && finite(q.flash) && q.flash > 0) { bt = q; break; }
+    const at = CI.at + (bt && finite(bt.t) ? bt.t : 2.8) * 1000;
+    if (now < at) return;
+    beatFor = CI.at;
+    if (now - at > STALE_MS) return;
+    if (host.audio && typeof host.audio.boom === 'function') host.audio.boom(FINALE_BOOM_R, 1);
+    if (!motion) return;
+    lastFlashAt = now; flashAt = now;
+    host.flash(bt ? bt.flash : 0.35);
+    myShake = Math.min(FINALE_SHAKE, myShake + (bt && finite(bt.shake) ? bt.shake : FINALE_SHAKE));
+  }
+
+  // The fizzles' puffs at frame time now, in the frame's world-to-screen map
+  // (sx, sy and px per world unit), or in drawPlay's frame px (mapX, mapY, k).
+  function drawPuffs(g, now, mapX, mapY, k) {
+    if (!CI || !CI.puffs.length) return;
+    g.fillStyle = PUFF_COL;
+    for (const p of CI.puffs) {
+      const age = (now - p.at) / 1000;
+      if (!(age >= 0 && age < PUFF_LIFE)) continue;
+      const q = age / PUFF_LIFE, r = (reduced ? 0.5 : 0.3 + 0.5 * q) * TANK_R * k;
+      g.globalAlpha = 0.5 * (1 - q);
+      g.beginPath(); g.arc(mapX(p.x), mapY(p.y), Math.max(1, r), 0, TAU); g.fill();
+    }
+    g.globalAlpha = 1;
+  }
+
+  // ---- the merge: the module's fusion in game mode ----
+  const mPool = [], mList = [];
+  let mA = NaN, mR = NaN, mReq = 1, mTf = 0, mNow = 0;
+  const mergeRamp = (tf) => smooth(tf / 0.5) * (1 - smooth((tf - 5.5) / 0.5));
+  // every tank's sprite for the fusion's frame, asked for before anything is drawn (the sprite
+  // cache paints in the canvas's corner): at the radius the last drawPlay drew at
+  function mergePrep(now, tf) {
+    const rf = (TANK_R * F.fw) / WB_FW;
+    const r = finite(mR) ? rf + (mR - rf) * mergeRamp(tf) : rf;
+    mReq = Math.max(1, r * (finite(mA) ? mA : dpr * T[0]));
+    mTf = tf; mNow = now;
+    const y = typeof you === 'function' ? you() : null;
+    let n = 0;
+    for (const tk of tanksAt(f, now)) {
+      const mine = tk.you || tk.h === f.you.h;
+      if (mine ? f.me.alive === false : !tk.alive) continue;
+      const x = mine && y && finite(y.x) ? y.x : tk.x;
+      if (!finite(x)) continue;
+      const p = f.players.get(tk.h);
+      spec.skin = p && typeof p.skin === 'string' ? p.skin : 'olive';
+      spec.facing = mine && y && (y.facing === 1 || y.facing === -1) ? y.facing : tk.facing;
+      spec.aimDeg = mine && y && finite(y.aimDeg) ? y.aimDeg : tk.aim / 10;
+      spec.hp = mine ? f.me.hp : tk.hp; spec.r = mReq;
+      const s = mPool[n] || (mPool[n] = { x: 0, d: 0, sp: null });
+      s.x = x; s.d = mine ? -1 : Math.abs(x - BOSS_X); s.sp = sprites.get(spec);
+      mList[n] = s; n++;
+    }
+    mList.length = n;
+    // the farthest from the boss first, yours last (on top)
+    mList.sort(byDist);
+  }
+  const playX = (x) => x01Of(x) * mW, playY = (y) => (y / WB_H) * mH;
+  let mW = 1, mH = 1;
+  function drawPlay(g, cam, info) {
+    const m = g.getTransform();
+    mA = Math.hypot(m.a, m.b); mR = info.r; mW = info.w; mH = info.h;
+    const rf = (TANK_R * F.fw) / WB_FW, r = rf + (info.r - rf) * mergeRamp(mTf);
+    for (const s of mList) {
+      const sp = s.sp, k = (sp.scale * r) / mReq;
+      const px = x01Of(s.x) * info.w, gy = (groundW(s.x) / WB_H) * info.h;
+      g.drawImage(sp.canvas, px - sp.ox * k, gy - sp.oy * k, sp.canvas.width * k, sp.canvas.height * k);
+    }
+    drawPuffs(g, mNow, playX, playY, r / TANK_R);
+  }
+  // the fusion's frame under the fight camera's map Tm (the identity at the
+  // merge's own framing), the arena through the module's own camera
+  function drawFusion(g, now, tf, Tm) {
+    const base = arenaOf(now, false);
+    delete base.hud;
+    const view = { l: (-F.ox - Tm[1]) / Tm[0], t: (-F.oy - Tm[2]) / Tm[0], r: (vw - F.ox - Tm[1]) / Tm[0], b: (vh - F.oy - Tm[2]) / Tm[0] };
+    const t0 = arenaT(f, f.boss.megaAt);
+    const oA = (info) => Object.assign({}, base, {
+      phase: 1, mega: true, fusion: tf, view,
+      cam: (info && info.cam) || null, dark: (info && info.dark) || 0, lights: (info && info.lights) || null, behind: (info && info.behind) || null,
+    });
+    const o = {
+      game: true, reduced, cine: CINE[level], ground: A.ground, darkByBackdrop: true, arenaCam: true,
+      backdrop: (c2, w, h, t, info) => A.draw(c2, w, h, t0 + t, oA(info)),
+      front: typeof A.drawFront === 'function' ? (c2, w, h, t, info) => A.drawFront(c2, w, h, t0 + t, oA(info)) : null,
+      drawPlay,
+    };
+    g.save(); g.translate(F.ox, F.oy); g.transform(Tm[0], 0, 0, Tm[0], Tm[1], Tm[2]);
+    try { B.fusion(g, F.fw, F.fh, tf, o); } finally { g.restore(); }
+  }
+  // the merge's letterbox (fusionLetterbox: a part of a tenth of the frame's height)
+  function mergeBars(g, tf) {
+    const lb = typeof B.fusionLetterbox === 'function' ? B.fusionLetterbox(tf) : 0;
+    const h = finite(lb) && lb > 0 ? Math.round(lb * 0.1 * F.fh) : 0;
+    if (h < 1) return 0;
+    g.fillStyle = BAR_COL; g.fillRect(0, 0, vw, h); g.fillRect(0, vh - h, vw, h);
+    g.globalAlpha = Math.min(1, 0.85 * lb); g.fillStyle = MEGA_EDGE;
+    g.fillRect(0, h - 2, vw, 2); g.fillRect(0, vh - h, vw, 2);
+    g.globalAlpha = 1;
+    return h;
+  }
+
+  // ---- the final blow's replay ----
+  function drawReplayShell(g, R, rp) {
+    if (rp.index >= R.impactIndex) return null;
+    const S = R.samples, j = Math.min(S.length - 1, Math.max(0, Math.floor(rp.index)));
+    const col = colorOf(R.w), lw = Math.max(1.2, 0.05 * uz), hr = Math.max(1.8, 0.075 * uz);
+    const X = sx(rp.x), Y = sy(rp.y);
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    g.beginPath(); g.moveTo(sx(S[Math.max(R.startIndex, j - TRAIL_PTS)][0]), sy(S[Math.max(R.startIndex, j - TRAIL_PTS)][1]));
+    for (let i = Math.max(R.startIndex, j - TRAIL_PTS) + 1; i <= j; i++) g.lineTo(sx(S[i][0]), sy(S[i][1]));
+    g.lineTo(X, Y);
+    g.globalAlpha = 0.45; g.strokeStyle = col; g.lineWidth = lw; g.stroke();
+    g.globalAlpha = 1;
+    g.beginPath(); g.arc(X, Y, hr, 0, TAU); g.fillStyle = col; g.fill();
+    g.lineWidth = 1; g.strokeStyle = 'rgba(8,10,18,0.7)'; g.stroke();
+    g.lineCap = 'butt'; g.lineJoin = 'miter';
+    return { x: X, y: Y };
+  }
+  // the replay's detonation, once: the blast's fire without debris or a crater, quiet and without a flash
+  function replayBlast(R) {
+    if (blastFor === R) return;
+    blastFor = R;
+    const W0 = WEAPON_BY_ID[R.w] || WEAPON_BY_ID.cannon, W = W0.split || W0;
+    const r = finite(W.radius) && W.radius > 0 ? W.radius : 750;
+    host.fx.blast({ x: R.impact.x, y: R.impact.y, r, kind: 'none', color: W0.color || '#ff5a52', hz: null }, { own: false, vol: 0, cap: DETAIL[level].particles, terrain: world.h });
+  }
+  // under reduced motion (or with no shell to fly again) the replay is a still card
+  const cardW = new Map();
+  function stillCard(g, text) {
+    g.save();
+    g.fillStyle = 'rgba(4,6,14,0.45)'; g.fillRect(0, 0, vw, vh);
+    g.font = CARD_FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
+    let tw = cardW.get(text);
+    if (tw === undefined) { tw = g.measureText(text).width; cardW.set(text, tw); }
+    const w = tw + 40, h = 42, x = (vw - w) / 2, y = (vh - h) / 2;
+    g.fillStyle = 'rgba(5,7,15,0.9)'; roundRect(g, x, y, w, h, 8); g.fill();
+    g.strokeStyle = KC_ACCENT; g.lineWidth = 1.5; roundRect(g, x + 0.75, y + 0.75, w - 1.5, h - 1.5, 7.5); g.stroke();
+    g.fillStyle = CARD_TEXT; g.fillText(text, vw / 2, vh / 2 + 1);
+    g.restore();
+  }
 
   // ---- the arena's o ----
   const lightPool = [];
@@ -922,10 +1162,11 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
       }
     }
   }
-  function edges(g, now, perf) {
+  function edges(g, now, perf, hold) {
     const b = f.boss, rec = b.script.records;
     const merging = b.megaAt !== null && now >= b.megaAt && now < b.megaAt + MERGE_MS;
-    const suppressed = merging || !!f.end || !!(rec.end && now >= rec.end.at);
+    // (and while the camera comes back from the merge: the fusion still covers the fight)
+    const suppressed = merging || !!hold || !!f.end || !!(rec.end && now >= rec.end.at);
     if (perf) { G.__wbMarks = []; G.__wbMarksT = tArt; }
     if (suppressed) return;
     const youI = youT.on ? { x: youT.x, y: groundW(youT.x) - 0.8 * TANK_R, covered: markersCover(now) } : null;
@@ -953,6 +1194,83 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
   }
 
   // ---- the frame ----
+  // ---- the cinema's crossfades and the way back from the merge ----
+  // the crossfade in force: the trip's or the way back's, the newer
+  function fadeOf(now) {
+    let q = null;
+    const a = CI.trip, b = CI.back;
+    if (a && a.kind === 'fade' && a.ms > 0 && now >= a.at && now - a.at < a.ms) q = a;
+    if (b && b.kind === 'fade' && b.ms > 0 && now >= b.at && now - b.at < b.ms && (!q || b.at > q.at)) q = b;
+    return q;
+  }
+  // the way back from the merge as a pan: its part done (0-1), or null
+  function backOf(now) {
+    const b = CI.back;
+    return b && b.of === 'merge' && b.kind === 'pan' && b.ms > 0 && now >= b.at && now - b.at < b.ms ? (now - b.at) / b.ms : null;
+  }
+  // the canvas as the last frame left it (app.js never clears it between frames), before
+  // anything of this frame is drawn (the sprite cache paints in its corner)
+  function snapshot(q) {
+    snapC = sizeTo(snapC || bake(1, 1, () => {}));
+    const g = snapC.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, snapC.width, snapC.height);
+    g.drawImage(canvas, 0, 0);
+    snapAt = q.at; snapOf = q.of;
+  }
+  function fadeOver(now, q) {
+    if (!q || !snapC || snapAt !== q.at || snapOf !== q.of) return null;
+    const a = Math.min(1, 1 - (now - q.at) / q.ms);
+    if (!(a > 0)) return null;
+    ctx.save();
+    try { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = a; ctx.drawImage(snapC, 0, 0, canvas.width, canvas.height); } finally { ctx.restore(); }
+    return a;
+  }
+  // the fusion's last frame over the fight, fading out (the pan back's last quarter)
+  function fusionOver(now, a) {
+    if (!(a > 0)) return;
+    layerC = sizeTo(layerC || bake(1, 1, () => {}));
+    const g = layerC.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, layerC.width, layerC.height);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawFusion(g, now, 6, T);
+    ctx.save();
+    try { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = Math.min(1, a); ctx.drawImage(layerC, 0, 0); } finally { ctx.restore(); }
+  }
+  // the arena's o through the end: no health after a defeat, the finale's start where your
+  // tap put it, and the full clock for an escape
+  function endO(o) {
+    const e = endRec();
+    if (!e) return;
+    if (e.kind === 'defeat') {
+      o.hp = 0;
+      const sk = CI.skip && finite(CI.skip.finaleAt) ? arenaT(f, CI.skip.finaleAt) : null;
+      if (sk !== null && o.end && sk < o.end.at) o.end = { kind: o.end.kind, at: sk };
+    } else o.clock = 600;
+  }
+
+  // The merge's frame: the module's fusion and its bars, nothing of the fight's.
+  function mergeFrame(now, dt, tf, mk, fade, perf) {
+    sprites.frame();
+    mergePrep(now, tf);
+    sprites.trim();
+    effects(now, dt);
+    let bars = 0, fa = null;
+    ctx.save();
+    try {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+      drawFusion(ctx, now, tf, T);
+      if (mk === 'merge') bars = mergeBars(ctx, tf);
+      fa = fadeOver(now, fade);
+      if (typeof letterbox === 'function') letterbox(ctx, vw, vh, now);
+    } finally { ctx.restore(); }
+    if (perf) {
+      G.__wbOrder = ['fusion']; G.__wbMarks = []; G.__wbMarksT = tArt;
+      G.__wbCine = { kind: mk, t: CI.t, k: CI.k, tf, bars, fade: fade ? { kind: 'fade', at: fade.at, ms: fade.ms, a: fa } : null, back: backOf(now), puffs: CI.puffs.length, tanks: mList.length, flashAt };
+    }
+  }
+
+  // ---- the frame ----
   function draw(serverNow, dt) {
     const now = serverNow;
     if (!finite(now)) throw new TypeError(`wb-draw draw: serverNow is server time in ms, not ${String(serverNow)}`);
@@ -974,13 +1292,29 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
     };
 
     setup(now);
-    bossState(now);
+    // the cinema's beat at this server time (wb.js stepped it for this frame)
+    const mk = CI ? (CI.card ? 'card' : CI.kind) : null;
+    const endK = mk === 'replay' || mk === 'finale' || mk === 'escape' || mk === 'card';
+    const R = mk === 'replay' ? CI.replay : null, rp = R ? CI.rp : null;
+    const bk = CI ? backOf(now) : null;
+    const fade = CI ? fadeOf(now) : null;
+    if (fade && (fade.at !== snapAt || fade.of !== snapOf)) snapshot(fade);
+    if (mk === 'merge' || (bk !== null && bk < 0.75)) { mergeFrame(now, dt, mk === 'merge' ? CI.t : 6, mk, fade, perf); return; }
+    // the replay shows the boss as it stood when the shell flew
+    const e = endK ? endRec() : null;
+    bossState(rp && e ? Math.min(e.at, R.t0 + ((R.offset + rp.index) * 1000) / PLAYBACK_HZ) : now);
     // the sprites of earlier frames may be evicted from here on, never this frame's (wb-sprites.js)
     sprites.frame();
     tanks(now);
+    if (bk !== null) { mergePrep(now, 6); sprites.trim(); }
     const o = arenaOf(now, true);
+    if (endK) endO(o);
     bs.hp = o.hp;
-    effects(now, dt);
+    setAnim(mk);
+    // the replay's battlefield runs on the replay's time scale
+    effects(now, rp ? dt * rp.scale : dt);
+    if (CI) cineSounds(now, mk);
+    if (rp && rp.phase !== 'run') replayBlast(R);
     placeNumbers(now);
     pruneAttacks();
     const names = layoutNames();
@@ -991,12 +1325,14 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
       G.__wbCam = { zoom: camW.zoom, cx: camW.cx, cy: camW.cy };
     }
 
+    let shellPt = null, fa = null, shakeNow = 0;
     ctx.save();
     try {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
       if (only) ctx.clearRect(0, 0, vw, vh);
-      const shake = motion ? Math.min(SHAKE_MAX, myShake) : 0;
+      const shake = motion ? Math.min(mk === 'finale' ? FINALE_SHAKE : SHAKE_MAX, myShake) : 0;
+      shakeNow = shake > 0.15 ? shake : 0;
       ctx.save();
       if (shake > 0.15) {
         if (!only) { ctx.fillStyle = '#05060a'; ctx.fillRect(0, 0, vw, vh); }
@@ -1015,12 +1351,13 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
         if (sec('hazards')) host.fx.hazards(hazardsAt(f, now), camW, world.h);
         if (sec('boss')) {
           ctx.save(); ctx.translate(F.ox, F.oy); ctx.transform(T[0], 0, 0, T[0], T[1], T[2]);
-          try { drawAttacks(ctx, 'back', now); if (plane !== 'behind') drawBody(ctx, perf); } finally { ctx.restore(); }
+          // firing has stopped at the end: no attack is drawn there
+          try { if (!endK) drawAttacks(ctx, 'back', now); if (plane !== 'behind') drawBody(ctx, perf); } finally { ctx.restore(); }
         }
         if (sec('minions')) {
           ctx.save(); ctx.translate(F.ox, F.oy); ctx.transform(T[0], 0, 0, T[0], T[1], T[2]);
           try { drawMinions(ctx, now); } finally { ctx.restore(); }
-        } else for (const m of minionsAt(f, now)) { const e = minionSeen.get(m.id); if (e) e.x = m.x; }
+        } else for (const m of minionsAt(f, now)) { const e2 = minionSeen.get(m.id); if (e2) e2.x = m.x; }
         if (sec('tanks')) {
           for (const s of inView) {
             const sp = s.sp, k = sp.scale / dpr;
@@ -1033,12 +1370,17 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
         }
         if (sec('names')) drawNames(ctx, names);
         if (sec('crates')) drawCrates(ctx, now);
-        if (sec('markers')) drawWarnings(now);
-        if (sec('projectiles')) {
+        if (sec('markers') && !endK) drawWarnings(now);
+        if (sec('projectiles') && !endK) {
           ctx.save(); ctx.translate(F.ox, F.oy); ctx.transform(T[0], 0, 0, T[0], T[1], T[2]);
           try { drawAttacks(ctx, 'front', now); } finally { ctx.restore(); }
         }
-        if (sec('shells')) drawShells(ctx, now);
+        if (sec('shells')) {
+          // the end: the live shells are gone (they fizzled); the replay flies the final blow again
+          if (!endK) drawShells(ctx, now);
+          else if (rp) shellPt = drawReplayShell(ctx, R, rp);
+          drawPuffs(ctx, now, sx, sy, zpx);
+        }
         if (sec('fx')) { host.fx.draw(camW, true); host.fx.draw(camW, false); drawSparks(ctx, now, perf); }
         if (sec('numbers')) drawNumbers(ctx, now); else { numDrawn.length = 0; lastNums = numDrawn; }
         if (sec('front') && typeof A.drawFront === 'function') {
@@ -1046,10 +1388,24 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
           try { A.drawFront(ctx, F.fw, F.fh, tArt, o); } finally { ctx.restore(); }
         }
       } finally { ctx.restore(); }
-      if (sec('edges')) edges(ctx, now, perf);
+      // the replay's look, held still by the shake: the killcam's (host.killcamLook), or the
+      // still card under reduced motion or with no shell to fly again
+      if (mk === 'replay') {
+        if (rp) host.killcamLook({ mix: rp.mix, x: R.impact.x, y: R.impact.y, accent: KC_ACCENT, cam: camW }, vw, vh, { left: CI.label, right: '' });
+        else stillCard(ctx, CI.label);
+      }
+      if (sec('edges')) edges(ctx, now, perf, bk !== null);
       sec(null);
+      if (bk !== null) fusionOver(now, 1 - (bk - 0.75) / 0.25);
+      fa = fadeOver(now, fade);
       if (typeof letterbox === 'function') letterbox(ctx, vw, vh, now);
     } finally { ctx.restore(); }
+    if (perf && CI) {
+      G.__wbCine = {
+        kind: mk, t: CI.t, k: CI.k, anim: anim ? anim.fn : null, animK: anim ? anim.k : null, still: mk === 'replay' && !rp, label: mk === 'replay' ? CI.label : null,
+        shell: shellPt, mix: rp ? rp.mix : 0, scale: rp ? rp.scale : 1, shake: shakeNow, fade: fade ? { kind: 'fade', at: fade.at, ms: fade.ms, a: fa } : null, back: bk, flashAt, puffs: CI.puffs.length,
+      };
+    }
   }
 
   // The arena alone, as the frame draws it (the cinema's backdrop, and the
@@ -1128,6 +1484,9 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
       sprites.clear();
       if (typeof A.release === 'function') A.release();
       blasts.length = 0; nums.length = 0; sparks.length = 0; atkP.clear(); frozenX.clear(); minionSeen.clear(); shotW.clear();
+      // the cinema's scratch canvases give their memory back
+      for (const cv of [snapC, layerC]) if (cv) { cv.width = 0; cv.height = 0; }
+      snapC = null; layerC = null; snapAt = NaN; snapOf = null; mList.length = 0; mPool.length = 0; anim = null;
       SPR = null; F = null; vw = 0; vh = 0;
     },
   };

@@ -66,14 +66,15 @@ import { createShells } from './wb-shells.js';
 import { shotState } from './shot-state.js';
 import { createRenderer } from './wb-draw.js';
 import { createSprites } from './wb-sprites.js';
-import { createCamera, resize as resizeCamera, stepCamera, framing, pinch, pan, toScreen } from './wb-camera.js';
+import { createCamera, resize as resizeCamera, stepCamera, framing, pinch, pan, toScreen, bossTrip, K as CAMK } from './wb-camera.js';
 import { createHud } from './wb-hud.js';
 import { ClockSync, fightClock, cooldownAt } from './wb-clock.js';
 import { LEVELS as DETAIL, startLevel } from './wb-detail.js';
 import { surfaceY } from './wb-world.js';
-import { reach } from './boss-script.js';
+import { reach, artPoseAt } from './boss-script.js';
 import { band } from './arena-ground.js';
-import { BOSSES, FUEL_MAX, FUEL_REFILL, FUEL_IDLE_MS, DRIVE_TICK_MS, DRIVE_STEP } from './wb-const.js';
+import { cinemaAt, buildReplay, replayAt, replayLabel, megaZoom, cineFraming, frameToWorld } from './wb-cinema.js';
+import { BOSSES, FUEL_MAX, FUEL_REFILL, FUEL_IDLE_MS, DRIVE_TICK_MS, DRIVE_STEP, BOSS_X, WB_H } from './wb-const.js';
 import { simulateShot, WEAPON_BY_ID, TANK_R, AIM_MIN, AIM_MAX } from '../game-core.js';
 
 // app.js checks this before it mounts anything (loadWB): a page and a module
@@ -284,10 +285,13 @@ export function mount(host) {
   let waiting = null;           // [[m, at]] behind a snap whose art is loading
   let lastPongAt = -Infinity, backTimer = null;
   let pingTimer = null;
-  // The cinema's hooks (task C15): boss(serverNow) -> {target, trip} | null
-  // during a boss framing; zoom(zBase) -> the form's fight zoom; letterbox
-  // (ctx, vw, vh, serverNow) drawn last. Empty until C15 fills them.
-  const cinema = { boss: null, zoom: null, letterbox: null };
+  // The cinema's hooks: boss(serverNow) -> {target, trip} | null in place of
+  // the cinema's own boss framing; zoom(zBase) -> the form's fight zoom in
+  // place of the mega form's approved one; letterbox(ctx, vw, vh, serverNow)
+  // drawn last; card(f) called once when the score card is due (task C16's).
+  // The cinema itself (task C15, wb-cinema.js) runs whenever a hook is empty;
+  // the suites fill boss and zoom to drive the camera directly.
+  const cinema = { boss: null, zoom: null, letterbox: null, card: null };
 
   const clientNow = () => performance.now();
   const b01 = (p) => (p === 2 || p === 3 ? p : 1);
@@ -393,13 +397,14 @@ export function mount(host) {
       facing: me0 && (me0.facing === 1 || me0.facing === -1) ? me0.facing : -f.you.side,
       weapon: 'cannon', weapons: weaponsOf(f), ammoKey: JSON.stringify(f.me.ammo || {}),
       fireWait: null, fire: null, fireShown: { label: null, disabled: null },
-      first: true, reframe: null, notice: null, resumeAt: null, drawnAt: null,
+      first: true, reframe: null, notice: null, resumeAt: null, drawnAt: null, cine: newCine(),
     };
     D.renderer = createRenderer({
       host, fight: f, world: f.world, shells, camera: cam, detail: () => D.level, sprites,
       hud: () => hud.rects(),
       you: () => ({ x: pred.x + pred.disp, facing: D.facing, aimDeg: aim.angle, recoil: pred.recoil, lean: pred.lean }),
       letterbox: (ctx, vw, vh, now) => { if (typeof cinema.letterbox === 'function') cinema.letterbox(ctx, vw, vh, now); },
+      cinema: D.cine,
     });
     F = D;
     pred.reset(me0 ? me0.x : NaN, at);
@@ -490,6 +495,8 @@ export function mount(host) {
         break;
       case 'reend': D.shells.onReend(m); break;
       case 'impact': {
+        // a fizzle (the merge, or a shell still flying at the end) goes out in a puff where it is
+        if (m.fz) puffAt(D, toServer(at), m.id, m.k);
         const r = D.shells.onImpact(m);
         if (r && r.hz) addHazard(f, r.hz, f.lastHit ? f.lastHit.at : f.lastT);
         // your own hit on the weak spot pops WEAK SPOT; fifty players' would never stop
@@ -497,6 +504,12 @@ export function mount(host) {
         break;
       }
       case 'volley': D.hud.pop('volley', { n: m.n }); break;
+      case 'mega':
+        // The server fizzles every shell in flight before it sends the merge
+        // (fight.js fizzleAll); any the client still flies goes out the same
+        // way, so none is left to land on the mega form.
+        if (finite(m.at)) { for (const s of D.shells.at(m.at, { max: 256 })) puff(D, s.x, s.y, m.at); D.shells.clear(); }
+        break;
       case 'minion':
         if (m.ev === 'down') D.hud.pop('minion', { kind: m.m && m.m.kind, boss: f.bossId });
         break;
@@ -544,6 +557,100 @@ export function mount(host) {
     if (F) fightFrame(m, at);
   }
 
+  // ---- the cinema (task C15; wb-cinema.js) -------------------------------------------------------
+  // D.cine is the cinema as wb-draw.js draws it and peek shows it: the beat at
+  // server now (cinemaAt), the final blow's replay, the trip into the boss
+  // framing and the way back, and the fizzles' puffs, every time in server ms.
+  // skip holds your own taps (a tap skips the replay to the finale and the
+  // finale to the score card); nobody else's view changes with them.
+  function newCine() {
+    return {
+      kind: null, k: 0, t: 0, at: null, len: 0, card: false, carded: false, reduced: false,
+      skip: { finaleAt: null, cardAt: null }, built: false, replay: null, rp: null, label: 'FINAL BLOW', labelFb: null, labelBl: null, labelN: 0,
+      seg: null, trip: null, back: null, aim: null, puffs: [],
+    };
+  }
+  const PUFF_MAX = 64;
+  function puff(D, x, y, at) {
+    if (!finite(x) || !finite(y)) return;
+    const P = D.cine.puffs;
+    P.push({ x, y, at });
+    if (P.length > PUFF_MAX) P.splice(0, P.length - PUFF_MAX);
+  }
+  // the projectile k of shot id where the client flies it at server time s
+  function puffAt(D, s, id, k) {
+    for (const q of D.shells.at(s, { max: 256 })) if (q.id === id && q.k === k) { puff(D, q.x, q.y, s); return; }
+  }
+  const blockedOf = (f) => (f.endYou && Array.isArray(f.endYou.blocked) ? f.endYou.blocked : null);
+  const endKind = (f) => { const e = f.end || f.boss.script.records.end; return e ? e.kind : null; };
+
+  // The beat at sNow, the replay built once (the first replay frame) and played
+  // on the replay's own clock, and the score card's hook called once.
+  function cineStep(D, sNow, rd) {
+    const f = D.f, ci = D.cine;
+    const C = cinemaAt(f, sNow, rd, ci.skip);
+    ci.kind = C.kind; ci.k = C.k; ci.t = C.t; ci.at = C.at; ci.len = C.len; ci.card = C.card; ci.reduced = rd;
+    if (C.kind === 'replay' && !ci.built && f.end) {
+      ci.built = true;
+      try { ci.replay = buildReplay(f.end, f.world, simulateShot, shotState, host.KC, { fight: f, blocked: blockedOf(f) }); } catch (e) { ci.replay = null; report('wb replay', e); }
+    }
+    // the label follows your block list (endYou may come after the end frame); made again only when either changes
+    const bl = blockedOf(f), fb = f.end && f.end.fb;
+    if (ci.labelFb !== fb || ci.labelBl !== bl || (bl && ci.labelN !== bl.length)) {
+      ci.labelFb = fb; ci.labelBl = bl; ci.labelN = bl ? bl.length : 0;
+      ci.label = replayLabel(fb, bl);
+    }
+    ci.rp = C.kind === 'replay' && ci.replay && !rd ? replayAt(ci.replay, C.t, host.KC, C.len / 1000) : null;
+    if (C.card && !ci.carded) {
+      ci.carded = true;
+      if (typeof cinema.card === 'function') { try { cinema.card(f); } catch (e) { report('wb card', e); } }
+    }
+    return C;
+  }
+
+  // The finale's or the escape's framing of the boss (C8's bossFraming with
+  // the bottom reach, wb-cinema.js cineFraming) from its pose at the end, as a
+  // world target; worked out once per view, size and end.
+  function endFraming(D, kind) {
+    const f = D.f, cam = D.cam, ci = D.cine, sc = f.boss.script, e = f.end || sc.records.end;
+    if (!e || !finite(e.at) || !G.WB_GEOM || !G.WB_BOSSES || !G.WB_BOSSES[f.bossId]) return null;
+    const key = kind + ' ' + cam.vw + 'x' + cam.vh + ' ' + e.at + ' ' + f.boss.size;
+    if (ci.aim && ci.aim.key === key) return ci.aim.target;
+    const F = G.WB_GEOM.fitFrame(cam.vw, cam.vh);
+    const c = cineFraming({ B: G.WB_BOSSES[f.bossId], bossId: f.bossId, kind, pose: artPoseAt(sc, e.at), size: f.boss.size, F, vw: cam.vw, vh: cam.vh });
+    const target = frameToWorld(c, cam.zb);
+    ci.aim = { key, target, fits: c.fits };
+    return target;
+  }
+
+  // The boss framing the camera takes for the beat ({target, trip}), or null.
+  // The merge frames the module's own fusion (the approved frame, centred on
+  // the boss at z_base); the replay follows the shell (the killcam's camera,
+  // tightening to KC.zoom), or under reduced motion holds the finale's framing
+  // behind the still card; the finale, the escape and the score card after
+  // them frame the boss as C8's bossFraming does. A trip is given only on the
+  // beat's first frame: bossTrip's (a pan within one view width, else a 0.3 s
+  // crossfade), the replay's a crossfade (no pan keeps up with a shell), a cut
+  // under reduced motion or for a player who joins in the middle of it.
+  const REPLAY_LIFT = 0.08;   // the shell sits this part of the view below the centre, clear of the top bar's label
+  function cineBoss(D, C, sNow, rd) {
+    const f = D.f, cam = D.cam, ci = D.cine;
+    const seg = C.card ? (endKind(f) === 'escape' ? 'escape' : 'finale') : C.kind === 'entrance' ? null : C.kind;
+    if (!seg) return null;
+    let target = null;
+    if (seg === 'merge') target = { cx: BOSS_X, cy: WB_H / 2, z: cam.zb };
+    else if (seg === 'replay' && ci.rp) { const z = cam.zb * ci.rp.cam.zoom; target = { cx: ci.rp.x, cy: ci.rp.y - (REPLAY_LIFT * cam.vh) / z, z }; }
+    else target = endFraming(D, seg === 'escape' ? 'escape' : 'finale');
+    if (!target) return null;
+    let trip = null;
+    if (seg !== ci.seg) {
+      ci.seg = seg; ci.back = null;
+      trip = D.first || rd ? { kind: 'cut', ms: 0 } : seg === 'replay' && ci.rp ? { kind: 'fade', ms: CAMK.FADE_MS } : bossTrip(cam, target, rd);
+      ci.trip = { kind: trip.kind, ms: trip.ms, at: sNow, of: seg };
+    }
+    return { target, trip };
+  }
+
   // ---- one animation frame ---------------------------------------------------------------------
   function frame(dt, now) {
     const D = F;
@@ -557,22 +664,36 @@ export function mount(host) {
     D.pred.step(c, h, f.me.alive !== false && !f.end, finite(f.me.stun) ? f.me.stun : 0);
     let R = null;
     try { R = reach(f.bossId, b01(f.boss.phase), f.boss.size, f.boss.mega); } catch { R = null; }
-    const target = framing({ tankX: D.pred.x, side: f.you.side, reach: R, viewW: cam.vw, viewH: cam.vh, z: typeof cinema.zoom === 'function' ? cinema.zoom(cam.zb) : undefined });
-    let boss = typeof cinema.boss === 'function' ? cinema.boss(sNow) : null;
+    const rd = !host.motionOk();
+    const C = cineStep(D, sNow, rd);
+    // After the merge the fight is framed at the mega form's approved zoom
+    // (wb-cinema.js megaZoom x z_base; framing keeps it above Z_FIGHT_MIN).
+    const b = f.boss, megaOn = b.megaAt !== null && finite(b.megaAt) && sNow >= b.megaAt;
+    const z = typeof cinema.zoom === 'function' ? cinema.zoom(cam.zb) : megaOn && G.WB_GEOM ? megaZoom(f.bossId, G.WB_GEOM.fitFrame(cam.vw, cam.vh).fh) * cam.zb : undefined;
+    const target = framing({ tankX: D.pred.x, side: f.you.side, reach: R, viewW: cam.vw, viewH: cam.vh, z });
+    let boss = typeof cinema.boss === 'function' ? cinema.boss(sNow) : cineBoss(D, C, sNow, rd);
     // A player who joins in a boss framing (the merge, the replay, the
     // finale) meets it at once: the trip there is a cut, not a pan from
     // wherever the new camera happened to start.
     if (boss && D.first) boss = { target: boss.target, trip: { kind: 'cut', ms: 0 } };
     D.first = false;
+    const had = !!cam.boss, from = { cx: cam.cx, z: cam.z, vw: cam.vw };
     stepCamera(cam, {
-      target, reduced: !host.motionOk(), follow: D.shells.ownBox(sNow),
+      target, reduced: rd, follow: D.shells.ownBox(sNow),
       followStep: G.CameraFollow && typeof G.CameraFollow.followStep === 'function' ? G.CameraFollow.followStep : null,
       boss, tankMoved: D.pred.drove, reframe: D.reframe,
     }, h);
     D.reframe = null;
+    // back from the boss (after the merge): the way stepCamera came back, a
+    // 0.9 s pan within one view width, else a cut that wb-draw.js crossfades
+    if (had && !cam.boss) {
+      const bk = bossTrip(from, cam.frame, rd, true);
+      D.cine.back = { kind: bk.kind, ms: bk.ms, at: sNow, of: D.cine.seg };
+      D.cine.seg = null;
+    }
     showFire(c, sNow);
     const yx = D.pred.x + D.pred.disp, gy = surfaceY(f.world, yx);
-    D.hud.update({ f, fuel: D.pred.fuelAtNow(c), you: finite(gy) ? toScreen(cam, null, yx, gy - TANK_R * 0.6) : null }, sNow);
+    D.hud.update({ f, fuel: D.pred.fuelAtNow(c), you: finite(gy) ? toScreen(cam, null, yx, gy - TANK_R * 0.6) : null, cine: C.card ? 'card' : C.kind }, sNow);
     D.hud.notice(D.notice ? 'restart' : null, { text: D.notice, secs: D.resumeAt === null ? null : Math.max(0, (D.resumeAt - c) / 1000) });
     D.renderer.draw(sNow, h);
     D.drawnAt = sNow;
@@ -628,8 +749,15 @@ export function mount(host) {
           }
           case 'pan': if (finite(a.dx) && a.dx !== 0) pan(D.cam, a.dx); break;
           // all fingers up: the view stays where you left it (wb-camera's
-          // hold); your driving or the end of your next follow lets it go
-          case 'up': break;
+          // hold); your driving or the end of your next follow lets it go.
+          // In the cinema a tap skips the replay to the finale and the
+          // finale to the score card, for you alone.
+          case 'up': {
+            const s = toServer(c), C = cinemaAt(D.f, s, !host.motionOk(), D.cine.skip);
+            if (C.kind === 'replay') D.cine.skip.finaleAt = s;
+            else if (C.kind === 'finale') D.cine.skip.cardAt = s;
+            break;
+          }
           case 'drive': {
             const d = a.d > 0 ? 1 : a.d < 0 ? -1 : 0;
             D.pred.drive(d, c);
@@ -678,11 +806,19 @@ export function mount(host) {
     now() { return toServer(clientNow()); },
     sync,
     cinema,
-    // Read-only view for the suites (wb_ui c13): the open fight's parts.
+    // Read-only view for the suites (wb_ui c13, c15): the open fight's parts and the cinema.
     peek() {
       if (!F) return null;
       const c = clientNow();
-      return { f: F.f, cam: F.cam, shells: F.shells, pred: F.pred, fuel: F.pred.fuelAtNow(c), aim: { ...F.aim }, weapon: F.weapon, fire: F.fire, notice: F.notice, level: F.level, serverNow: toServer(c), drawnAt: F.drawnAt };
+      const ci = F.cine, R = ci.replay;
+      const cine = {
+        kind: ci.kind, k: ci.k, t: ci.t, at: ci.at, len: ci.len, card: ci.card, carded: ci.carded, label: ci.label,
+        skip: { ...ci.skip }, trip: ci.trip && { ...ci.trip }, back: ci.back && { ...ci.back }, seg: ci.seg, puffs: ci.puffs.map((p) => ({ ...p })),
+        replay: R ? { impactIndex: R.impactIndex, startIndex: R.startIndex, label: R.label, h: R.h, w: R.w, at: R.at, impact: { ...R.impact }, n: R.samples.length } : null,
+        rp: ci.rp && { index: ci.rp.index, scale: ci.rp.scale, mix: ci.rp.mix, phase: ci.rp.phase, x: ci.rp.x, y: ci.rp.y, zoom: ci.rp.cam.zoom },
+        aim: ci.aim && { key: ci.aim.key, fits: ci.aim.fits, target: { ...ci.aim.target } },
+      };
+      return { f: F.f, cam: F.cam, shells: F.shells, pred: F.pred, fuel: F.pred.fuelAtNow(c), aim: { ...F.aim }, weapon: F.weapon, fire: F.fire, notice: F.notice, level: F.level, serverNow: toServer(c), drawnAt: F.drawnAt, cine };
     },
   };
   return ctl;

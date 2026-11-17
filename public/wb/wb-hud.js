@@ -315,7 +315,7 @@ export function createHud(host, { onLeave } = {}) {
       root.innerHTML = MARKUP;
       const $ = (s) => root.querySelector(s);
       Q = {
-        hud: $('.whud'), lvb: $('.lvb'), pips: $('.pips'), lw: $('.lw'), bn: $('.bn'), fill: $('.bt > i'), t66: $('.t66'), t33: $('.t33'), pct: $('.bp'),
+        hud: $('.whud'), stg: $('.stg'), lvb: $('.lvb'), pips: $('.pips'), lw: $('.lw'), bn: $('.bn'), fill: $('.bt > i'), t66: $('.t66'), t33: $('.t33'), pct: $('.bp'),
         clk: $('.clk'), clkB: $('.clk b'), ppl: $('.ppl b'), pplOf: $('.ppl em'),
         you: $('.you'), hp: $('.you .hp'), hb: $('.you .hb i'), kc: $('.kc'), kc3: $('.kc3'), coinF: $('canvas.kcoin'), coinB: $('canvas.kcb'),
         glF: $('.kgl:not(.kglb)'), glB: $('.kglb'), kcs: $('.kcs'), dv: $('.you .dv'), db: $('.you .db > i'),
@@ -362,11 +362,20 @@ export function createHud(host, { onLeave } = {}) {
     },
 
     // view: {f: the Fight, fuel: your fuel now (the prediction's), you: your
-    // tank's screen point {x, y} or null}; serverNow: the frame's server time.
+    // tank's screen point {x, y} or null, cine: the cinema's beat (wb-cinema.js
+    // cinemaAt's kind, 'card' once the score card is due, or null)};
+    // serverNow: the frame's server time.
     update(view, serverNow) {
       if (!Q || !view || !view.f || !finite(serverNow)) return;
       const f = view.f, b = f.boss, now = performance.now();
       root.classList.toggle('calm', !motionOk());
+      // the end's cinema has the screen (task C15): the bar and the stage give
+      // way to the replay, the finale or the escape, and the score card after
+      const away = view.cine === 'replay' || view.cine === 'finale' || view.cine === 'escape' || view.cine === 'card';
+      if (Q.hud.hidden !== away) {
+        Q.hud.hidden = away; Q.stg.hidden = away;
+        if (away) menu(false);
+      }
       // the boss bar
       const bb = bossBar(f, serverNow);
       if (lv !== bb.lv) {

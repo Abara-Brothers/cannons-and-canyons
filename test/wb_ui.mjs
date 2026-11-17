@@ -25,7 +25,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHROME, ROOT, hasChrome, sleep, startServer, openChrome, openGame, stubSocket, inject, pixelHash, TAP_SOCKET } from './fixtures/wb-page.mjs';
-import { snapFrame, impactFrame, leftFrame, storm, SERVER0, handle as hOf, tickFrame, hitFrame, respawnFrame, megaFrame, phaseFrame, volleyFrame, minionFrame } from './fixtures/wb-frames.mjs';
+import { snapFrame, impactFrame, leftFrame, storm, SERVER0, handle as hOf, tickFrame, hitFrame, respawnFrame, megaFrame, phaseFrame, volleyFrame, minionFrame, shotFrame, endFrame, endYouFrame } from './fixtures/wb-frames.mjs';
 import { PLAYBACK_HZ, BOSSES, LEVELS } from '../public/wb/wb-const.js';
 import { zBase } from '../public/wb/wb-camera.js';
 
@@ -2127,6 +2127,228 @@ if (want('c14')) {
     });
 
     await t('c14 no page errors', () => { assert.deepEqual(cdp.errors, []); });
+  } finally {
+    cdp.close(); srv.stop();
+  }
+}
+
+// ---- c15: the cinema (the end's replay, finale and card; the merge's fizzles) ----
+// WHY c15 EXISTS. The end of a fight is drawn from the fight's clock, not from
+// the turn-based killcam: every player must see the replay, the finale and the
+// score card at the same server times, a tap must skip only for the player who
+// taps, the final blow's firer must be named (or hidden when blocked), and
+// reduced motion must get a still card and no flash or shake. A shell still in
+// flight at the merge must go out in a puff, never land on the mega form.
+if (want('c15')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  let EV = 500;
+  const openFight = async (o = {}) => {
+    const snap = snapFrame({ ...o, ev: ++EV });
+    await cdp.ev(`(handle(${JSON.stringify(snap)}), true)`);
+    if (!(await cdp.until(`wbActive() && WB.peek().f.ev === ${snap.ev} && WB.peek().drawnAt !== null`, 30000, 150))) throw new Error('fight ' + snap.ev + ' never drew a frame');
+    return snap;
+  };
+  // the clock frozen for body: at(S) draws a frame at server time S (one synchronous run, so
+  // app.js's own frames never interleave with the frames under test)
+  const FROZEN = (body) => `(() => {
+    let T = performance.now();
+    performance.now = () => T;
+    const at = (S) => { T += S - WB.now(); WB.frame(0.016, T); return T; };
+    const q = (s) => document.querySelector(s);
+    const X = WB_HOST.ctx, ft = X.fillText, texts = [];
+    X.fillText = function (s, ...a) { texts.push(String(s)); return ft.call(this, s, ...a); };
+    try { ${body} } finally { delete performance.now; X.fillText = ft; }
+  })()`;
+  const motion = async (reduced) => {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' }] });
+    if (!(await cdp.until(`MOTION_OK === ${!reduced}`, 5000))) throw new Error('MOTION_OK did not follow the media query');
+  };
+  // The final blow as the server sends it (fb): the shot's inputs and its end where the
+  // page's own flight of it ends (the same modules buildReplay flies it with), so the
+  // replay's shell lands where the server says.
+  const FB = `(async (o) => {
+    const [SS, GC, BS, HV, ST] = await Promise.all(['/wb/shot-state.js', '/game-core.js', '/wb/boss-script.js', '/wb/hit-volumes.js', '/wb/wb-state.js'].map((u) => import(u)));
+    const f = WB.peek().f, sc = f.boss.script, x = o.x, y = f.world.h[Math.round(x)];
+    // the first aim (in a fixed order) whose shell bursts on the boss after over a second of flight,
+    // so the replay has its whole lead to run
+    let shot = null, q = null;
+    search: for (let a = 300; a <= 750; a += 25) for (let p = 30; p <= 95; p += 5) {
+      shot = { w: 'cannon', a, p, f: 1, x, y, t0: o.t0 };
+      const st = SS.shotState({ arenaId: f.world.arenaId, terrain: f.world.h.slice(), guard: f.world.guard, script: { bossId: f.bossId, s: sc, poseAt: BS.poseAt, weakSpotAt: BS.weakSpotAt, HIT: HV.HIT },
+        minions: (t) => ST.minionsAt(f, t), firer: { x, y, facing: 1 }, t0: o.t0, wells: SS.wellsAt(sc.records.attacks, o.t0) });
+      q = GC.simulateShot(st, { by: 0, weapon: 'cannon', angle: a / 10, power: p, dir: 1 }).projectiles[0];
+      if (q.end === 'burst' && q.path.length > 120) break search;
+      q = null;
+    }
+    if (!q) return { n: 0 };
+    const i = q.path.length - 1;
+    return { fb: { h: o.h, name: o.name, shot, ends: [[q.path[i][0], q.path[i][1], i, 'burst']] }, arrive: o.t0 + ((q.delay || 0) + i) * 1000 / ${PLAYBACK_HZ}, n: q.path.length, end: q.path[i] };
+  })`;
+  const J = (v) => JSON.stringify(v);
+  // a fight, its final blow by Ace (AB) and the end frame E ms after the shell arrived
+  const ending = async (o = {}) => {
+    const snap = await openFight(o.snap || {});
+    // fired from well out on the left, so the shell flies the length of the arena to the boss
+    const r = await cdp.ev(`${FB}(${J({ h: hOf(1), name: 'Ace', x: 14000, t0: SERVER0 + 3000 })})`);
+    if (!(r.n > 120)) throw new Error('no aim bursts the final blow on the boss after over a second of flight');
+    const E = Math.ceil(r.arrive) + 40;
+    return { snap, fb: r.fb, E, n: r.n, end: endFrame({ kind: 'defeat', at: E, fb: r.fb }) };
+  };
+
+  try {
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: `try { localStorage.setItem('cc_wb_seen', '1'); } catch {}` });
+    await stubSocket(cdp);
+    await motion(false);
+
+    await t('c15 the beats', async () => {
+      const { E, end } = await ending();
+      const r = await cdp.ev(FROZEN(`let cards = 0; WB.cinema.card = () => { cards++; };
+        try {
+          handle(${J(end)});
+          const look = (S) => { at(S); const c = WB.peek().cine; return { kind: c.kind, k: c.k, card: c.card, hud: q('#wbHud .whud').hidden, stg: q('#wbHud .stg').hidden }; };
+          const out = { before: look(${E} - 100), replay: look(${E} + 500), finale: look(${E} + 3100), last: look(${E} + 6990), card: look(${E} + 7000) };
+          look(${E} + 7100); look(${E} + 7500);
+          out.cards = cards; return out;
+        } finally { WB.cinema.card = null; }`));
+      assert.deepEqual({ kind: r.before.kind, card: r.before.card, hud: r.before.hud, stg: r.before.stg }, { kind: null, card: false, hud: false, stg: false }, 'before the end');
+      assert.deepEqual({ kind: r.replay.kind, card: r.replay.card, hud: r.replay.hud, stg: r.replay.stg }, { kind: 'replay', card: false, hud: true, stg: true }, 'at end.at + 500');
+      assert.equal(r.finale.kind, 'finale', 'at end.at + 3100');
+      assert.ok(Math.abs(r.finale.k - 0.025) < 1e-9, 'the finale\'s k at end.at + 3100 is ' + r.finale.k);
+      assert.deepEqual({ kind: r.last.kind, card: r.last.card }, { kind: 'finale', card: false }, 'at end.at + 6990');
+      assert.deepEqual({ kind: r.card.kind, card: r.card.card, hud: r.card.hud }, { kind: null, card: true, hud: true }, 'at end.at + 7000');
+      assert.equal(r.cards, 1, 'the score card\'s hook ran ' + r.cards + ' times');
+    });
+
+    await t('c15 the killcam sound at the replay, the boom at the finale\'s 2.8 s', async () => {
+      const { E, end } = await ending();
+      const r = await cdp.ev(FROZEN(`const keep = { boom: Audio.boom, killcam: Audio.killcam }, kc = [], bm = [];
+        Audio.killcam = () => { kc.push(WB.now()); }; Audio.boom = (...a) => { bm.push([WB.now(), ...a]); };
+        try {
+          handle(${J(end)}); let fs = null;
+          for (let ms = 0; ms <= 7200; ms += 16) { at(${E} + ms); const c = WB.peek().cine; if (fs === null && c.kind === 'finale') fs = c.at; }
+          return { kc, bm, fs };
+        } finally { Audio.boom = keep.boom; Audio.killcam = keep.killcam; }`));
+      assert.equal(r.kc.length, 1, 'killcam sounds: ' + r.kc.length);
+      assert.ok(r.kc[0] - E >= 0 && r.kc[0] - E < 20, 'the killcam sound at end.at + ' + (r.kc[0] - E));
+      assert.equal(r.bm.length, 1, 'booms: ' + r.bm.length);
+      assert.ok(Math.abs(r.bm[0][0] - r.fs - 2800) <= 20, 'the boom at the finale\'s ' + (r.bm[0][0] - r.fs) + ' ms');
+      assert.deepEqual(r.bm[0].slice(1), [1400, 1], 'the boom\'s radius and volume');
+    });
+
+    await t('c15 the replay follows the final shell and names its firer', async () => {
+      const { E, end, n } = await ending();
+      const r = await cdp.ev(FROZEN(`window.__wbPerf = true;
+        try {
+          handle(${J(end)});
+          const cv = canvas.getBoundingClientRect(), vw = cv.width, vh = cv.height, shells = [], labels = new Set(), kinds = new Set();
+          let trip = null;
+          for (let ms = 0; ms < 2990; ms += 33) {
+            texts.length = 0; at(${E} + ms);
+            const c = window.__wbCine; kinds.add(c.kind);
+            if (!trip) trip = WB.peek().cine.trip;
+            if (c.shell) shells.push([ms, c.shell.x / vw, c.shell.y / vh]);
+            for (const s of texts) if (s.startsWith('FINAL BLOW')) labels.add(s);
+          }
+          return { shells, labels: [...labels], kinds: [...kinds], trip, replay: WB.peek().cine.replay };
+        } finally { window.__wbPerf = false; }`));
+      console.log(`    c15 replay: ${r.shells.length} frames with the shell in flight (of ${n} points flown, ${r.replay && r.replay.impactIndex - r.replay.startIndex} replayed, bursting at ${J(r.replay && r.replay.impact)}), labels ${J(r.labels)}`);
+      assert.deepEqual(r.kinds, ['replay']);
+      assert.deepEqual({ kind: r.trip.kind, ms: r.trip.ms, of: r.trip.of }, { kind: 'fade', ms: 300, of: 'replay' }, 'the trip into the replay');
+      assert.deepEqual(r.labels, ['FINAL BLOW \u00b7 Ace']);
+      assert.ok(r.shells.length >= 20, 'the shell was drawn in only ' + r.shells.length + ' frames');
+      for (const [ms, x, y] of r.shells) assert.ok(x >= 1 / 3 && x <= 2 / 3 && y >= 1 / 3 && y <= 2 / 3, `at +${ms} ms the shell is at ${x.toFixed(3)}, ${y.toFixed(3)} of the view`);
+
+      // you have blocked its firer: the bar names nobody
+      const b = await ending();
+      const r2 = await cdp.ev(FROZEN(`handle(${J(b.end)}); handle(${J(endYouFrame({ blocked: [hOf(1)] }))});
+        const out = new Set(); for (let ms = 400; ms < 1400; ms += 100) { texts.length = 0; at(${b.E} + ms); for (const s of texts) if (s.startsWith('FINAL BLOW')) out.add(s); }
+        return [...out];`));
+      assert.deepEqual(r2, ['FINAL BLOW \u00b7 Blocked player']);
+
+      // a tap starts the finale, for you alone
+      const c = await ending();
+      const r3 = await cdp.ev(FROZEN(`handle(${J(c.end)}); at(${c.E} + 1000);
+        const cv = canvas.getBoundingClientRect(), x = cv.left + cv.width / 2, y = cv.top + cv.height / 2;
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 41, clientX: x, clientY: y, bubbles: true }));
+        canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 41, clientX: x, clientY: y, bubbles: true }));
+        const skip = WB.peek().cine.skip; at(${c.E} + 1100); const a = WB.peek().cine;
+        // and a tap in the finale brings the score card
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 42, clientX: x, clientY: y, bubbles: true }));
+        canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 42, clientX: x, clientY: y, bubbles: true }));
+        at(${c.E} + 1200); const b = WB.peek().cine;
+        return { skip, a: { kind: a.kind, k: a.k, at: a.at }, b: { kind: b.kind, card: b.card }, sent: window.__tx.filter((m) => m.type === 'wb' && m.op !== 'ping' && m.op !== 'aim').length };`));
+      assert.ok(Math.abs(r3.skip.finaleAt - (c.E + 1000)) < 1e-6, 'the tap\'s skip at ' + r3.skip.finaleAt);
+      assert.equal(r3.a.kind, 'finale', 'after the tap');
+      assert.ok(Math.abs(r3.a.at - (c.E + 1000)) < 1e-6 && Math.abs(r3.a.k - 0.025) < 1e-9, 'the finale starts at the tap: ' + J(r3.a));
+      assert.deepEqual(r3.b, { kind: null, card: true }, 'a tap in the finale');
+      assert.equal(r3.sent, 0, 'a tap sent the server something');
+    });
+
+    await t('c15 reduced motion: a still card, then the finale, with no shake or flash', async () => {
+      await motion(true);
+      try {
+        const { E, end } = await ending();
+        const r = await cdp.ev(FROZEN(`window.__wbPerf = true; S.flash = 0;
+          try {
+            at(${E} - 50); const c0 = { ...WB.peek().cam };
+            handle(${J(end)});
+            const frames = [], flashes = [];
+            for (let ms = 0; ms <= 7000; ms += 50) {
+              texts.length = 0; at(${E} + ms);
+              const c = WB.peek().cine, cam = WB.peek().cam, w = window.__wbCine;
+              frames.push({ ms, kind: c.kind, card: c.card, still: w ? w.still : null, labels: texts.filter((s) => s.startsWith('FINAL BLOW')), cam: [cam.cx, cam.cy, cam.z], shake: w ? w.shake : null, flashAt: w ? w.flashAt : null });
+              if (S.flash > 0) flashes.push(ms);
+            }
+            return { c0: [c0.cx, c0.cy, c0.z], frames, flashes, trip: WB.peek().cine.trip };
+          } finally { window.__wbPerf = false; }`));
+        for (const f of r.frames) {
+          if (f.ms < 2000) assert.deepEqual({ kind: f.kind, still: f.still, labels: f.labels }, { kind: 'replay', still: true, labels: ['FINAL BLOW \u00b7 Ace'] }, 'at +' + f.ms + ' ms');
+          else if (f.ms < 6000) assert.equal(f.kind, 'finale', 'at +' + f.ms + ' ms');
+          else assert.equal(f.card, true, 'at +' + f.ms + ' ms');
+          assert.equal(f.shake, 0, 'a shake at +' + f.ms + ' ms');
+          assert.equal(f.flashAt, null, 'the finale flashed at +' + f.ms + ' ms');
+        }
+        assert.deepEqual(r.flashes, [], 'host.flash was called');
+        assert.equal(r.trip.kind, 'cut', 'the trip to the boss');
+        // a cut: the camera is where it goes on the first frame, and never moves after it
+        assert.notDeepEqual(r.frames[0].cam, r.c0, 'the camera never left your tank');
+        for (const f of r.frames) assert.deepEqual(f.cam, r.frames[0].cam, 'the camera moved at +' + f.ms + ' ms');
+      } finally { await motion(false); }
+    });
+
+    await t('c15 shells fizzle at the merge', async () => {
+      await openFight({ hpFrac: 0.4 });
+      const shot = (id, h) => shotFrame({ id, h, t0: SERVER0 + 4000, x: 15000 + id * 300, y: 4000, ends: [[24900, 3000, 400, 'burst']] });
+      const fz = (id, h) => impactFrame({ id, k: 0, by: h, dmg: 0, hp: 4000, max: 10000, fz: true });
+      const r = await cdp.ev(FROZEN(`
+        handle(${J(shot(1, hOf(1)))}); handle(${J(shot(2, hOf(2)))});
+        at(${SERVER0 + 5000});
+        const before = WB.peek().shells.at(${SERVER0 + 5000}).map((s) => s.id), p0 = S.particles.length, r0 = S.rings.length;
+        // the server's merge: a fizzle for each shell in flight, then the mega frame
+        handle(${J(fz(1, hOf(1)))}); handle(${J(fz(2, hOf(2)))}); handle(${J(megaFrame({ at: SERVER0 + 5000, xm: 0.4, max: 30000 }))});
+        at(${SERVER0 + 5050});
+        const after = WB.peek().shells.at(${SERVER0 + 5050}).length, puffs = WB.peek().cine.puffs;
+        at(${SERVER0 + 6000});
+        return { before, after, puffs, p: S.particles.length - p0, rings: S.rings.length - r0, craters: WB.peek().f.craters.length };`));
+      assert.deepEqual(r.before, [2, 1], 'the shells in flight before the merge');
+      assert.equal(r.after, 0, 'shells left in flight after the merge');
+      assert.equal(r.puffs.length, 2, 'puffs');
+      for (const p of r.puffs) assert.ok(Math.abs(p.at - (SERVER0 + 5000)) < 1e-6 && Number.isFinite(p.x) && Number.isFinite(p.y), 'a puff ' + J(p));
+      assert.deepEqual({ p: r.p, rings: r.rings, craters: r.craters }, { p: 0, rings: 0, craters: 0 }, 'a blast ran for a fizzle');
+
+      // a shell the client still flies when the mega frame comes goes out the same way
+      await openFight({ hpFrac: 0.4 });
+      const r2 = await cdp.ev(FROZEN(`
+        handle(${J(shot(3, hOf(3)))}); handle(${J(shot(4, hOf(4)))});
+        at(${SERVER0 + 5000}); const before = WB.peek().shells.at(${SERVER0 + 5000}).length, p0 = S.particles.length;
+        handle(${J(megaFrame({ at: SERVER0 + 5000, xm: 0.4, max: 30000 }))});
+        at(${SERVER0 + 5050});
+        return { before, after: WB.peek().shells.at(${SERVER0 + 5050}).length, puffs: WB.peek().cine.puffs.length, p: S.particles.length - p0 };`));
+      assert.deepEqual(r2, { before: 2, after: 0, puffs: 2, p: 0 });
+    });
+
+    await t('c15 no page errors', () => { assert.deepEqual(cdp.errors, []); });
   } finally {
     cdp.close(); srv.stop();
   }
