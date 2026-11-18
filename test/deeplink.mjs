@@ -93,13 +93,25 @@ await send('Emulation.setDeviceMetricsOverride', { width: 932, height: 430, devi
 // every byte, so the socket opens, the hello goes, the server answers, and
 // S.connected becomes true exactly as in a browser. window.__tx is re-created on
 // every new document, so each navigation starts with an empty ledger.
+//
+// ONE KIND OF FRAME FROM THE SERVER IS HELD BACK: the World Boss's (type
+// 'wb'). Since the server was wired to the World Boss (Plan S, S23) it sends
+// a wb1 hello its state at once, and this suite's server has no database, so
+// that state says the World Boss is off. The alert-tap cases are about what
+// the page does with the FIRST state, and they hand the page that state
+// themselves (WB_LIVE, below); a real "off" landing first would answer the
+// tap before they could. Every other frame the server sends reaches the page.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   const Real = window.WebSocket;
   window.__tx = [];
+  const isWb = (e) => { try { return JSON.parse(e.data).type === 'wb'; } catch { return false; } };
   const Tap = function (url, proto) {
     const s = new Real(url, proto);
     const real = s.send.bind(s);
     s.send = (d) => { try { window.__tx.push(JSON.parse(d)); } catch {} real(d); };
+    // The socket's first message listener, so it runs before the page's own
+    // (onmessage, and part D's hold below, which listen after it).
+    s.addEventListener('message', (e) => { if (isWb(e)) e.stopImmediatePropagation(); });
     return s;
   };
   Tap.prototype = Real.prototype;
@@ -158,8 +170,9 @@ const tx = () => ev('JSON.stringify(window.__tx)').then(JSON.parse);
 const squadJoins = (f) => f.filter((m) => m.type === 'squad' && m.op === 'join');
 const roomJoins = (f) => f.filter((m) => m.type === 'join');
 // A LIVE WORLD BOSS, as the server's state frame says it (spec 5.9). This
-// suite's server sends no wb frame yet (Plan S wires the World Boss in), so
-// the page is handed one through its own handle(), as the socket would. Before
+// suite's server has no database, so its own World Boss is off, and the tap
+// above holds its wb frames back; the page is handed this one through its
+// own handle(), as the socket would. Before
 // it lands, __pulses starts counting each time home's timer is given its
 // pulse (Bay.wbPulse, task C17), so a pulse that came and went in a second is
 // still seen. SHEET reads the Join sheet's question, or null when none is up.

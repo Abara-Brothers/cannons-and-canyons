@@ -433,7 +433,8 @@ export async function run(t) {
     // its two Heavy Mortar shells, so the three deal different damage.
     const A = arena({ n: 3 });
     A.fight.hooks.setMax(300);
-    eq(A.of('grow').map((e) => e.frame), [{ type: 'wb', op: 'grow', max: 300, hp: 300, size: 'S' }], 'a change of the maximum keeps the percentage and is sent');
+    // `at` (C3, S23): the moment of the change, the fight's time.
+    eq(A.of('grow').map((e) => e.frame), [{ type: 'wb', op: 'grow', max: 300, hp: 300, size: 'S', at: A.clock.now() }], 'a change of the maximum keeps the percentage and is sent, with its moment');
     const shotOf = (k, round) => (k === 1 ? [CROWN_L, NEAR_L][round % 2] : k === 2 ? (round < 2 ? { ...CROWN_R, w: 'mortar' } : CROWN_R) : CROWN_L2);
     let round = 0;
     for (; round < 40 && A.fight.state === 'fighting'; round++) {

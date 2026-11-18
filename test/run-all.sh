@@ -285,6 +285,16 @@ run wb_fight node test/wb_fight.mjs
 # solve takes, and a computer tank in the real fight firing on its reload,
 # keeping its lane, dodging and taking crates. Headless: both are pure.
 run wb_aim node test/wb_aim.mjs
+# The World Boss wired into the server (spec 5.2, 5.3, 5.6, 5.8, 5.9, 5.12,
+# 5.13, 9.6): the state to a wb1 hello and nothing to an old client, /health's
+# fields, a room or a squad Ready leaving or refusing the fight, Report and
+# Block from a score card's handle, the room cap while live, WORLD_BOSS=off,
+# the migration missing, the SIGTERM snapshot and release; and, on the real
+# boss script, the guard on its geometry, a splash under a sinking Cratermaw,
+# the pose generation after a size step, a bot's copy and a joiner's snap.
+# Self-hosted: it spawns the real server.js on free ports against the mock
+# Supabase (test/fixtures/wb-mock-db.mjs), never the live database.
+run wb_wire node test/wb_wire.mjs
 # The World Boss protocol (spec 5.9, 5.12): the snap, tick and state frames in
 # their pinned shapes, the two-character handles, an arena's frame stringified
 # once for every socket, no identity, account id or squad code in any frame,

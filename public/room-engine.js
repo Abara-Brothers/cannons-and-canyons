@@ -882,6 +882,24 @@ const MAX_ROOMS = Number(env.MAX_ROOMS) || 250;
 // MAX_ROOMS.
 const MAX_HELD_ROOMS = Number(env.MAX_HELD_ROOMS) || Math.max(1, Math.floor(MAX_ROOMS * 2 / 5));
 
+// THE ROOM CAP WHILE A WORLD BOSS EVENT IS LIVE (design 5.12, 9.6). The World
+// Boss's arenas live in this same process, so while an event runs the rooms
+// give up the memory its arenas take: server/worldboss/index.js works out the
+// arenas' share in rooms (their measured memory over a room's 1.4 MiB) and
+// hands it here, and 0 when the event ends. The cap never goes below 100
+// rooms, so a busy event still leaves room for everyday matches, and it is
+// never raised above MAX_ROOMS: on a server configured for fewer than 100
+// rooms (a suite's) the offset simply changes nothing. A match refused past
+// the lowered cap gets today's "server busy" message, from createRoom.
+let roomCapOffset = 0;
+const roomCapNow = () => (roomCapOffset > 0 ? Math.min(MAX_ROOMS, Math.max(100, MAX_ROOMS - roomCapOffset)) : MAX_ROOMS);
+export function setRoomCapOffset(n) {
+  if (!(Number.isSafeInteger(n) && n >= 0)) throw new RangeError(`setRoomCapOffset: n is a whole number of rooms, 0 or more, not ${String(n)}`);
+  roomCapOffset = n;
+}
+// The cap in force now, for the developers' server status (design 5.11).
+export function roomCap() { return roomCapNow(); }
+
 // A human seat still IN the match: its tank neither scuttled nor destroyed.
 // Before the match starts there are no tanks, and every seat is in it.
 const inMatch = (room, i) => !room.tanks || (!!room.tanks[i] && room.tanks[i].alive !== false && room.hp[i] > 0);
@@ -941,10 +959,11 @@ function createRoom(hostWs, name, skin, opts = {}) {
   // Before the capacity check, so the place the old match held is free for the
   // new one.
   releaseHeld(hostWs, opts.held);
-  if (rooms.size >= MAX_ROOMS) {
+  const cap = roomCapNow();
+  if (rooms.size >= cap) {
     // Rate-limited by the host, not here: at the cap this fires on EVERY
     // attempt, and a refusal storm must not become its own outage.
-    try { capacitySink(rooms.size, MAX_ROOMS); } catch { /* never the second fault */ }
+    try { capacitySink(rooms.size, cap); } catch { /* never the second fault */ }
     return null;
   }
   const code = makeCode();
@@ -2245,6 +2264,30 @@ function holdSolo(room, player) {
   }
   others.sort((a, b) => a.heldSince - b.heldSince);
   while (others.length && others.length + 1 > MAX_HELD_ROOMS) teardown(others.shift());
+}
+
+// JOIN NOW FROM A MATCH (design 9.6, answer 19): the World Boss asks this
+// before it seats a socket that is in a match. A match with no other human in
+// it (against the computer, or a mode played alone) is held exactly as the
+// lone player's disconnect holds it: handleClose itself, so the day's hold,
+// the CPU that stops mid-turn, the bounds on held matches and the "ended while
+// you were away" notice are the ones a closed app gets, and no forfeit. The
+// socket is then let go of the room (its code and seat cleared), so nothing it
+// does in the fight, nor its close, reaches the match; the client's resume
+// frame, which names the match by its own code and token, brings it back
+// after the fight. A match with another human in it, connected or still in
+// the match, is not ours to put on hold: 'busy', and the World Boss answers
+// busy {why: 'match'}. 'none' for a socket in no match: no room, a lobby (no
+// match has started), or a match that is over.
+export function holdForWorldBoss(ws) {
+  const room = ws ? rooms.get(ws.roomCode) : null;
+  const player = room ? room.players[ws.seat] : null;
+  if (!room || !player || player.ws !== ws || room.state !== 'playing') return 'none';
+  if (loneHuman(room) !== player || room.players.some((p, i) => p && !p.bot && i !== ws.seat && p.connected)) return 'busy';
+  handleClose(ws);
+  ws.roomCode = null;
+  ws.seat = null;
+  return 'held';
 }
 
 function handleResume(ws, msg) {

@@ -280,7 +280,7 @@ export function snapshotClockLeft(e, at) {
   return Math.max(0, Math.min(CLOCK_MS, e.endsAt - until));
 }
 
-export function createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test = false, ev = null, from = null }) {
+export function createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test = false, ev = null, from = null, log = null }) {
   const bossId = bossOf(level);
   const arena = BOSSES[bossId].arena;
   if (!Number.isInteger(idx) || idx < 1) throw new RangeError(`createFight: idx is 1 or more, not ${String(idx)}`);
@@ -336,6 +336,46 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // script as the shot test reads it (shot-state.js).
   const bossScript = script.createScript({ bossId, seed, openAt });
   const view = Object.freeze({ bossId, s: bossScript, poseAt: script.poseAt, weakSpotAt: script.weakSpotAt, HIT: volumes });
+
+  // THE GUARD ON THE BOSS'S GEOMETRY (rulings C10-N3, C10-N13 section 6
+  // S23 (2)). The hit volumes cover every pose key the generator reached and
+  // enumerated, and the boss script reads each record's own fields, but a
+  // pose nobody reached, a bone frame that comes out missing or not finite,
+  // or a record the script reads without checking (the Scorpion's laser and
+  // beams read their first marker) throws from deep inside one shot's test.
+  // Unguarded, that throw leaves the fire, the re-test or the beat it was
+  // in, and an arena whose every beat throws is stalled for its fifty
+  // players. So each place the fight asks the boss's geometry is guarded:
+  // the shot test (simulate and stale) answers a throw as a point that
+  // missed the boss, and still asks the minions and the roof's gaps; a
+  // splash measured on a throw touches no part; a fire or cloud is not
+  // under a boss whose pose throws. The cost when this is wrong is one shot
+  // that misses on a pose nobody tested, not a server that falls over. Each
+  // distinct fault is logged once per fight (the first 32), so a pose that
+  // throws for a whole attack is one line, not one per point.
+  const MISS_POSE = Object.freeze({ hidden: true });
+  const missView = Object.freeze({ ...view, poseAt: () => MISS_POSE });
+  const said = new Set();
+  const say = typeof log === 'function' ? log : (line) => console.error(line);
+  function geometryFault(where, e) {
+    const why = String(e && e.message ? e.message : e).slice(0, 240);
+    if (said.has(why) || said.size >= 32) return;
+    said.add(why);
+    try { say(`[wb] fight ${bossId} ${idx}: ${where} threw (${why}); the boss is missed there`); } catch { /* the log is never the second fault */ }
+  }
+  // The interceptor `ask`, answering a throw as a point that missed the boss
+  // (makeMiss builds the same interceptor over missView, once, on the first
+  // throw, so a shot that never throws builds nothing extra).
+  function guardAsk(ask, makeMiss) {
+    let miss = null;
+    return (x, y, i, p) => {
+      try { return ask(x, y, i, p); } catch (e) {
+        geometryFault('the shot test', e);
+        if (!miss) miss = makeMiss();
+        return miss(x, y, i, p);
+      }
+    };
+  }
 
   // ---- The boss's health (4.2, 4.6, 4.7) ------------------------------------------
   // base(n) = H[L] x n x s[L](n) is the bar for a crowd of n. The bar starts
@@ -861,11 +901,12 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   function simulate(sh, ground, was) {
     const contacts = [];
     let told = null;
+    const onContact = (p, i, c) => { told = c; };
     const st = shotState({
       arenaId: arena, terrain: ground, guard, script: view, minions: minionsAt,
-      firer: sh.firer, t0: sh.t0, wells: sh.wells, onContact: (p, i, c) => { told = c; },
+      firer: sh.firer, t0: sh.t0, wells: sh.wells, onContact,
     });
-    const fresh = st.intercept;
+    const fresh = guardAsk(st.intercept, () => makeIntercept({ arenaId: arena, script: missView, minions: minionsAt, t0: sh.t0, onContact }));
     st.intercept = (x, y, i, p) => {
       const q = was && was[p];
       if (q && !q.dropped && (q.arrived || pointTime(sh.t0, i) <= t)) {
@@ -926,7 +967,9 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // only through its parent, whose points are.
   function stale(sh) {
     let told = null;
-    const ask = makeIntercept({ arenaId: arena, script: view, minions: minionsAt, t0: sh.t0, onContact: (p, i, c) => { told = c; } });
+    const onContact = (p, i, c) => { told = c; };
+    const ask = guardAsk(makeIntercept({ arenaId: arena, script: view, minions: minionsAt, t0: sh.t0, onContact }),
+      () => makeIntercept({ arenaId: arena, script: missView, minions: minionsAt, t0: sh.t0, onContact }));
     for (let k = 0; k < sh.proj.length; k++) {
       const q = sh.proj[k];
       if (q.arrived || q.dropped) continue;
@@ -1017,7 +1060,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     rec.stages.push({ stage: st, at });
     scriptRecord({ kind: 'stage', stage: st, at }, true);
   }
-  const growFrame = () => ({ type: 'wb', op: 'grow', max: boss.max, hp: boss.hp, size: crowd.size });
+  // `at` (C3): the moment of the change, which is the size record's own `at`
+  // when the crowd stepped the boss's size, so a client applies that record
+  // at the server's time rather than at the last moment its frames showed.
+  const growFrame = () => ({ type: 'wb', op: 'grow', max: boss.max, hp: boss.hp, size: crowd.size, at: t });
   function changeMax(next) {
     if (!(Number.isFinite(next) && next > 0)) throw new RangeError(`fight ${idx} setMax: the maximum is a number above 0, not ${String(next)}`);
     if (next === boss.max) return;
@@ -1065,12 +1111,17 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // the bar now, after this hit's own damage, each credited to its own
   // player. Answers what this projectile took, whether it was a weak hit,
   // and the volley it is in, if any.
+  // The boss's circles now, for a splash (bossCirclesAt), or none when its
+  // geometry throws (the guard above).
+  function circlesNow() {
+    try { return bossCirclesAt(view, t); } catch (e) { geometryFault('the splash', e); return []; }
+  }
   function settle(sh, q, x, y) {
     const c = q.contact;
     const direct = !!c && c.kind === 'boss';
     let raw = 0;
     if (direct) raw = tenth(q.blast.dmg * (c.weak ? WEAK_MUL : 1));
-    else if (q.blast.dmg > 0 && q.blast.r > 0) raw = tenth(splashToCircles(x, y, q.blast.r * SPLASH_REACH, q.blast.dmg, bossCirclesAt(view, t)));
+    else if (q.blast.dmg > 0 && q.blast.r > 0) raw = tenth(splashToCircles(x, y, q.blast.r * SPLASH_REACH, q.blast.dmg, circlesNow()));
     // An Air Strike's beacon or a cluster shell touching the weak spot does
     // no damage, so it is no weak hit and no part of a volley.
     const weak = direct && c.weak && raw > 0;
@@ -1126,7 +1177,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // past the bottom of the boss's circle (4.1; the plan's S7). A burrowed
   // boss is out of reach.
   function underBoss(hz) {
-    const pose = script.poseAt(bossScript, t);
+    let pose;
+    try { pose = script.poseAt(bossScript, t); } catch (e) { geometryFault('the pose under a fire', e); return false; }
     if (pose.hidden) return false;
     const px = WB_FX + pose.x01 * WB_FW, py = pose.y01 * WB_H, pr = pose.r01 * WB_H;
     return Math.abs(hz.x - px) <= hz.r + pr && py + pr >= hz.y - hz.r;

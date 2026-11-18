@@ -355,6 +355,26 @@ const proofs = createNameProofs({ terms, keyState: () => 'free' });
   else fail('(8) systemName is not exported, or answers wrongly');
 }
 
+// ---- 8b. THE WORLD BOSSES' NAMES (build 10, design 9.8) -------------------------
+// boss names are reserved: a name containing one of the three made-up boss
+// words, or that IS one of the bosses' everyday-word names, passes for the boss
+// on a score card or a final-blow banner, and is refused as the computer names
+// are, typed plainly or in look-alikes. 'Hydra', 'Eclipse' and the like stay
+// names (section 7 still sweeps every rolled pair).
+{
+  const { checkPlayerName, playerName } = proofs;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const BOSS = ['Cratermaw99', 'neon hydra', 'Cratermaw', 'Iron Cratermaw', 'Twinsting', 'Twinstinger', 'Stormwing 7', 'Crystal Scorpion', 'Neon Hydra', 'NeonHydra',
+    'Eclipse Warden', 'Hydra Overlord', 'Eclipse Titan', 'Cratermaw Prime', 'Storm Wing', 'Cr4termaw', 'St0rmwing', 'N E O N Hydra'];
+  const bad = BOSS.filter((n) => !(same(checkPlayerName(n), { ok: false, error: 'not_allowed' }) && playerName(n) === null && systemName(n) === true));
+  if (!bad.length) ok(`(8b) ${BOSS.length} World Boss names are refused not_allowed, 'Cratermaw99' and 'neon hydra' among them, typed plainly or in look-alikes`);
+  else fail('(8b) World Boss names were allowed: ' + JSON.stringify(bad.map((n) => [n, checkPlayerName(n)])));
+  const FINE = ['Hydra', 'Eclipse', 'Neon Ace', 'Crystal Ace', 'Titan Six', 'Tempest', 'Scorpion', 'Warden', 'Hydra Ace', 'Wing Ace'];
+  const lost = FINE.filter((n) => playerName(n) !== n || systemName(n) !== false);
+  if (!lost.length) ok(`(8b) ${FINE.length} names that only share a word with a boss still pass: ${FINE.join(', ')}`);
+  else fail('(8b) ordinary names refused as a boss\'s: ' + JSON.stringify(lost));
+}
+
 // ---- 9. NOBODY'S CHOSEN CALLSIGN (round 2, 2026-10-08) -----------------------
 // A typed name shown with no key behind it may not equal an account's chosen
 // callsign after the callsign_key normalisation. keyState is the in-memory

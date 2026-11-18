@@ -196,7 +196,9 @@ export const SQUAD_ERRORS = new Map(Object.entries({
   join: [...BASE_ERRORS, 'no_such_squad', 'full', 'already_in'],
   leave: [...BASE_ERRORS],
   kick: [...BASE_ERRORS, 'not_leader', 'no_such_member'],
-  ready: [...BASE_ERRORS, 'no_squad', 'no_rack', 'dropped'],
+  // in_fight (ready, World Boss 9.6): a member in a World Boss fight is not
+  // ready until they leave it (squadReady).
+  ready: [...BASE_ERRORS, 'no_squad', 'no_rack', 'dropped', 'in_fight'],
   mode: [...BASE_ERRORS, 'no_squad', 'not_leader', 'bad_mode', 'bad_tees', 'bad_max'],
   start: [...BASE_ERRORS, 'no_squad', 'not_leader', 'wrong_device', 'no_rack', 'duplicate_member', 'wont_fit',
     'member_offline', 'not_ready', 'member_busy', 'refused', 'capacity'],
@@ -371,8 +373,22 @@ const BLOCK_KEY_RE = /^[0-9a-f]{32}$/;
 //
 // THIS LIST ACCUMULATES (plan X2). A later task adds its option after these;
 // it never restates the line.
+//
+// resolveWbHandle(ws, {ev, arena, h}) -> {id, shown, fight} | null, and
+// inFight(ws) -> bool: the World Boss's (server/worldboss/index.js), INJECTED
+// by server.js for the reason resolveHandle is: this module gains no fights,
+// and the World Boss gains no social layer. A score card's Report and Block
+// name a player by a handle of the fight (5.9), and resolveWbHandle turns it
+// into the account behind it (id), or into id null for a player with no
+// account, with the name the card showed and the fight as 'wb <ev>/<arena>'.
+// inFight answers the squad's question of 9.6: a member in a fight is not
+// ready. Both default to the safe direction for a host that wires no World
+// Boss (every existing test): no handle resolves (no_such_user), and nobody
+// is in a fight.
 export function createSocial({
   store, terms, send, now,
+  resolveWbHandle = () => null,
+  inFight = () => false,
   resolveHandle = () => null,
   roomExists = () => false,
   seats = {}, teeIds = [], validRack = () => false,
@@ -2183,6 +2199,13 @@ export function createSocial({
     const found = squadOf(ws);
     if (!found) return squadReply(ws, msg, 'ready', { error: 'no_squad' });
     const want = msg.ready === true;
+    // A MEMBER IN A WORLD BOSS FIGHT IS NOT READY (World Boss 9.6): a Start
+    // would seat a player who is still fighting, so the Ready is refused
+    // while the fight holds them and accepted once they leave it. Only a
+    // Ready: a member may always take one back. inFight is the World Boss's
+    // own answer (createSocial's header); a throw from it reaches handle()'s
+    // net and is 'unavailable', which also leaves the member not ready.
+    if (want && inFight(ws)) return squadReply(ws, msg, 'ready', { error: 'in_fight' });
     if (want && !validRack(found.squad.mode, msg.loadout)) return squadReply(ws, msg, 'ready', { error: 'no_rack' });
     // A DROPPED ROW IS PICKED UP BEFORE IT IS READIED (task 5's fix pass).
     // Only an account's other device can reach its dropped row (squadOf falls
@@ -3616,8 +3639,34 @@ export function createSocial({
   // account behind the row (rowTarget), and to nothing for a guest with no
   // account, a member's row, or a row of any other squad. Same rule: when
   // `handle` is present it is the target, else `rid`, else `id`; never two.
+  //
+  // A FOURTH ROUTE, `wb` (World Boss 5.9): a score card's player, named by
+  // {ev, arena, h}, a handle of the fight that the World Boss resolves
+  // (wbTarget). Same rule again, in this order: handle, else rid, else wb,
+  // else id; never two. A player with no account resolves to nobody here, so
+  // a block of them is answered no_account and a report of them is logged by
+  // the fight instead (reportWbGuest).
   const targetId = (ws, msg) => wireId(msg.handle !== undefined ? resolveHandle(ws, msg.handle)
-    : msg.rid !== undefined ? (rowTarget(ws, msg.rid) || {}).id : msg.id);
+    : msg.rid !== undefined ? (rowTarget(ws, msg.rid) || {}).id
+      : msg.wb !== undefined ? (wbTarget(ws, msg.wb) || {}).id : msg.id);
+
+  // THE SCORE CARD'S PLAYER A `wb` NAMES, as { id, shown, fight }: the
+  // account id or null (a player with no account), the name the card showed
+  // or null, and the fight as 'wb <ev>/<arena>', or null when nothing is
+  // named. Each field is re-tested here rather than trusted, because the two
+  // that reach a log line (shown, through seatShown, and fight) must be safe
+  // to print whatever the injected function hands back.
+  const WB_FIGHT = /^wb [0-9]{1,16}\/[0-9]{1,3}$/;
+  function wbTarget(ws, q) {
+    if (!q || typeof q !== 'object') return null;
+    const r = resolveWbHandle(ws, q);
+    if (!r || typeof r !== 'object') return null;
+    return {
+      id: typeof r.id === 'string' && r.id ? r.id : null,
+      shown: typeof r.shown === 'string' && r.shown ? r.shown : null,
+      fight: typeof r.fight === 'string' && WB_FIGHT.test(r.fight) ? r.fight : null,
+    };
+  }
 
   // THE GUEST ROW A `rid` NAMES, in the caller's own squad, as
   // { id, shown, row, code, seat }: the anonymous account behind it, the name
@@ -4098,6 +4147,14 @@ export function createSocial({
     // because a handle is not a uuid, and ahead of the self test because an
     // unresolved handle never equals ws.userId.
     let id = targetId(ws, msg);
+    // A SCORE CARD'S PLAYER WITH NO ACCOUNT (World Boss 5.9) has nothing a
+    // block row can name: blocks key both sides to an account. Said as what
+    // it is, no_account, so the card can say so, rather than no_such_user,
+    // which reads as a card gone stale. Resolved in the same tick as id.
+    if (msg.handle === undefined && msg.rid === undefined && msg.wb !== undefined && !isUuid(id)) {
+      const t = wbTarget(ws, msg.wb);
+      if (t && !t.id) return reply(ws, msg, { type: 'block', op, error: 'no_account' });
+    }
     // AND AN UNBLOCK KEY IS RESOLVED WITH IT, on remove only, before the same
     // shape test. The blocked list no longer hands out account ids (see
     // BLOCK_KEY_SECRET), so the id the client sends back from a Blocked card is
@@ -4285,14 +4342,23 @@ export function createSocial({
     // below for why a seat's name outranks the profile's.
     // A GUEST ROW named by `rid` records the name the row showed (round 2
     // fix), through the same shape test, so the log line stays safe.
+    // A SCORE CARD'S PLAYER named by `wb` records the name the card showed
+    // (World Boss 5.9), through the same shape test.
     const shown = msg.handle !== undefined ? seatShown(seatName(ws, msg.handle))
-      : msg.rid !== undefined ? seatShown((rowTarget(ws, msg.rid) || {}).shown) : null;
+      : msg.rid !== undefined ? seatShown((rowTarget(ws, msg.rid) || {}).shown)
+        : msg.wb !== undefined ? seatShown((wbTarget(ws, msg.wb) || {}).shown) : null;
     // A GUEST ROW WITH NO ACCOUNT BEHIND IT has no uuid to file against, and
     // is reported by its row instead (reportGuestRow, final audit 2026-10-09).
     // Resolved in the same tick as the two reads above, so it is the same row.
     if (msg.handle === undefined && msg.rid !== undefined && !isUuid(id)) {
       const t = rowTarget(ws, msg.rid);
       if (t && !t.id) return reportGuestRow(ws, msg, t, shown);
+    }
+    // AND A SCORE CARD'S PLAYER WITH NO ACCOUNT, for the same reason, by the
+    // fight (reportWbGuest). Same tick again.
+    if (msg.handle === undefined && msg.rid === undefined && msg.wb !== undefined && !isUuid(id)) {
+      const t = wbTarget(ws, msg.wb);
+      if (t && !t.id) return reportWbGuest(ws, msg, t, shown);
     }
     if (!isUuid(id)) return reply(ws, msg, { type: 'report', error: 'no_such_user' });
 
@@ -4393,6 +4459,61 @@ export function createSocial({
     reply(ws, msg, { type: 'report', ok: true });
   }
 
+  // A REPORT ON A WORLD BOSS PLAYER WITH NO ACCOUNT (World Boss 5.9): a
+  // player with only a name reservation, shown on a score card. The same
+  // reason as reportGuestRow above, and the same answer: name_reports needs
+  // an account, so the report is the game server's log line, holding what
+  // the reporter saw and where:
+  //
+  //   [report] guest in fight wb <ev>/<arena> "<name>" by <reporter-uuid>
+  //
+  // and NEVER the handle (test/auth_sink.mjs (8c)'s rule). `shown` passed
+  // seatShown's shape test and `fight` wbTarget's, so the line is safe to
+  // print; a card that showed no name is answered no_such_user. One report
+  // per reporter per player per day, held in memory by the fight and the
+  // handle (which is never printed), and bounded: entries a day old go
+  // first, and past WB_REPORTS_MAX the oldest go too, so a flood of fights
+  // cannot grow it without end. A report's 'self' needs an account on both
+  // sides, so it has no case here.
+  const WB_REPORTS_MAX = 10000;
+  const wbGuestReports = new Map();   // reporter \n fight \n handle -> time, oldest first
+  function reportWbGuest(ws, msg, t, shown) {
+    if (!shown || !t.fight) return reply(ws, msg, { type: 'report', error: 'no_such_user' });
+    const at = now();
+    const key = `${wireId(ws.userId)}\n${t.fight}\n${String(msg.wb.h)}`;
+    const was = wbGuestReports.get(key);
+    if (was !== undefined && at - was < DAY) return reply(ws, msg, { type: 'report', error: 'already' });
+    for (const [k, when] of wbGuestReports) {
+      if (wbGuestReports.size < WB_REPORTS_MAX && at - when < DAY) break;
+      wbGuestReports.delete(k);
+    }
+    wbGuestReports.delete(key);
+    wbGuestReports.set(key, at);
+    console.log(`[report] guest in fight ${t.fight} "${shown}" by ${ws.userId}`);
+    reply(ws, msg, { type: 'report', ok: true });
+  }
+
+  // THE WORLD BOSS'S VIEW OF A SOCKET'S SQUAD (World Boss 9.6; S23): the
+  // squad this socket acts in (squadOf), as { key, members: [{ userId, ws,
+  // online }] }, or null. The fight keeps a squad together and holds its
+  // places, so it asks who the members are and which of them are online now.
+  // A READER, like hasSquad: the key is a number minted once per squad and
+  // kept beside it in a WeakMap (the squad object itself never leaves this
+  // file, and a code can be minted again for a later squad), and each member
+  // is a copy. server.js turns the members into the fight's identities.
+  const fightKeys = new WeakMap();
+  let fightKeyN = 0;
+  function fightSquad(ws) {
+    const found = squadOf(ws);
+    if (!found) return null;
+    const sq = found.squad;
+    if (!fightKeys.has(sq)) fightKeys.set(sq, ++fightKeyN);
+    return {
+      key: fightKeys.get(sq),
+      members: sq.members.map((m) => ({ userId: m.userId || null, ws: m.ws || null, online: !!m.ws && m.dropAt === null })),
+    };
+  }
+
   // presenceLast is handed out for the same reason `online` is, and for no
   // other: both are process-lifetime Maps keyed by account, so the only way a
   // test can assert they do not grow by an entry per account that has ever
@@ -4406,5 +4527,5 @@ export function createSocial({
   // nothing more — no squad, no member and no name leaves through it, and
   // there is no setter beside it. The same footing as `online` and
   // `presenceLast` above: a reader, never a door.
-  return { handle, online, onAuth, onClose, presenceLast, hasSquad: (code) => squads.has(code), liveNames };
+  return { handle, online, onAuth, onClose, presenceLast, hasSquad: (code) => squads.has(code), liveNames, fightSquad };
 }

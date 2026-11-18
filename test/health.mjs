@@ -65,6 +65,8 @@ const mock = http.createServer((req, res) => {
   if (ADMIN_TABLES.includes(table)) return send(pick(world.admin, table));
   if (SOCIAL_TABLES.includes(table)) return send(pick(world.social, table));
   if (table === 'name_reservations') return send(pick(world.names ?? 200, table));
+  // `wb` is build 10's three World Boss tables (200 when a world leaves it out).
+  if (table.startsWith('world_boss_')) return send(pick(world.wb ?? 200, table));
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end('[]');
 });
@@ -308,6 +310,42 @@ try {
     const { h } = await boot({ auth: 200, admin: 200, social: 200 }, 'bare', () => true, true);
     eq(h, 'supabaseNames', 'unconfigured', 'with no Supabase configured');
     eq(h, 'nameReservations', 'off', 'with no Supabase configured');
+    eq(h, 'supabaseWorldBoss', 'unconfigured', 'with no Supabase configured (the World Boss\'s migration field)');
+    if (h.worldBoss && h.worldBoss.state === 'unconfigured' && h.worldBoss.freeze === false && h.worldBoss.nextSpawnAt === null)
+      ok('and worldBoss reads unconfigured, no next spawn, no freeze: nothing can be live');
+    else fail(`worldBoss with no Supabase: ${JSON.stringify(h.worldBoss)}`);
+  }
+
+  // ---- 10. BUILD 10: the World Boss's fields (spec 5.13; S23) ---------------
+  // supabaseWorldBoss speaks supabaseNames' words, worldBoss carries 5.13's
+  // fields (never the level before a spawn), and the process's own numbers
+  // sit beside them. AND THE FREEZE IS NOT A FALSE "SAFE" (S17's finding): a
+  // World Boss that is on but has no schedule in hand (here every read of its
+  // tables answers no rows) says no next spawn, and that must not read as "no
+  // fight due" to the deploy freeze check, so its freeze is true.
+  {
+    const { h } = await boot({ auth: 200, admin: 200, social: 200 }, 'world boss on', (j) => j.supabaseWorldBoss !== 'unchecked' && j.worldBoss && j.worldBoss.state !== 'migration_missing');
+    eq(h, 'supabaseWorldBoss', 'ok', 'when the three World Boss tables and the push columns answer 200');
+    const w = h.worldBoss || {};
+    const FIELDS = ['state', 'nextSpawnAt', 'freeze', 'arenas', 'players', 'snapshotAgeS', 'framesSkipped', 'socketsDetached', 'outboundMB', 'roomCapOffset', 'pushesQueued', 'writesPending'];
+    const missing = FIELDS.filter((f) => !(f in w));
+    if (!missing.length && !('level' in w)) ok(`worldBoss carries every field of 5.13 (${FIELDS.length}) and no level before a spawn`);
+    else fail(`worldBoss fields: missing ${JSON.stringify(missing)}, level ${JSON.stringify(w.level)}`);
+    if (w.state === 'scheduled' && w.nextSpawnAt === null && w.freeze === true)
+      ok('a World Boss with no schedule in hand says scheduled, no next spawn, and freeze true: the deploy freeze never reads it as safe');
+    else fail(`the unknown schedule: ${JSON.stringify({ state: w.state, nextSpawnAt: w.nextSpawnAt, freeze: w.freeze })}`);
+    const num = (v) => typeof v === 'number' && Number.isFinite(v);
+    if (num(h.rssMB) && h.rssMB > 0 && num(h.heapMB) && h.heapMB > 0 && (h.lagP99Ms === null || (num(h.lagP99Ms) && h.lagP99Ms >= 0)) && h.sockets === 0)
+      ok(`the process's numbers: rssMB ${h.rssMB}, heapMB ${h.heapMB}, lagP99Ms ${h.lagP99Ms}, sockets ${h.sockets}`);
+    else fail(`the process's numbers: ${JSON.stringify({ rssMB: h.rssMB, heapMB: h.heapMB, lagP99Ms: h.lagP99Ms, sockets: h.sockets })}`);
+  }
+  {
+    const { h } = await boot({ auth: 200, admin: 200, social: 200, wb: 404 }, 'world boss 404', (j) => j.supabaseWorldBoss !== 'unchecked');
+    eq(h, 'supabaseWorldBoss', 'migration_missing', 'when the World Boss tables 404: the build 10 migration has not been applied');
+    notKeyBlame(h, 'supabaseWorldBoss', 'on a 404');
+    if (h.worldBoss && h.worldBoss.state === 'migration_missing' && h.worldBoss.freeze === false) ok('and worldBoss reads migration_missing: nothing runs until the migration is there');
+    else fail(`worldBoss before the migration: ${JSON.stringify(h.worldBoss)}`);
+    eq(h, 'supabaseNames', 'ok', 'and round 3\'s field is untouched by build 10\'s tables');
   }
 } catch (e) { fail('threw — ' + (e && e.message ? e.message : String(e))); }
 done();

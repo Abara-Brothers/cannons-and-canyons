@@ -188,12 +188,13 @@ export async function run(t) {
     eq(A.fire(1, CROWN_L).ok, true, 'player 1 fires at the boss');
     eq(A.fight.boss, { max: 25, hp: 25 }, 'one active: base(1) = 25');
     eq(A.poke(2).ok, true, 'player 2 fires');
-    eq(growsAt(A, T0), [{ type: 'wb', op: 'grow', max: 50, hp: 50, size: 'S' }], 'at once the bar is base(2), and still full');
+    // Each grow frame carries its moment, `at` (C3, S23).
+    eq(growsAt(A, T0), [{ type: 'wb', op: 'grow', max: 50, hp: 50, size: 'S', at: T0 }], 'at once the bar is base(2), and still full');
     A.to(hit.at);
     eq(A.fight.boss, { max: 50, hp: 25 }, 'the hit takes 25: the bar at 50%, with two active');
     const T1 = A.step(500);
     eq(A.poke(3).ok, true, 'a third player fires');
-    eq(growsAt(A, T1), [{ type: 'wb', op: 'grow', max: 75, hp: 37.5, size: 'S' }], 'at once the bar is base(3), still at 50%');
+    eq(growsAt(A, T1), [{ type: 'wb', op: 'grow', max: 75, hp: 37.5, size: 'S', at: T1 }], 'at once the bar is base(3), still at 50%');
     eq(A.pokeAll([4, 5, 6]), true, 'three more fire');
     eq(growsAt(A, T1).slice(1).map((f) => [f.max, f.hp, f.size]), [[100, 50, 'S'], [125, 62.5, 'M'], [225, 112.5, 'M']], 'each step keeps the 50%');
     eq(A.fight.boss.max, 25 * 6 * 1.5, 'six active: s(6) is 1.5, halfway from s(5) = 1 to s(7) = 2');
@@ -231,7 +232,7 @@ export async function run(t) {
     eq([A.fight.crowd.nScale, A.fight.boss.max], [10, A.base(10)], '59,999 ms below ten: unchanged');
     run(T0 + 120000);
     eq(A.fight.crowd.nScale, 5, 'a minute below: down to five in one step, the highest of the minute (not four, the latest)');
-    eq(growsAt(A, T0 + 120000), [{ type: 'wb', op: 'grow', max: A.base(5), hp: A.base(5), size: 'L' }], 'the bar eases down to base(5), still full, the size kept');
+    eq(growsAt(A, T0 + 120000), [{ type: 'wb', op: 'grow', max: A.base(5), hp: A.base(5), size: 'L', at: T0 + 120000 }], 'the bar eases down to base(5), still full, the size kept');
     // Four are active, below five: the next step needs a minute of its own.
     run(T0 + 179999);
     eq([A.fight.nAct(A.now()), A.fight.crowd.nScale], [4, 5], 'one step a minute at most: still five at T0 + 179,999');
@@ -329,7 +330,7 @@ export async function run(t) {
     eq(A.pokeAll([1, 2, 3, 4]), true, 'four fire');
     eq([A.fight.crowd.size, A.fight.rec.size, A.fight.rec.gen], ['S', [], g0], 'four: S, no size record');
     eq(A.poke(5).ok, true, 'a fifth fires');
-    eq(growsAt(A, T0).slice(-1), [{ type: 'wb', op: 'grow', max: A.base(5), hp: A.base(5), size: 'M' }], 'five: M, in the grow frame');
+    eq(growsAt(A, T0).slice(-1), [{ type: 'wb', op: 'grow', max: A.base(5), hp: A.base(5), size: 'M', at: T0 }], 'five: M, in the grow frame, at the size record\'s own moment');
     eq(A.of('grow').map((e) => e.frame.size), ['S', 'S', 'S', 'M'], 'one grow per change, its size S until then');
     eq([A.fight.rec.size, A.fight.rec.gen], [[{ size: 'M', at: T0 }], g0 + 1], 'a size record for the boss script, and a new pose generation (RL-7)');
     // Everyone's minute runs out; then two fire.
@@ -508,7 +509,7 @@ export async function run(t) {
     A.to(T + MERGE_MS);
     eq(A.fight.state, 'fighting', 'the mega form fights on');
     eq(A.frames.slice(iMega + 1).filter((e) => e.frame.op === 'grow').map((e) => [e.at, e.frame]),
-      [[T + MERGE_MS, { type: 'wb', op: 'grow', max: 1.5 * A.base(16), hp: 1.5 * A.base(16), size: 'L' }]],
+      [[T + MERGE_MS, { type: 'wb', op: 'grow', max: 1.5 * A.base(16), hp: 1.5 * A.base(16), size: 'L', at: T + MERGE_MS }]],
       'then the crowd that grew in the pause sizes it: M x base(16), still full');
   });
 
@@ -675,7 +676,7 @@ export async function run(t) {
     const hit = fly(A, 1, CROWN_L)[0];
     ok(hit.contact && hit.contact.kind === 'boss' && !hit.contact.weak, 'player 1\'s shell will touch the boss\'s body');
     eq(A.fire(1, CROWN_L).ok, true, 'after the pause player 1 fires at the boss');
-    eq(growsAt(A, T0 + MERGE_MS), [{ type: 'wb', op: 'grow', max: 1.5 * A.base(16), hp: 1.5 * A.base(16), size: 'L' }], 'sixteen: the mega bar is M x base(16) at once');
+    eq(growsAt(A, T0 + MERGE_MS), [{ type: 'wb', op: 'grow', max: 1.5 * A.base(16), hp: 1.5 * A.base(16), size: 'L', at: T0 + MERGE_MS }], 'sixteen: the mega bar is M x base(16) at once');
     A.to(hit.at);
     const r = A.ratio();
     eq(A.fight.boss.hp, 1.5 * A.base(16) - 25, 'the hit takes 25');

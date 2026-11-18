@@ -77,7 +77,18 @@ import { isGeneratedCallsign, isProfane } from '../public/game-core.js';
 // rule's job.
 const SYSTEM_WORD = /^(?:you|opponent|aplayer|player\d*|host|guest|nocallsign|noname|computer)$/;
 const BOT_NAME = (s) => s.startsWith('cpu') || s.startsWith('xeno') || s.includes('warlord');
-const GAME_NAME = (s) => SYSTEM_WORD.test(s) || BOT_NAME(s);
+// AND THE WORLD BOSSES' NAMES (build 10, design 9.8). A player named 'Neon
+// Hydra' or 'Cratermaw 99' on a score card or a final-blow banner could pass
+// for the boss itself, so these are the game's names too, read the same two
+// ways. The three made-up words are caught ANYWHERE in the name, as 'warlord'
+// is ('Iron Cratermaw' imitates the boss as much as 'Cratermaw' does); the
+// other names are made of everyday words, so only the WHOLE name is the boss's
+// ('Hydra' and 'Eclipse' stay free). 'Cratermaw Prime' and 'Tempest Stormwing'
+// are listed as the spec lists them, though the made-up word already catches
+// them. The test crowd's 'CPU n' tanks are BOT_NAME's already.
+const BOSS_WORD = /^(?:crystalscorpion|neonhydra|eclipsewarden|hydraoverlord|eclipsetitan|cratermawprime|tempeststormwing)$/;
+const BOSS_NAME = (s) => s.includes('cratermaw') || s.includes('twinsting') || s.includes('stormwing') || BOSS_WORD.test(s);
+const GAME_NAME = (s) => SYSTEM_WORD.test(s) || BOT_NAME(s) || BOSS_NAME(s);
 export function systemName(raw) {
   const name = normaliseCallsign(raw);
   const plain = name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');

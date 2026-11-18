@@ -223,8 +223,14 @@ export function createBot({ id, profile, rng, fight, script, boss } = {}) {
     }
     if (now < fireAt || (retryAt !== null && now < retryAt)) return;
 
-    const bs = bossCopy(fight, script, boss, minionWeapon);
-    const weak = script.weakSpotAt(bs, now);
+    // THE AIM ASKS THE BOSS'S GEOMETRY, which can throw on a pose nobody
+    // tested (rulings C10-N3, C10-N13 section 6 S23 (2); fight.js's guard on
+    // the shot test has the reasons). A bot is seated in a real arena, and a
+    // throw here would leave the beat it was stepped in, so a pose that throws
+    // is a shot it cannot make now: it tries again after RETRY_MS, as it does
+    // for a shot it cannot reach. The fight's own guard logs the fault.
+    let bs, weak;
+    try { bs = bossCopy(fight, script, boss, minionWeapon); weak = script.weakSpotAt(bs, now); } catch { retryAt = now + RETRY_MS; return; }
     const loaded = Object.keys(s.ammo).filter((w) => s.ammo[w] > 0);
     let w = 'cannon';
     let atWeak = null;
@@ -234,7 +240,8 @@ export function createBot({ id, profile, rng, fight, script, boss } = {}) {
       w = R.special.pick(loaded);
     }
     if (atWeak === null) atWeak = R.target.next() < prof.weakFrac;
-    const pose = atWeak ? weak : script.poseAt(bs, now);
+    let pose;
+    try { pose = atWeak ? weak : script.poseAt(bs, now); } catch { retryAt = now + RETRY_MS; return; }
     const to = { x: WB_FX + pose.x01 * WB_FW, y: pose.y01 * WB_H };
     const f = to.x >= s.x ? 1 : -1;
     const from = { x: s.x, y: s.y };

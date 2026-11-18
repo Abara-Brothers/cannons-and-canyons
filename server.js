@@ -17,11 +17,12 @@ import crypto from 'crypto';   // FCM JWT signing — node:crypto, NOT the WebCr
 // so the Apple push path CANNOT be written in the shape fcmSend uses.
 import http2 from 'node:http2';
 import { fileURLToPath } from 'url';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { WebSocketServer } from 'ws';
 import {
   rooms, send, handleClientMessage, handleClose, resolveSeatHandle, resolveSeatName, setCodeTaken, setNameCheck, setNameFree,
   setNameReadings, setNameLive, liveNameReadings, nameReadingsOf, standInFor,
-  MODE_SEATS, TEE_IDS, validRackFor, abandonRoom,
+  MODE_SEATS, TEE_IDS, validRackFor, abandonRoom, holdForWorldBoss, setRoomCapOffset, roomCap,
 
   setPushNudge, setAuthSink, setPushSubSink, setFaultSink, setCapacitySink, setMatchSink, clearPushSeatCopies,
 } from './public/room-engine.js';
@@ -56,6 +57,14 @@ import { webPushHostAllowed } from './server/push-hosts.js';
 import { createPushPrefs, pushTz } from './server/push-prefs.js';
 // The page a squad link opens in a browser: never the game (owner, 2026-10-10).
 import { squadPage, squadPathCode } from './server/squad-page.js';
+// The World Boss (build 10, Plan S): a server-only module tree in this process,
+// wired below (createWorldBoss). It never imports the room engine (ADR-001);
+// what it needs of the engine, the sockets and the social layer is handed in.
+// The boss script and its hit volumes are the browser-safe modules the client
+// loads too, so the server and every client test a shell against one boss.
+import { createWorldBoss } from './server/worldboss/index.js';
+import * as wbScript from './public/wb/boss-script.js';
+import { HIT as wbVolumes } from './public/wb/hit-volumes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(__dirname, 'public');
@@ -207,11 +216,32 @@ const SB_SECRET = process.env.SUPABASE_SECRET_KEY || '';
 // server/seat-squad.js, which imports nothing and is driven in process with the
 // real engine by test/squad_seat.mjs. Engine faults go where every other
 // server fault goes, and a start is one line on stdout.
-const seatSquad = createSeatSquad({
+const seatSquadRoom = createSeatSquad({
   rooms, handleClientMessage, abandonRoom,
   report: (kind, err) => reportServerError(kind, err),
   log: (line) => console.log(line),
 });
+// THE WORLD BOSS, declared here and built further down (createWorldBoss),
+// once everything it is handed exists. Declared this early because the seams
+// made above that point read it when they are called: the squad seating
+// below, the social layer's two World Boss questions and the reservations'
+// guest move. Each reads it late, and each answers as if there were no World
+// Boss while it is null.
+let worldBoss = null;
+// A SQUAD START LEAVES THE WORLD BOSS (World Boss 5.2): every member seated in
+// the squad's match leaves the arena they were fighting in, its seat let go,
+// before the room is built, so nobody is in a fight and a match at once. The
+// same seam as seatSquadRoom, and only the World Boss's step added to it: a
+// fault there is reported and never stops the start.
+const seatSquad = (seats, opts) => {
+  if (worldBoss) {
+    for (const st of Array.isArray(seats) ? seats : []) {
+      if (!st || !st.ws) continue;
+      try { worldBoss.leaveFor(st.ws, 'squad'); } catch (e) { reportServerError('worldBossLeave', e); }
+    }
+  }
+  return seatSquadRoom(seats, opts);
+};
 
 // ---- The social layer (design 4.1, 4.2, 4.5) --------------------------------
 // Built ONCE at module load, beside the other sinks. It owns no sockets: this
@@ -283,6 +313,11 @@ try {
     let missingSaid = false;
     reserved = createReservations({
       store, chosenState, checkName: proofs.checkPlayerName,
+      // THE WORLD BOSS'S GUEST MOVE (7.4, S19): a verified account claiming a
+      // device's row with no account on it takes that row's World Boss
+      // results and record with it. Read late (worldBoss is built below), and
+      // never waited for: the reservations report a hook that rejects.
+      onDeviceAccount: (devId, userId) => (worldBoss ? worldBoss.onDeviceAccount(devId, userId) : undefined),
       // A default is never a name a live player is shown under (round 3 fix):
       // the engine's rooms and, through setNameLive below, the squads.
       liveNames: () => liveNameReadings(null),
@@ -303,6 +338,13 @@ try {
     social = createSocial({
       store, terms, send, now: Date.now,
       resolveHandle: resolveSeatHandle,
+      // AND THE WORLD BOSS'S TWO ANSWERS (5.9, 9.6), across the same kind of
+      // seam: who a score card's handle is, for Report and Block, and whether
+      // a socket is in a fight, for a squad's Ready. Read late, as worldBoss
+      // is built further down; with none, no handle resolves and nobody is
+      // in a fight.
+      resolveWbHandle: (ws, q) => (worldBoss ? worldBoss.resolveWbHandle(ws, q) : null),
+      inFight: (ws) => (worldBoss ? worldBoss.inFight(ws) : false),
       // THE OTHER HALF OF THE SAME SEAM. resolveSeatHandle lets the social
       // layer ask "who is on this seat"; this lets it ask "is this string a
       // live room". Both are injected rather than imported for the one rule
@@ -531,6 +573,10 @@ function helloSink(ws, token) {
     // The reserved name goes with the identity (round 3): it may have been the
     // account's. The client claims again after this hello, as a guest.
     ws.reservedName = null; ws.nameRow = null;
+    // AND THE WORLD BOSS IS TOLD (5.2): a sign-out mid-fight leaves the seat
+    // to the identity it was, and the state goes again if the developer role
+    // changed. Its own net: a throw there must not undo the sign-out.
+    if (worldBoss) { try { worldBoss.onSignOut(ws); } catch (e) { reportServerError('worldBossAuth', e); } }
     return;
   }
 
@@ -587,6 +633,13 @@ function helloSink(ws, token) {
     ws.userId = id;
     ws.isGuest = acct.anonymous;
     ws.chosenName = null;
+    // THE WORLD BOSS AFTER ws.isGuest, which its developer role and its guest
+    // carry (a linked account's hello may carry a guest account's key, 7.4)
+    // both read, and ahead of the social layer's test, because a deploy with
+    // no social layer still has accounts. Its own net, for the reason the
+    // sign-out branch has one: a throw in this callback would otherwise skip
+    // everything after it, the social layer's sign-in door included.
+    if (worldBoss) { try { worldBoss.onAuth(ws); } catch (e) { reportServerError('worldBossAuth', e); } }
     if (!social) return;
     social.onAuth(ws);
     // The one name this socket may present as free text (public/room-engine.js
@@ -1779,6 +1832,20 @@ checkSupabase().then(() => {
   else console.error(`${line}\n       <-- ${bad.join('\n       <-- ')}`);
 });
 
+// /health's worldBoss. ONE READING IS CHANGED, and only toward refusing a
+// deploy (S17's finding): until the schedule's first read has landed, a World
+// Boss that is on says scheduled with no next spawn, and its freeze is false
+// only because nothing is in hand yet. Read as it stands that is "no fight
+// due", which a push could act on while a spawn is minutes away. On a running
+// server a scheduled World Boss always has the next day's row, so no next
+// spawn there means the schedule is not known, and the freeze says so (true).
+function worldBossHealth() {
+  if (!worldBoss) return null;
+  const h = worldBoss.health();
+  if (h.state === 'scheduled' && h.nextSpawnAt === null) h.freeze = true;
+  return h;
+}
+
 const server = http.createServer((req, res) => {
   // EVERY request is wrapped. A synchronous throw in here reaches
   // 'uncaughtException', whose handler shuts the process down — so before
@@ -1956,6 +2023,22 @@ function handleRequest(req, res) {
       // most thirty seconds after the table appears, no restart), 'off' before
       // that and on a deploy with no Supabase.
       nameReservations: reserved && reserved.ready ? 'on' : 'off',
+      // THE WORLD BOSS (5.13): its state, the next spawn (ISO 8601 UTC, or
+      // null), the deploy freeze and the live event's numbers; `level` only
+      // while an event is live (house rule 28). null when it could not be
+      // built at boot (the boot line says why). See worldBossHealth for the
+      // one reading it changes.
+      worldBoss: worldBossHealth(),
+      // Its migration, in supabaseNames' words: 'migration_missing' is the
+      // ordinary state between the deploy and the hand-applied build 10
+      // migration, and the World Boss stays off until it reads 'ok'.
+      supabaseWorldBoss: worldBoss ? worldBoss.verdict() : SB_URL && SB_SECRET ? 'unchecked' : 'unconfigured',
+      // The process (5.13, 5.14): resident and heap memory in MB, the event
+      // loop's p99 lag in ms (lagP99Ms) and the open sockets.
+      rssMB: Math.round(process.memoryUsage().rss / 1048576),
+      heapMB: Math.round(process.memoryUsage().heapUsed / 1048576),
+      lagP99Ms: lagP99Ms(),
+      sockets: wss.clients.size,
       webpush: !!webpush,
       fcm: !!fcm,
       apns: !!apns,
@@ -2135,6 +2218,134 @@ function handleRequest(req, res) {
 // megabytes into the process.
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
 
+// ---- The World Boss (build 10, Plan S; design 5) ------------------------------------
+// Built HERE, once Supabase (sbRest), push (sendToDevice) and the socket server
+// exist, because it is handed all three. Everything it knows about this
+// process comes through what it is handed, so the suites run it with fakes
+// and a virtual clock, and nothing under server/worldboss/ reads the
+// environment, the clock or a socket list of its own.
+//
+// WHO A SOCKET IS (5.6): the account its hello verified, guest or linked, as
+// 'u:<id>'; else the name reservation its name claim resolved, as
+// 'r:<id>'; else nobody, and nobody can join. The NAME it is shown under is
+// the one the room engine's door lets it present: its chosen callsign, else
+// its reserved name.
+function wbIdentityOf(ws) {
+  if (!ws) return null;
+  if (typeof ws.userId === 'string' && ws.userId) return `u:${ws.userId.trim().toLowerCase()}`;
+  const id = ws.nameRow ? ws.nameRow.id : null;
+  if (Number.isSafeInteger(id) && id > 0) return `r:${id}`;
+  if (typeof id === 'string' && /^[1-9][0-9]{0,15}$/.test(id)) return `r:${id}`;
+  return null;
+}
+const wbNameOf = (ws) => (ws && ((typeof ws.chosenName === 'string' && ws.chosenName) || (typeof ws.reservedName === 'string' && ws.reservedName))) || null;
+// A SOCKET'S SQUAD (9.6), as the fight numbers it: an opaque key and each
+// member by identity, with whether they are online now. The social layer
+// holds the squads (fightSquad); this turns its members into identities.
+function wbSquadOf(ws) {
+  if (!social) return null;
+  const sq = social.fightSquad(ws);
+  if (!sq) return null;
+  const members = [];
+  for (const m of sq.members) {
+    const id = m.userId ? `u:${String(m.userId).trim().toLowerCase()}` : wbIdentityOf(m.ws);
+    if (id) members.push({ id, online: m.online === true });
+  }
+  return { key: sq.key, members };
+}
+// WHOM AN IDENTITY HAS BLOCKED (5.9), for its end card: the accounts it has
+// blocked, as identities. A player with no account has blocked nobody. It
+// never rejects: a read that fails is an empty list, and the store's own
+// timeout bounds the wait, so the card is always sent.
+async function wbBlockedBy(identity) {
+  if (!store || typeof identity !== 'string' || !identity.startsWith('u:')) return new Set();
+  try {
+    const { blocked } = await store.blockIdsOf(identity.slice(2));
+    return new Set((blocked || []).map((b) => `u:${String(b).trim().toLowerCase()}`));
+  } catch { return new Set(); }
+}
+// THE EVENT LOOP'S LAG (/health lagP99Ms, 5.13 and 5.14): a histogram of
+// the loop's delay, its 99th percentile in milliseconds over the minute so
+// far (the last whole minute's while this one has no samples yet), reset
+// every 60 s so one bad minute does not stay in the number for good.
+const loopLag = monitorEventLoopDelay({ resolution: 20 });
+loopLag.enable();
+let loopLagLastNs = null;
+const loopLagReset = setInterval(() => {
+  loopLagLastNs = loopLag.count > 0 ? loopLag.percentile(99) : null;
+  loopLag.reset();
+}, 60000);
+if (loopLagReset.unref) loopLagReset.unref();
+function lagP99Ms() {
+  const ns = loopLag.count > 0 ? loopLag.percentile(99) : loopLagLastNs;
+  return Number.isFinite(ns) ? Math.round(ns / 1e5) / 10 : null;
+}
+// The World Boss's timers: unref'd, so they never hold the process open, and
+// each callback inside a net, so a throw or a rejection in one beat is
+// reported and the next beat still runs.
+function wbTimerRun(fn) {
+  try {
+    const r = fn();
+    if (r && typeof r.then === 'function') r.then(undefined, (e) => reportServerError('worldBossTimer', e));
+  } catch (e) { reportServerError('worldBossTimer', e); }
+}
+const wbTimers = {
+  every(ms, fn) { const h = setInterval(() => wbTimerRun(fn), ms); if (h.unref) h.unref(); return () => clearInterval(h); },
+  after(ms, fn) { const h = setTimeout(() => wbTimerRun(fn), ms); if (h.unref) h.unref(); return () => clearTimeout(h); },
+};
+// SUPABASE_URL's host, for the World Boss's test-only switches, which are
+// honoured only against a database on this machine (S25).
+let sbHost = '';
+try { sbHost = SB_URL ? new URL(SB_URL).hostname : ''; } catch { sbHost = ''; }
+// tuning.json: the numbers the tuning harness solved (S24). A copy is read
+// here so the test-only arena memory below can be set on it.
+const wbTuning = JSON.parse(fs.readFileSync(path.join(__dirname, 'server', 'worldboss', 'tuning.json'), 'utf8'));
+// THE ARENA MEMORY, FOR A SUITE ONLY (S23's room cap case): tuning.json's
+// arenaMemMiB is null until the load test measures it, and while it is null
+// the room cap never moves. WB_TEST_ARENA_MEM_MIB stands in for the measured
+// number, and is honoured ONLY when SUPABASE_URL's host is 127.0.0.1 or
+// localhost, which a production deploy can never be: that database is
+// Supabase's, so a stray variable on Render changes nothing.
+if ((sbHost === '127.0.0.1' || sbHost === 'localhost') && process.env.WB_TEST_ARENA_MEM_MIB) {
+  const mib = Number(process.env.WB_TEST_ARENA_MEM_MIB);
+  if (Number.isFinite(mib) && mib > 0) wbTuning.arenaMemMiB = mib;
+}
+try {
+  worldBoss = createWorldBoss({
+    now: Date.now,
+    rest: SB_URL && SB_SECRET ? sbRest : null,
+    sendToDevice,
+    report: (kind, err) => reportServerError(kind, err),
+    randInt: (n) => crypto.randomInt(n),
+    timers: wbTimers,
+    identityOf: wbIdentityOf,
+    nameOf: wbNameOf,
+    squadOf: wbSquadOf,
+    blockedBy: wbBlockedBy,
+    engine: { holdForWorldBoss, setRoomCapOffset, roomCap },
+    lagP99Ms,
+    env: {
+      WORLD_BOSS: process.env.WORLD_BOSS,
+      WB_DEV_IDS: process.env.WB_DEV_IDS,
+      WB_REVIEW_IDS: process.env.WB_REVIEW_IDS,
+      WB_TEST_SPAWN_AT: process.env.WB_TEST_SPAWN_AT,
+      SB_HOST: sbHost,
+    },
+    script: wbScript,
+    volumes: wbVolumes,
+    tuning: wbTuning,
+    // This process's lease id (5.3): 12 random bytes, 16 characters.
+    boot: crypto.randomBytes(12).toString('base64url'),
+    sockets: () => wss.clients,
+  });
+  worldBoss.start().catch((e) => reportServerError('worldBossStart', e));
+} catch (err) {
+  // A World Boss that cannot be built is a World Boss that does not run; every
+  // match, squad and social frame carries on. /health shows worldBoss null.
+  worldBoss = null;
+  console.error(`[boot] World Boss off — ${err && err.message}`);
+}
+
 // Per-socket message rate limit. maxPayload caps how BIG one frame may be;
 // nothing capped how MANY. Legitimate play peaks around 40/s (drive ticks every
 // 45ms plus aim relay every 55ms), so 60/s sustained with a 120 burst leaves
@@ -2263,6 +2474,34 @@ wss.on('connection', (ws, req) => {
     // A token's verification is still waited for by every social frame.
     if (msg.type === 'hello') ws.saidHello = true;
     try {
+      // THE HELLO'S WORLD BOSS FIELDS (5.2). caps names what this client can
+      // be sent: only a socket whose hello carried 'wb1' is ever sent a wb
+      // frame, so an older app never meets one. wbCarry is a guest account's
+      // carry key, which a linked account's hello brings across a sign-out
+      // (7.4). Both are bounded here, at the door, and a hello without them
+      // clears them. The state goes to a wb1 socket at once, token or not.
+      if (msg.type === 'hello') {
+        ws.caps = Array.isArray(msg.caps) ? msg.caps.filter((c) => typeof c === 'string' && c.length <= 16).slice(0, 8) : [];
+        ws.wbCarry = typeof msg.wbCarry === 'string' && msg.wbCarry && msg.wbCarry.length <= 64 ? msg.wbCarry : null;
+        if (worldBoss && ws.caps.includes('wb1')) worldBoss.onHello(ws);
+      }
+      // THE WORLD BOSS'S FRAMES (5.2) never enter the engine, and WAIT for
+      // an in-flight hello, as the social frames do: who joins is the
+      // socket's identity, and a join sent straight after the hello is
+      // answered for the account rather than as nobody.
+      if (msg.type === 'wb') {
+        if (!worldBoss) return;
+        const run = () => { try { worldBoss.route(ws, msg); } catch (e) { reportServerError('worldBoss', e); } };
+        if (ws.authPending) ws.authPending.then(run, run); else run();
+        return;
+      }
+      // A SOCKET THAT CREATES OR JOINS A ROOM LEAVES ITS ARENA (5.2): its
+      // seat in the fight goes before the room has it, so nobody is in a
+      // fight and a match at once. The same four frames engineFrame holds
+      // for a name; leaveFor answers nothing for a socket in no fight.
+      if (worldBoss && SEATS_BY_NAME.has(msg.type)) {
+        try { worldBoss.leaveFor(ws, 'room'); } catch (e) { reportServerError('worldBossLeave', e); }
+      }
       // A DEVICE'S PUSH SWITCHES (design 8.2, server/push-prefs.js). A server
       // frame, like the social ones: it never enters the engine, whose
       // offline copy has no database (ADR-001). And like them it WAITS for an
@@ -2385,6 +2624,10 @@ wss.on('connection', (ws, req) => {
     // Presence first: handleClose may release this socket's seat and room, but
     // it knows nothing about accounts, and ws.userId must still be readable.
     if (social) social.onClose(ws);
+    // A socket that closed keeps its World Boss seat 60 s (2.18), for a
+    // resume from its next socket. Its own net: the room below must still be
+    // let go.
+    if (worldBoss) { try { worldBoss.onClose(ws); } catch (e) { reportServerError('worldBossClose', e); } }
     handleClose(ws);
   });
   ws.on('error', () => {});
@@ -2423,6 +2666,23 @@ function shutdown(reason, code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`[shutdown] ${reason} — notifying ${wss.clients.size} socket(s), ${rooms.size} room(s) in memory`);
+  // Backstop: a shutdown must never hang a deploy. ARMED FIRST, before the
+  // World Boss is waited for below, so nothing that waits can outlast it.
+  // unref'd so it cannot itself hold the process open.
+  const hard = setTimeout(() => process.exit(code), 4000);
+  if (hard.unref) hard.unref();
+  // THE WORLD BOSS HANDS ITS FIGHT OVER FIRST (5.2, 5.3): its final snapshot
+  // and the lease released in one request, so the next process takes the
+  // fight over at once instead of waiting 20 s for the lease to go stale.
+  // Waited for at most 1.5 s, then the restart goes ahead whatever it did.
+  let wbWait = null;
+  const wbDone = worldBoss ? Promise.resolve().then(() => worldBoss.shutdown()).catch((e) => reportServerError('worldBossShutdown', e)) : null;
+  const waited = wbDone ? Promise.race([wbDone, new Promise((r) => { wbWait = setTimeout(r, 1500); })]) : Promise.resolve();
+  waited.then(() => { clearTimeout(wbWait); restartSockets(code); });
+}
+// The restart itself, as it was before the World Boss: everyone told, then
+// every socket closed with 1012 and the process gone.
+function restartSockets(code) {
   for (const client of wss.clients) {
     try { send(client, { type: 'serverRestart' }); } catch {}
   }
@@ -2440,10 +2700,6 @@ function shutdown(reason, code = 0) {
     }
     setTimeout(() => process.exit(code), 150);
   }, 250);
-  // Backstop: a shutdown must never hang a deploy. unref'd so it cannot itself
-  // hold the process open.
-  const hard = setTimeout(() => process.exit(code), 4000);
-  if (hard.unref) hard.unref();
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));

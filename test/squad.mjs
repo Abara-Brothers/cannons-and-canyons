@@ -10381,7 +10381,9 @@ const readyRow = (w) => (sqat(w, 'state').members || []).map((m) => m.ready);
       join: ['slow_down', 'unavailable', 'no_such_squad', 'full', 'already_in'],
       leave: ['slow_down', 'unavailable'],
       kick: ['slow_down', 'unavailable', 'not_leader', 'no_such_member'],
-      ready: ['slow_down', 'unavailable', 'no_squad', 'no_rack', 'dropped'],
+      // ADDED BY THE WORLD BOSS (build 10, 9.6; S23, RL-12): in_fight is a
+      // member still in a World Boss fight, not ready until they leave it.
+      ready: ['slow_down', 'unavailable', 'no_squad', 'no_rack', 'dropped', 'in_fight'],
       mode: ['slow_down', 'unavailable', 'no_squad', 'not_leader', 'bad_mode', 'bad_tees', 'bad_max'],
       start: ['slow_down', 'unavailable', 'no_squad', 'not_leader', 'wrong_device', 'no_rack', 'duplicate_member', 'wont_fit',
         'member_offline', 'not_ready', 'member_busy', 'refused', 'capacity'],

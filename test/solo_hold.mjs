@@ -594,6 +594,85 @@ for (const mode of ['boss', 'aliens']) for (const how of ['leave', 'drop']) {
   for (const m of s.slice(1)) leave(E, resume(E, m.start));
 }
 
+// ---- 10. Join now from a match (World Boss 9.6; S23) ---------------------------
+// The World Boss asks holdForWorldBoss before it seats a socket that is in a
+// match. A match against the computer is held exactly as a closed app holds
+// it (a day, nothing moving, no forfeit) and the socket let go of it; the
+// resume brings the player back to their turn. A match with another human is
+// 'busy' and untouched; a socket in no match, or in a lobby, is 'none'.
+{
+  const hold = typeof E.holdForWorldBoss === 'function' ? E.holdForWorldBoss : null;
+  if (!hold) fail('(10) the engine exports no holdForWorldBoss');
+  else {
+    const m = solo(E, 'duel');
+    const before = sig(m.room);
+    const said = hold(m.ws);
+    const detached = m.ws.roomCode === null && m.ws.seat === null;
+    advance(23 * H);
+    const kept = E.rooms.get(m.room.code) === m.room && m.room.state === 'playing' && !!m.room.heldSince && sig(m.room) === before;
+    // The socket the fight now has is no longer the room's: its close
+    // changes nothing there.
+    gone(E, m.ws);
+    const still = E.rooms.get(m.room.code) === m.room && sig(m.room) === before;
+    const back = resume(E, m.start);
+    const r = last(back, 'restore');
+    if (said === 'held' && detached && kept && still && r && r.you === m.start.you && !last(back, 'resumeError') && m.room.turn === m.start.you)
+      ok('(10) Join now from a match against the computer: held, the socket let go of it, nothing moves for 23 hours, and the resume puts the player back on their turn');
+    else fail(`(10) held: said ${said}, detached ${detached}, kept ${kept}, still after the close ${still}, resume ${JSON.stringify(back._rx.map((x) => x.type))}`);
+    leave(E, back);
+
+    const d = raid(E, 'boss');
+    const was = d.a.roomCode;
+    const busy = hold(d.a);
+    if (busy === 'busy' && d.a.roomCode === was && E.rooms.get(was) === d.room && !d.room.heldSince && d.room.players[d.a.seat].ws === d.a)
+      ok('(10) a match with another human is busy, and it and the seat are left exactly as they were');
+    else fail(`(10) busy: said ${busy}, code ${d.a.roomCode} (was ${was}), held ${!!d.room.heldSince}`);
+    leave(E, d.a); leave(E, d.b);
+
+    const lone = mkws();
+    const lobby = mkws();
+    E.handleClientMessage(lobby, { type: 'create', mode: 'duel', name: 'L', skin: 'olive', loadout: LOADOUT });
+    const lobbyRoom = E.rooms.get(lobby.roomCode);
+    const none1 = hold(lone), none2 = hold(lobby), none3 = hold(null);
+    if (none1 === 'none' && none2 === 'none' && none3 === 'none' && lobby.roomCode === lobbyRoom.code)
+      ok('(10) a socket in no match, or in a lobby whose match has not started, is none, and the lobby is left alone');
+    else fail(`(10) none: ${none1}, ${none2}, ${none3}`);
+    leave(E, lobby);
+  }
+}
+
+// ---- 11. The room cap while a World Boss event is live (5.12; S23) ------------
+// setRoomCapOffset(n) lowers the cap to MAX_ROOMS - n, never below 100 and
+// never above MAX_ROOMS; 0 restores it. A create past the lowered cap is
+// refused as at the full cap.
+{
+  if (typeof E.setRoomCapOffset !== 'function' || typeof E.roomCap !== 'function') fail('(11) the engine exports no setRoomCapOffset / roomCap');
+  else {
+    E.setRoomCapOffset(30); const a = E.roomCap();
+    E.setRoomCapOffset(200); const b = E.roomCap();
+    E.setRoomCapOffset(0); const c = E.roomCap();
+    R.setRoomCapOffset(5); const small = R.roomCap(); R.setRoomCapOffset(0);
+    if (a === 220 && b === 100 && c === 250 && small === 2) ok('(11) at the default 250: an offset of 30 is a cap of 220, of 200 the floor of 100, and 0 the full 250; a server built for 2 rooms keeps 2');
+    else fail(`(11) caps: ${a}, ${b}, ${c}, small ${small}`);
+    const bad = [-1, 1.5, NaN, '3', null].filter((n) => { try { E.setRoomCapOffset(n); return true; } catch (e) { return !(e instanceof RangeError); } });
+    if (!bad.length && E.roomCap() === 250) ok('(11) an offset that is not a whole number of rooms, 0 or more, is refused with a RangeError and changes nothing');
+    else fail(`(11) offsets taken: ${JSON.stringify(bad)}, cap ${E.roomCap()}`);
+    // At the floor, the 101st room is refused, and taken again once the offset is 0.
+    const hosts = [];
+    E.setRoomCapOffset(200);
+    for (let i = 0; i < 100; i++) { const w = mkws(); E.handleClientMessage(w, { type: 'create', mode: 'duel', name: 'R', skin: 'olive', loadout: LOADOUT }); hosts.push(w); }
+    const extra = mkws();
+    E.handleClientMessage(extra, { type: 'create', mode: 'duel', name: 'X', skin: 'olive', loadout: LOADOUT });
+    const refused = !extra.roomCode && !!last(extra, 'joinError') && E.rooms.size === 100;
+    E.setRoomCapOffset(0);
+    E.handleClientMessage(extra, { type: 'create', mode: 'duel', name: 'X', skin: 'olive', loadout: LOADOUT });
+    const taken = !!extra.roomCode && E.rooms.size === 101;
+    if (hosts.every((w) => w.roomCode) && refused && taken) ok('(11) at the lowered cap the 101st match is refused as at the full cap, and the same create is taken once the cap is restored');
+    else fail(`(11) lowered cap: hosts ${hosts.filter((w) => w.roomCode).length}, refused ${refused}, taken ${taken}, rooms ${E.rooms.size}`);
+    for (const w of [...hosts, extra]) if (w.roomCode) leave(E, w);
+  }
+}
+
 if (faults.length) fail(`${faults.length} timer fault(s): ${faults.map((e) => e && e.message).join('; ')}`);
 if (E.rooms.size === 0 && R.rooms.size === 0 && C.rooms.size <= 4) ok('no stray rooms beyond the cap section\'s own');
 else fail(`rooms left: ${E.rooms.size} in the main engine, ${R.rooms.size} in the two-room one`);
