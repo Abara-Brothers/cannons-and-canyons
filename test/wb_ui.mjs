@@ -26,7 +26,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHROME, ROOT, hasChrome, sleep, startServer, openChrome, openGame, stubSocket, inject, pixelHash, TAP_SOCKET } from './fixtures/wb-page.mjs';
 import { snapFrame, impactFrame, leftFrame, storm, SERVER0, handle as hOf, tickFrame, hitFrame, respawnFrame, megaFrame, phaseFrame, volleyFrame, minionFrame, shotFrame, endFrame, endYouFrame } from './fixtures/wb-frames.mjs';
-import { PLAYBACK_HZ, BOSSES, LEVELS } from '../public/wb/wb-const.js';
+import { PLAYBACK_HZ, BOSSES, LEVELS, ACHIEVEMENTS } from '../public/wb/wb-const.js';
 import { zBase } from '../public/wb/wb-camera.js';
 
 if (!hasChrome()) { console.log(`SKIP  wb_ui tests -- no Chrome at ${CHROME}`); process.exit(3); }
@@ -2349,6 +2349,349 @@ if (want('c15')) {
     });
 
     await t('c15 no page errors', () => { assert.deepEqual(cdp.errors, []); });
+  } finally {
+    cdp.close(); srv.stop();
+  }
+}
+
+// ---- c16: the score card, and Report or Block by tapping a name ----
+// WHY c16 EXISTS. The score card is the end of every fight (spec 2.12): your
+// numbers and every player's, in the approved words, from the server's end
+// frames (end, endYou) and nothing the client counted. Three things a
+// screenshot would never show are pinned here: a name on the card is a
+// stranger's, so a tap opens the Friends screen's Report / Block sheet
+// addressed by the card's own handle (wb: {ev, arena, h}), and Block is never
+// offered for a player with no account; your own row stays in sight when the
+// list scrolls; and an end that lands over another layer (the destroyed
+// countdown, the Leave question, two fingers on the glass, the first-time
+// card) hands the screen to the cinema and the card without sending a leave.
+if (want('c16')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  let EV = 600;
+  const J = (v) => JSON.stringify(v);
+  const openFight = async (o = {}) => {
+    const snap = snapFrame({ ...o, ev: ++EV });
+    await cdp.ev(`(handle(${J(snap)}), true)`);
+    if (!(await cdp.until(`wbActive() && WB.peek().f.ev === ${snap.ev} && WB.peek().drawnAt !== null`, 30000, 150))) throw new Error('fight ' + snap.ev + ' never drew a frame');
+    return snap;
+  };
+  // the clock frozen for body: at(S) draws a frame at server time S (c15's)
+  const FROZEN = (body) => `(() => {
+    let T = performance.now();
+    performance.now = () => T;
+    const at = (S) => { T += S - WB.now(); WB.frame(0.016, T); return T; };
+    try { ${body} } finally { delete performance.now; }
+  })()`;
+  // A card's rows as the server sends them, [h, name, damage, shareBp, rank, noacct]:
+  // n players ranked by damage, you (AA) at rank `me` with `bp` basis points of a
+  // 226,000 health bar, every other player a handle of their own.
+  const TOTAL = 226000;
+  const rowsOf = ({ n = 23, me = 7, bp = 140, noacct = [], names = {} } = {}) => {
+    const rows = [];
+    for (let r = 1; r <= n; r++) {
+      const h = r === me ? hOf(0) : hOf(r);
+      const s = r === me ? bp : r < me ? bp + (me - r) * 60 : Math.max(1, Math.round(bp * (n - r + 1) / (n - me + 1)));
+      rows.push([h, r in names ? names[r] : 'Player ' + h, Math.round(s / 10000 * TOTAL), s, r, noacct.includes(r) ? 1 : 0]);
+    }
+    return rows;
+  };
+  // The card on screen now: the end dated so that its card is due on the next
+  // frame (the beats before it are c15's), endYou behind it, and the next
+  // boss nextIn ms from now.
+  const cardUp = async ({ snap = {}, end, you = null, nextIn = null } = {}) => {
+    const s = await openFight(snap);
+    await cdp.ev(`(() => { const e = ${J(end)}; e.at = WB.now() - 7100; ${nextIn === null ? '' : `e.card.nextAt = WB.now() + ${nextIn};`}
+      handle(e); ${you ? `handle(${J(you)});` : ''} return true; })()`);
+    if (!(await cdp.until(`!!document.querySelector('.wbc .sc')`, 5000, 50))) throw new Error('the score card never came up');
+    return s;
+  };
+  const TXT = `const T = (e) => (e ? e.textContent.replace(/\\s+/g, ' ').trim() : null), q = (s) => document.querySelector('.wbc ' + s), qa = (s) => [...document.querySelectorAll('.wbc ' + s)];`;
+  const MENU = `(() => { const m = $('pmenu'); return m && !m.hidden ? { head: m.querySelector('.pmh').textContent, items: [...m.querySelectorAll('.pmi')].map((b) => b.textContent), notes: [...m.querySelectorAll('.pmn')].map((p) => p.textContent) } : null; })()`;
+  const row = (h) => `document.querySelector('.wbc .list .prow[data-h="${h}"]')`;
+  const defeat = (o = {}) => endFrame({ kind: 'defeat', rows: rowsOf(o), players: o.n || 23, bossPct: 0, secs: 401 });
+
+  try {
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: `try { localStorage.setItem('cc_wb_seen', '1'); localStorage.removeItem('cc_resume'); } catch {}` });
+    await stubSocket(cdp);
+
+    await t('c16 a defeat', async () => {
+      const { ordinal, sharePct } = await import('../public/wb/wb-card.js');
+      assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111, 112].map(ordinal), ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '23rd', '101st', '111th', '112th']);
+      // one decimal, and a share under 1% never reads 1.0%
+      assert.deepEqual([140, 60, 95, 99, 100, 5, 0, 1234].map(sharePct), ['1.4', '0.6', '0.9', '0.9', '1.0', '0.1', '0.0', '12.3']);
+      const you = endYouFrame({ rank: 7, of: 23, dmg: 3164, shareBp: 140, credit: true, secs: 398, weak: 9, volleys: 4, minions: 2, deaths: 1, streak: 5, bestStreak: 9 });
+      await cardUp({ end: defeat(), you });
+      const look = `(() => { ${TXT}
+        const tiles = {}; for (const e of qa('.tile')) tiles[T(e.querySelector('.k'))] = T(e.querySelector('.v'));
+        const cells = (e) => e && ['.rk', '.nm span', '.dm', '.sh'].map((s) => T(e.querySelector(s)));
+        const me = q('.list .prow.me');
+        return { stamp: T(q('.stamp .sw')), line: T(q('.stamp small')), win: q('.stamp').classList.contains('win'),
+          who: [...q('.who').children].map(T).filter(Boolean), pips: qa('.who .pips polygon').map((p) => p.getAttribute('fill') !== 'none'),
+          icons: qa('.sch svg').length, nxt: !!q('.nxt'), tiles, yes: q('.tile.kc').classList.contains('yes'), no: q('.tile.kc').classList.contains('no'), note: T(q('.kcnote')),
+          all: T(q('.bh .all')), heads: qa('.bh .hr').map(T), hint: T(q('.hint')), n: qa('.list .prow').length,
+          me: me && { cells: cells(me), tag: T(me.querySelector('.tag')), tagName: me.tagName }, first: cells(q('.list .prow')), go: T(q('.go')) };
+      })()`;
+      const r = await cdp.ev(look);
+      assert.deepEqual({ stamp: r.stamp, line: r.line, win: r.win }, { stamp: 'Defeated', line: 'All 23 players brought it down', win: true });
+      assert.deepEqual(r.who, ['CRATERMAW', 'LVL 1', 'NORMAL', 'Lunar Rim', 'Fight 06:41']);
+      assert.deepEqual(r.pips, [true, false, false, false, false]);
+      assert.equal(r.icons, 1, 'the header holds an icon besides the pips');
+      assert.equal(r.nxt, false, 'a defeat says when the next boss comes');
+      assert.deepEqual(r.tiles, { 'Your rank': '7th of 23', 'Damage dealt': '3,164 1.4%', 'Kill credit': 'Yes', 'Time in fight': '06:38', 'Weak-spot hits': '9', Volleys: '4', 'Minions downed': '2', 'Times destroyed': '1', 'Daily streak': '5 days best 9' });
+      assert.deepEqual({ yes: r.yes, no: r.no }, { yes: true, no: false });
+      assert.equal(r.note, "You get the kill if you deal at least 1% of the boss's health. You dealt 1.4%.");
+      assert.deepEqual({ all: r.all, heads: r.heads, hint: r.hint, n: r.n, go: r.go }, { all: 'All 23 players', heads: ['Damage', 'Share'], hint: 'Tap a name to report or block.', n: 23, go: 'Continue' });
+      assert.deepEqual(r.me, { cells: ['7', 'Player AA', '3,164', '1.4%'], tag: 'YOU', tagName: 'DIV' });
+      assert.deepEqual(r.first, ['1', 'Player AB', '11,300', '5.0%']);
+
+      // under 1% on a defeat: the same sentence, and no kill credit
+      await cardUp({ end: defeat({ me: 18, bp: 60 }), you: endYouFrame({ rank: 18, of: 23, dmg: 1356, shareBp: 60, credit: false, streak: 1, bestStreak: 1 }) });
+      const r2 = await cdp.ev(look);
+      assert.deepEqual({ rank: r2.tiles['Your rank'], dmg: r2.tiles['Damage dealt'], kc: r2.tiles['Kill credit'], no: r2.no, streak: r2.tiles['Daily streak'] },
+        { rank: '18th of 23', dmg: '1,356 0.6%', kc: 'No', no: true, streak: '1 day best 1' });
+      assert.equal(r2.note, "You get the kill if you deal at least 1% of the boss's health. You dealt 0.6%.");
+    });
+
+    await t('c16 an escape, over and under 1%', async () => {
+      const H = 18 * 3600 + 3 * 60 + 51;
+      const escape = (o) => endFrame({ kind: 'escape', rows: rowsOf(o), players: 23, bossPct: 14, secs: 600 });
+      await cardUp({ end: escape(), you: endYouFrame({ rank: 7, of: 23, dmg: 3164, shareBp: 140, credit: false }), nextIn: H * 1000 + 500 });
+      const r = await cdp.ev(FROZEN(`${TXT}
+        at(WB.now()); const a = { stamp: T(q('.stamp .sw')), lose: q('.stamp').classList.contains('lose'), line: T(q('.stamp small')), nxt: T(q('.nxt')),
+          who: [...q('.who').children].map(T).filter(Boolean), kc: T(q('.tile.kc .v')), no: q('.tile.kc').classList.contains('no'), note: T(q('.kcnote')) };
+        at(WB.now() + 1000); const b = T(q('.nxt'));
+        at(WB.now() + 60000); const c = T(q('.nxt'));
+        return { a, b, c };`));
+      assert.deepEqual({ stamp: r.a.stamp, lose: r.a.lose, line: r.a.line }, { stamp: 'Escaped', lose: true, line: 'It got away with 14% of its health left' });
+      assert.deepEqual(r.a.who, ['CRATERMAW', 'LVL 1', 'NORMAL', 'Lunar Rim', 'Fight 10:00']);
+      const secs = (s) => { const m = /^Next boss in (\d\d):(\d\d):(\d\d)$/.exec(s); assert.ok(m, 'the next boss line reads ' + J(s)); return +m[1] * 3600 + +m[2] * 60 + +m[3]; };
+      const a = secs(r.a.nxt);
+      assert.ok(Math.abs(a - H) <= 1, 'the next boss in ' + r.a.nxt);
+      assert.equal(secs(r.b), a - 1, 'a second later');
+      assert.equal(secs(r.c), a - 61, 'a minute after that');
+      assert.deepEqual({ kc: r.a.kc, no: r.a.no }, { kc: 'No', no: true });
+      assert.equal(r.a.note, 'The boss escaped, so nobody gets the kill. Had it fallen, your 1.4% would have counted (1% is enough).');
+
+      await cardUp({ end: escape({ me: 18, bp: 60 }), you: endYouFrame({ rank: 18, of: 23, dmg: 1356, shareBp: 60, credit: false }), nextIn: 3600000 });
+      assert.equal(await cdp.ev(`(() => { ${TXT} return T(q('.kcnote')); })()`), 'The boss escaped, so nobody gets the kill. You dealt 0.6%; 1% earns it.');
+    });
+
+    await t('c16 the list scrolls and your row stays pinned', async () => {
+      await cardUp({ end: defeat({ n: 50 }), you: endYouFrame({ rank: 7, of: 50, dmg: 3164, shareBp: 140 }) });
+      const look = `(() => { ${TXT} const l = q('.list'), p = q('.prow.pin'), lb = l.getBoundingClientRect(), pb = p.getBoundingClientRect();
+        return { top: l.scrollTop, n: qa('.list .prow').length, pin: !p.hidden && p.getClientRects().length > 0, cells: ['.rk', '.nm span', '.tag.me'].map((s) => T(p.querySelector(s))),
+          bottom: Math.abs(pb.bottom - lb.bottom), inside: pb.left >= lb.left - 0.5 && pb.right <= lb.right + 0.5, media: document.querySelectorAll('.wbc .prow svg, .wbc .prow img').length }; })()`;
+      const a = await cdp.ev(look);
+      assert.deepEqual({ n: a.n, pin: a.pin, media: a.media }, { n: 50, pin: false, media: 0 }, 'with your row in view');
+      await cdp.ev(`(document.querySelector('.wbc .list').scrollTo({ top: 1e6, behavior: 'instant' }), true)`);
+      if (!(await cdp.until(`!document.querySelector('.wbc .prow.pin').hidden`, 3000, 50))) throw new Error('your row left the list and no pinned copy showed');
+      const b = await cdp.ev(look);
+      assert.ok(b.top > 0, 'the list did not scroll');
+      assert.deepEqual({ pin: b.pin, cells: b.cells, media: b.media }, { pin: true, cells: ['7', 'Player AA', 'YOU'], media: 0 });
+      assert.ok(b.bottom < 1, 'the pinned row sits ' + b.bottom + ' px off the bottom of the list');
+      assert.ok(b.inside, 'the pinned row is wider than the list');
+      await cdp.ev(`(document.querySelector('.wbc .list').scrollTo({ top: 0, behavior: 'instant' }), true)`);
+      if (!(await cdp.until(`document.querySelector('.wbc .prow.pin').hidden`, 3000, 50))) throw new Error('your row came back and the pinned copy stayed');
+    });
+
+    await t('c16 tap a name to report or block', async () => {
+      const snap = await cardUp({ end: defeat(), you: endYouFrame({ rank: 7, of: 23 }) });
+      const aim = { ev: snap.ev, arena: snap.arena, h: hOf(2) };
+      await cdp.ev(`($('accountBtn').dataset.state = 'in', window.__tx.length = 0, true)`);
+      try {
+        const a = await cdp.ev(`(${row(hOf(2))}.click(), ${MENU})`);
+        assert.deepEqual(a, { head: 'Player AC', items: ['Report name', 'Block'], notes: [] });
+        // the sheet is over the card, not under it
+        assert.equal(await cdp.ev(`(() => { const k = document.querySelector('#pmenu .pmw').getBoundingClientRect(), e = document.elementFromPoint(k.left + k.width / 2, k.top + 10); return !!(e && e.closest('#pmenu')); })()`), true, 'the menu opened under the card');
+        await cdp.ev(`(document.querySelector('#pmenu [data-pm="report"]').click(), document.querySelector('#pmenu [data-pm="ok"]').click(), true)`);
+        const rep = await cdp.ev(`window.__tx.filter((m) => m.type === 'report')`);
+        assert.equal(rep.length, 1, 'reports sent');
+        const { id: rid, ...rf } = rep[0];
+        assert.deepEqual(rf, { type: 'report', wb: aim });
+        await cdp.ev(`(handle({ type: 'report', ok: true, id: ${J(rid)} }), true)`);
+        if (!(await cdp.until(`$('pmenu').hidden`, 3000))) throw new Error("the report's answer did not close the sheet");
+
+        await cdp.ev(`(${row(hOf(2))}.click(), document.querySelector('#pmenu [data-pm="block"]').click(), document.querySelector('#pmenu [data-pm="ok"]').click(), true)`);
+        const blk = await cdp.ev(`window.__tx.filter((m) => m.type === 'block')`);
+        assert.equal(blk.length, 1, 'blocks sent');
+        const { id: bid, ...bf } = blk[0];
+        assert.deepEqual(bf, { type: 'block', op: 'add', wb: aim });
+        await cdp.ev(`(handle({ type: 'block', op: 'add', ok: true, id: ${J(bid)} }), true)`);
+        if (!(await cdp.until(`$('pmenu').hidden`, 3000))) throw new Error("the block's answer did not close the sheet");
+        // the row you blocked reads Blocked player at once
+        assert.deepEqual(await cdp.ev(`(() => { const r = ${row(hOf(2))}; return [r.querySelector('.nm span').textContent, r.dataset.pmname, r.dataset.pmanon || null]; })()`), ['Blocked player', 'Blocked player', '1']);
+
+        // your own row opens nothing
+        assert.equal(await cdp.ev(`(document.querySelector('.wbc .list .prow.me').click(), ${MENU})`), null);
+        assert.deepEqual(await cdp.ev(`window.__tx.filter((m) => m.type === 'wb' && m.op !== 'ping' && m.op !== 'aim')`), []);
+      } finally {
+        await cdp.ev(`($('accountBtn').dataset.state = 'out', true)`);
+      }
+    });
+
+    await t('c16 a player with no account can be reported, not blocked', async () => {
+      await cardUp({ end: defeat({ noacct: [3] }), you: endYouFrame({ rank: 7, of: 23 }) });
+      await cdp.ev(`($('accountBtn').dataset.state = 'in', true)`);
+      try {
+        const g = await cdp.ev(`(${row(hOf(3))}.click(), ${MENU})`);
+        assert.deepEqual(g, { head: 'Player AD', items: ['Report name'], notes: ['This guest has no account yet, so they cannot be blocked.'] });
+        await cdp.ev(`(document.querySelector('#pmenu [data-pm="close"]').click(), true)`);
+        const p = await cdp.ev(`(${row(hOf(4))}.click(), ${MENU})`);
+        assert.deepEqual(p, { head: 'Player AE', items: ['Report name', 'Block'], notes: [] });
+        await cdp.ev(`(document.querySelector('#pmenu [data-pm="close"]').click(), true)`);
+      } finally {
+        await cdp.ev(`($('accountBtn').dataset.state = 'out', true)`);
+      }
+    });
+
+    await t('c16 a name you blocked reads Blocked player', async () => {
+      const look = `(() => { const r = (h) => { const e = ${row("' + h + '")}; return [e.querySelector('.nm span').textContent, e.dataset.pmname, e.dataset.pmanon || null]; };
+        return { blocked: r('${hOf(3)}'), unnamed: r('${hOf(5)}'), shown: document.querySelector('.wbc').innerHTML.includes('Player AD') }; })()`;
+      await cardUp({ end: defeat({ names: { 5: null } }), you: endYouFrame({ rank: 7, of: 23, blocked: [] }) });
+      assert.deepEqual(await cdp.ev(look), { blocked: ['Player AD', 'Player AD', null], unnamed: ['No callsign', 'No callsign', '1'], shown: true });
+      // endYou names the players you have blocked, and may come after the card
+      await cdp.ev(`(handle(${J(endYouFrame({ rank: 7, of: 23, blocked: [hOf(3)] }))}), true)`);
+      const after = { blocked: ['Blocked player', 'Blocked player', '1'], unnamed: ['No callsign', 'No callsign', '1'], shown: false };
+      assert.deepEqual(await cdp.ev(look), after);
+      // a card that opens with it says so from the start
+      await cardUp({ end: defeat({ names: { 5: null } }), you: endYouFrame({ rank: 7, of: 23, blocked: [hOf(3)] }) });
+      assert.deepEqual(await cdp.ev(look), after);
+    });
+
+    await t('c16 Continue goes home, Back to your match resumes it', async () => {
+      const go = `(() => { const b = document.querySelector('.wbc .go'), label = b.textContent.trim(); window.__tx.length = 0; b.click();
+        return { label, active: wbActive(), card: !!document.querySelector('.wbc'), scr: (Bay.where() || {}).scr || null, wbf: $('game').classList.contains('wbf'), sent: window.__tx.slice() }; })()`;
+      await cardUp({ end: defeat(), you: endYouFrame({ rank: 7, of: 23 }) });
+      assert.deepEqual(await cdp.ev(go), { label: 'Continue', active: false, card: false, scr: 'home', wbf: false, sent: [] });
+      await cdp.ev(`(localStorage.setItem('cc_resume', JSON.stringify({ code: 'QWER', token: 'tok-held' })), true)`);
+      try {
+        await cardUp({ end: defeat(), you: endYouFrame({ rank: 7, of: 23 }) });
+        assert.deepEqual(await cdp.ev(go), { label: 'Back to your match', active: false, card: false, scr: null, wbf: false, sent: [{ type: 'resume', code: 'QWER', token: 'tok-held' }] });
+      } finally {
+        await cdp.ev(`(localStorage.removeItem('cc_resume'), true)`);
+      }
+    });
+
+    await t('c16 the achievements earned in this fight are listed', async () => {
+      const look = `(() => { ${TXT} const k = q('.sc').getBoundingClientRect(), g = q('.go').getBoundingClientRect(), r = q('.achrow');
+        return { label: T(q('.scf > .k')), chips: qa('.achrow .ach').map((c) => [T(c.querySelector('b')), T(c.querySelector('span')), c.querySelectorAll('svg').length]),
+          go: g.left >= k.left - 0.5 && g.right <= k.right + 0.5 && g.bottom <= k.bottom + 0.5, scrolls: !!r && r.scrollWidth > r.clientWidth + 1 }; })()`;
+      const by = (id) => ACHIEVEMENTS.find((x) => x[0] === id);
+      await cardUp({ end: defeat(), you: endYouFrame({ rank: 7, of: 23, achievements: ['wb_volley', 'wb_l1', 'wb_sharp'] }) });
+      const a = await cdp.ev(look);
+      assert.equal(a.label, 'Achievements earned');
+      assert.deepEqual(a.chips, ['wb_l1', 'wb_sharp', 'wb_volley'].map((id) => [by(id)[1], by(id)[2], 1]));
+      assert.equal(a.go, true, 'Continue left the card');
+      // all thirteen (and an id this build does not know): the row scrolls sideways and Continue stays on the card
+      await cardUp({ end: defeat(), you: endYouFrame({ rank: 7, of: 23, achievements: [...ACHIEVEMENTS.map((x) => x[0]).reverse(), 'wb_unknown'] }) });
+      const b = await cdp.ev(look);
+      assert.deepEqual(b.chips, ACHIEVEMENTS.map((x) => [x[1], x[2], 1]));
+      assert.deepEqual({ scrolls: b.scrolls, go: b.go }, { scrolls: true, go: true });
+      // none earned, or no record: no label and no chips
+      await cardUp({ end: defeat(), you: endYouFrame({ rank: 7, of: 23, achievements: null }) });
+      const c = await cdp.ev(look);
+      assert.deepEqual({ label: c.label, chips: c.chips, go: c.go }, { label: null, chips: [], go: true });
+    });
+
+    await t('c16 end over open layers', async () => {
+      await cdp.ev(`(localStorage.removeItem('cc_wb_seen'), true)`);
+      try {
+        await openFight({});
+        const S0 = await cdp.ev('Math.round(WB.now())'), E = S0 + 200;
+        const r = await cdp.ev(FROZEN(`${TXT}
+          const hud = document.querySelector('#wbHud'), drawn = (s) => { const e = hud.querySelector(s); return !!e && e.getClientRects().length > 0; };
+          const look = () => ({ dead: hud.classList.contains('st-dead'), respawn: drawn('.respawn .card'), first: drawn('.wbft .card'), ask: !$('confirmLeave').classList.contains('hidden'),
+            kind: WB.peek().cine.kind, card: !!q('.sc'), skip: WB.peek().cine.skip.finaleAt });
+          window.__tx.length = 0;
+          handle(${J(tickFrame({ t: S0 }))});
+          handle(${J(hitFrame({ id: 1601, hits: [['AA', 150, 0, 1]] }))});
+          at(${S0 + 10});
+          $('leaveBtn').click();
+          // two fingers down and panning, still held when the end comes
+          const cv = canvas.getBoundingClientRect(), y = cv.top + cv.height / 2;
+          const pe = (type, id, x) => canvas.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: cv.left + x, clientY: y, bubbles: true }));
+          pe('pointerdown', 61, 300); pe('pointerdown', 62, 420); pe('pointermove', 61, 340); pe('pointermove', 62, 460);
+          at(${S0 + 100}); const before = look();
+          handle(${J(endFrame({ kind: 'defeat', at: E, rows: rowsOf(), players: 23 }))});
+          const onEnd = { ask: !$('confirmLeave').classList.contains('hidden'), title: document.querySelector('#confirmLeave .result').textContent };
+          handle(${J(endYouFrame({ rank: 7, of: 23 }))});
+          at(${E + 10}); const replay = look();
+          // the fingers come up in the replay: the end of a pan, not a tap to skip it
+          pe('pointerup', 61, 340); pe('pointerup', 62, 460);
+          at(${E + 600}); const released = look();
+          WB.leave(); const asked = !$('confirmLeave').classList.contains('hidden');
+          at(${E + 6990}); const last = look();
+          at(${E + 7000}); const card = look();
+          return { before, onEnd, replay, released, asked, last, card, leave: window.__tx.filter((m) => m.type === 'wb' && m.op === 'leave').length };`));
+        assert.deepEqual(r.before, { dead: true, respawn: true, first: true, ask: true, kind: null, card: false, skip: null }, 'the layers before the end');
+        assert.deepEqual(r.onEnd, { ask: false, title: 'Leave the game?' }, 'the Leave question when the end came');
+        assert.deepEqual(r.replay, { dead: false, respawn: false, first: false, ask: false, kind: 'replay', card: false, skip: null }, 'in the replay');
+        assert.deepEqual(r.released, { dead: false, respawn: false, first: false, ask: false, kind: 'replay', card: false, skip: null }, 'after the fingers came up');
+        assert.equal(r.asked, false, 'Leave asked after the end');
+        assert.deepEqual({ kind: r.last.kind, card: r.last.card }, { kind: 'finale', card: false }, 'at end.at + 6990');
+        assert.deepEqual({ kind: r.card.kind, card: r.card.card }, { kind: null, card: true }, 'at end.at + 7000');
+        assert.equal(r.leave, 0, 'a leave frame was sent');
+      } finally {
+        await cdp.ev(`(localStorage.setItem('cc_wb_seen', '1'), true)`);
+      }
+    });
+
+    await t('c16 the card is legible', async () => {
+      // measured once the card has slid in (its animation fills forwards)
+      const MEASURE = `(async () => { ${TXT}
+        await Promise.all(q('.sc').getAnimations().map((a) => a.finished));
+        const sc = q('.sc'), k = sc.getBoundingClientRect(), m = q('.mine');
+        const texts = qa('*').filter((e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && e.getClientRects().length);
+        const lum = (c) => { const v = c.match(/[\\d.]+/g).slice(0, 3).map((x) => { x = x / 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+        // against the lightest of the card's own background (--sc-a, the top of its gradient)
+        const BG = lum('rgb(22, 30, 48)'), ratio = (e) => (lum(getComputedStyle(e).color) + 0.05) / (BG + 0.05);
+        const l = q('.list'), g = q('.go').getBoundingClientRect(), hit = (y) => { const e = document.elementFromPoint(g.left + g.width / 2, y); return !!(e && e.closest('.go')); };
+        return { view: [innerWidth, innerHeight], card: [k.left, k.top, k.right, k.bottom].map(Math.round),
+          small: texts.filter((e) => parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.className + ' ' + getComputedStyle(e).fontSize),
+          clipped: texts.filter((e) => !e.closest('.list, .achrow, .pin')).filter((e) => { const b = e.getBoundingClientRect(); return b.left < k.left - 0.5 || b.right > k.right + 0.5 || b.top < k.top - 0.5 || b.bottom > k.bottom + 0.5; }).map((e) => e.className || e.tagName),
+          // a number or a label wider than its tile, an achievement's name cut, your numbers taller than their column
+          tiles: qa('.tile .k, .tile .v, .ach b').filter((v) => v.scrollWidth > v.clientWidth + 0.5).map((v) => T(v)), mine: m.scrollHeight <= m.clientHeight + 1,
+          body: ['.kcnote', '.hint', '.stamp small', '.nxt'].map((s) => [s, Math.round(ratio(q(s)) * 100) / 100]),
+          list: { overflowY: getComputedStyle(l).overflowY, scrolls: l.scrollHeight > l.clientHeight + 10 },
+          goHit: [hit(g.top + g.height / 2 - 22), hit(g.top + g.height / 2 + 21)] }; })()`;
+      const check = (r, what) => {
+        console.log(`    c16 legible (${what}): card ${J(r.card)} in ${J(r.view)}, body contrast ${J(r.body.map((b) => b[1]))}`);
+        assert.deepEqual(r.view, [874, 402]);
+        assert.ok(r.card[0] >= 0 && r.card[1] >= 0 && r.card[2] <= 874 && r.card[3] <= 402, what + ': the card leaves the screen: ' + r.card);
+        assert.deepEqual(r.small, [], what + ': text under 12 px');
+        assert.deepEqual(r.clipped, [], what + ': text outside the card');
+        assert.deepEqual(r.tiles, [], what + ': a number or a label wider than its tile, or a name cut');
+        assert.equal(r.mine, true, what + ': your numbers overflow their column');
+        for (const [s, ratio] of r.body) assert.ok(ratio >= 7, what + ': ' + s + ' has a contrast of ' + ratio);
+        assert.deepEqual(r.list, { overflowY: 'auto', scrolls: true }, what + ': the list is not a scrolling element');
+        assert.deepEqual(r.goHit, [true, true], what + ': Continue is not a 44 px target');
+      };
+      // the longest words the header can hold (the mega Warden in the Eclipse Temple, the next
+      // boss a day away) and the widest numbers (23rd, six figures, 100%)
+      await cardUp({ snap: { arenaId: 'eclipse', bossId: 'warden', lv: 5, megaAt: SERVER0 - 60000 },
+        end: endFrame({ kind: 'escape', rows: rowsOf({ me: 23 }), players: 23, bossPct: 14, secs: 600 }),
+        you: endYouFrame({ rank: 23, of: 23, dmg: 226000, shareBp: 10000, credit: false, secs: 600, weak: 1234, volleys: 123, minions: 99, deaths: 60, streak: 365, bestStreak: 365, achievements: ['wb_volley', 'wb_held', 'wb_streak'] }), nextIn: 86399000 });
+      const w = await cdp.ev(MEASURE);
+      assert.equal(await cdp.ev(`(() => { ${TXT} return [...q('.who').children].map(T).filter(Boolean).slice(0, 3).join(' '); })()`), 'ECLIPSE TITAN MEGA NIGHTMARE', 'the mega header');
+      check(w, 'the widest card');
+      await cardUp({ end: endFrame({ kind: 'escape', rows: rowsOf(), players: 23, bossPct: 14, secs: 600 }),
+        you: endYouFrame({ rank: 7, of: 23, dmg: 3164, shareBp: 140, credit: false, streak: 5, bestStreak: 9, achievements: ['wb_volley', 'wb_held', 'wb_streak'] }), nextIn: 3600000 });
+      check(await cdp.ev(MEASURE), 'the approved card');
+      // a finger drag scrolls it
+      const p = await cdp.ev(`(() => { const l = document.querySelector('.wbc .list'); l.scrollTo({ top: 0, behavior: 'instant' }); const k = l.getBoundingClientRect(); return { x: Math.round(k.left + k.width / 2), y: Math.round(k.top + k.height / 2) }; })()`);
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+      try {
+        await cdp.send('Input.synthesizeScrollGesture', { x: p.x, y: p.y, yDistance: -160, gestureSourceType: 'touch', speed: 1200 });
+        await cdp.until(`document.querySelector('.wbc .list').scrollTop > 40`, 2000, 50);
+        const top = await cdp.ev(`document.querySelector('.wbc .list').scrollTop`);
+        assert.ok(top > 40, 'a finger drag scrolled the list by ' + top + ' px');
+      } finally {
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+      }
+    });
+
+    await t('c16 no page errors', () => { assert.deepEqual(cdp.errors, []); });
   } finally {
     cdp.close(); srv.stop();
   }

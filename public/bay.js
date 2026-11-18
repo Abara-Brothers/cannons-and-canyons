@@ -3111,7 +3111,7 @@ function pmOpen(key, kind, name, anon, noblk) {
   // focus and drops it on the floor leaves a keyboard player at the top of the
   // document, hunting for the card they were on.
   pmFrom = (document.activeElement && document.activeElement !== document.body) ? document.activeElement : null;
-  pm = { key, kind: kind === 'handle' || kind === 'rid' ? kind : 'id', name: name || '', anon: !!anon, noblk: !!noblk, err: '', busy: '' };
+  pm = { key, kind: kind === 'handle' || kind === 'rid' || kind === 'wb' ? kind : 'id', name: name || '', anon: !!anon, noblk: !!noblk, err: '', busy: '' };
   pa = null;
   pmPaint();
 }
@@ -3136,7 +3136,11 @@ function pmItems() {
   const sn = who === 'in' ? snap() : null;
   const isFriend = pm.kind === 'id' && !!(sn && (sn.friends || []).some((x) => x && x.id === pm.key));
   // A GUEST WITH NO ACCOUNT: Report only, and the reason in words (menuBtn's
-  // `noblk`). The leader's Remove stays on the row itself.
+  // `noblk`). The leader's Remove stays on the row itself. A World Boss score
+  // card's row (its `noacct`, task C16) has no squad and no leader, so its
+  // sentence stops at the rule (spec 2.12).
+  if (pm.noblk && pm.kind === 'wb') return '<button class="pmi" data-pm="report">Report name</button>'
+    + '<p class="pmn">This guest has no account yet, so they cannot be blocked.</p>';
   if (pm.noblk) return '<button class="pmi" data-pm="report">Report name</button>'
     + '<p class="pmn">This guest has no account yet, so they cannot be blocked. The squad leader can remove them.</p>';
   return '<button class="pmi" data-pm="report">Report name</button>'
@@ -3204,7 +3208,15 @@ function pmPaint() {
 // a player it was never given (task 6b, section 2).
 // A squad guest row's handle goes in `rid` (round 2 fix), resolved by the
 // server in this player's own squad, and never in `id` either.
-const pmAim = (t) => (t.kind === 'handle' ? { handle: t.key } : t.kind === 'rid' ? { rid: t.key } : { id: t.key });
+// A World Boss score card's row (task C16) is '<ev>:<arena>:<h>' and goes in
+// `wb` as {ev, arena, h}: the server resolves the handle within that one
+// fight (worldboss resolveWbHandle, which takes ev and arena as integers),
+// so the card never needs, and never sends, an account id.
+const wbAim = (k) => {
+  const i = k.indexOf(':'), j = k.indexOf(':', i + 1);
+  return { wb: { ev: Number(k.slice(0, i)), arena: Number(k.slice(i + 1, j)), h: k.slice(j + 1) } };
+};
+const pmAim = (t) => (t.kind === 'handle' ? { handle: t.key } : t.kind === 'rid' ? { rid: t.key } : t.kind === 'wb' ? wbAim(t.key) : { id: t.key });
 function pmClick(e) {
   const t = e.target.closest ? e.target.closest('[data-pm]') : null;
   if (!t) { if (!(e.target.closest && e.target.closest('[data-pmstop]'))) pmClose(); return; }
@@ -3240,6 +3252,8 @@ function pmClick(e) {
       pmClose();
       if (fn('showToast')) showToast(rep ? 'Reported. Thank you.' : 'Blocked.');
       if (!rep) { gbRefresh(); sqInvBlocked(mine); }
+      // a score card's row reads Blocked player from now on (wb-card.js listens)
+      if (!rep && mine.kind === 'wb') document.dispatchEvent(new CustomEvent('cc:wbblocked', { detail: { key: mine.key } }));
     });
     pmPaint(); return;
   }

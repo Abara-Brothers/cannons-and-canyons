@@ -3494,3 +3494,129 @@ body.reduce-motion #bay .bcard::after,body.reduce-motion #bay .mbi::after,body.r
 .wbf .fire-btn.cool .fb-band, .wbf .fire-btn.off .fb-band { opacity: .22; }
 .wbf .fire-btn.ready .fb-band { animation: wbFireReady .9s ease-out; }
 @keyframes wbFireReady { 0% { opacity: var(--rest); } 30% { opacity: 1; } 100% { opacity: var(--rest); } }
+
+/* ===== WORLD BOSS: THE SCORE CARD (task C16; approved screens section C) =====
+   A DOM overlay over the whole game screen (wb-card.js mounts it in #game),
+   above the match's own overlays (z 20: the Leave question, the result) and
+   under the player menu it opens (#pmenu, z 80), the reconnect banner (z 30)
+   and the toast (z 90). The card is the approved one, 734 x 365 CSS px
+   inside the safe area of an 874 x 402 phone, and every size below is that
+   approved px times --wbcu: the scale that fits those 734 x 365 inside the
+   safe area with an 8 px gutter (1 on that phone; above 1 on a larger
+   screen). The scene behind it is the cinema's last framing of the boss,
+   blurred and darkened as approved. Hairline borders stay 1 px. */
+.wbc {
+  --wbcu: min(calc((100 * var(--vwu) - var(--sa-l) - var(--sa-r) - 16px) / 734), calc((100 * var(--vhu) - var(--sa-t) - var(--sa-b) - 16px) / 365));
+  --b-ink: #eef3ff; --b-desc: #b3c0de; --b-lab: #7f8fb5; --b-or: #ffb46b; --b-or-3: #ffa055; --b-or-4: #ee6a1f; --b-amber: #ffc94a; --b-green: #3ce88f; --b-cy: #54c8ff;
+  --b-edge: rgba(140,168,214,.26); --b-hair: rgba(140,168,214,.15); --g-well: #0e142b; --sc-a: #161e30; --sc-b: #090c15; --tile-a: #1c2539; --tile-b: #0f1422;
+  --pin-bg: #2a1a10; --bar-a: #3a6fb0; --b-go-ink: #2a1102; --line-2: #3a4680; --shadow: rgba(0,0,0,.9); --ink: #05070f; --mega: #ffcf4a; --mega-2: #ff4fd8;
+  --display: 'Rajdhani','Barlow',system-ui,sans-serif; --body: 'Barlow',system-ui,-apple-system,'Segoe UI',sans-serif; --mono: 'JetBrains Mono',ui-monospace,'SF Mono',Menlo,monospace;
+  position: absolute; inset: 0; z-index: 25; box-sizing: border-box; display: grid; place-items: center; overflow: hidden;
+  padding: calc(8px + var(--sa-t)) calc(8px + var(--sa-r)) calc(8px + var(--sa-b)) calc(8px + var(--sa-l));
+  -webkit-backdrop-filter: blur(3px) brightness(.45) saturate(.8); backdrop-filter: blur(3px) brightness(.45) saturate(.8);
+  font-family: var(--body); color: var(--b-ink); text-align: left; line-height: normal;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .wbc { background: rgba(5,7,15,.6); } }
+.wbc [hidden] { display: none !important; }
+.wbc * { box-sizing: border-box; }
+.wbc button { font: inherit; color: inherit; margin: 0; }
+.wbc .sc { position: relative; width: calc(734 * var(--wbcu)); height: calc(365 * var(--wbcu)); border-radius: calc(12 * var(--wbcu)); border: 1px solid var(--b-edge);
+  display: grid; grid-template-rows: auto minmax(0,1fr) auto; overflow: hidden; outline: none;
+  background: linear-gradient(180deg, var(--sc-a), var(--sc-b)); box-shadow: 0 calc(30 * var(--wbcu)) calc(60 * var(--wbcu)) calc(-20 * var(--wbcu)) var(--shadow);
+  animation: wbcIn .42s cubic-bezier(.2,.8,.2,1) both; }
+/* it slides in; reduced motion fades it in where it stands */
+.wbc.calm .sc { animation: wbcFade .3s ease-out both; }
+@keyframes wbcIn { from { opacity: 0; transform: translateY(calc(26 * var(--wbcu))); } to { opacity: 1; transform: none; } }
+@keyframes wbcFade { from { opacity: 0; } to { opacity: 1; } }
+/* the header: the stamp and its line, the boss, its level, the arena, the fight's time; the next boss on an escape */
+.wbc .sch { display: flex; align-items: center; gap: calc(11 * var(--wbcu)); padding: calc(9 * var(--wbcu)) calc(14 * var(--wbcu)) calc(9 * var(--wbcu)) calc(16 * var(--wbcu)); border-bottom: 1px solid var(--b-hair); min-width: 0; }
+.wbc .sch .res { display: grid; gap: calc(4 * var(--wbcu)); min-width: 0; flex: 1; }
+.wbc .sch .stamp { display: flex; align-items: baseline; gap: calc(10 * var(--wbcu)); font: 700 calc(26 * var(--wbcu))/1 var(--display); letter-spacing: .1em; text-transform: uppercase; }
+.wbc .sch .stamp.win { color: var(--b-green); }
+.wbc .sch .stamp.lose { color: var(--b-amber); }
+.wbc .sch .stamp small { font: 600 calc(13 * var(--wbcu))/1 var(--body); letter-spacing: 0; text-transform: none; color: var(--b-desc); }
+.wbc .sch .who { display: flex; flex-wrap: wrap; align-items: center; gap: calc(4 * var(--wbcu)) calc(9 * var(--wbcu)); font: 700 calc(14 * var(--wbcu))/1.1 var(--display); letter-spacing: .06em; text-transform: uppercase; color: var(--b-ink); }
+.wbc .sch .who .lvb { display: inline-flex; align-items: center; height: calc(17 * var(--wbcu)); padding: 0 calc(4 * var(--wbcu)); border-radius: calc(3 * var(--wbcu)); background: var(--lc); color: var(--ink);
+  font-size: calc(13 * var(--wbcu)); letter-spacing: .04em; font-weight: 700; }
+.wbc .sch .who .lvb.mega { background: linear-gradient(90deg, var(--mega), var(--mega-2)); }
+.wbc .sch .who .pips { width: calc(46 * var(--wbcu)); height: calc(10 * var(--wbcu)); flex: none; }
+.wbc .sch .who .lw { color: var(--lc); }
+.wbc .sch .who .dim { color: var(--b-desc); font-weight: 600; }
+.wbc .sch .side { display: grid; justify-items: end; gap: calc(6 * var(--wbcu)); flex: none; }
+.wbc .sch .nxt { font: 600 calc(13 * var(--wbcu))/1 var(--body); color: var(--b-desc); white-space: nowrap; }
+.wbc .sch .nxt b { font: 700 calc(15 * var(--wbcu))/1 var(--display); color: var(--b-ink); letter-spacing: .04em; font-variant-numeric: tabular-nums; }
+/* the body: your numbers on the left, every player on the right */
+.wbc .scb { display: grid; grid-template-columns: calc(330 * var(--wbcu)) minmax(0,1fr); min-height: 0; }
+.wbc .mine { padding: calc(8 * var(--wbcu)) calc(10 * var(--wbcu)) calc(8 * var(--wbcu)) calc(12 * var(--wbcu)); border-right: 1px solid var(--b-hair); display: grid; align-content: start; gap: calc(6 * var(--wbcu)); min-height: 0; overflow: hidden; }
+.wbc .hero { display: grid; grid-template-columns: 1fr 1.3fr .95fr; gap: calc(6 * var(--wbcu)); }
+.wbc .tile { border-radius: calc(7 * var(--wbcu)); border: 1px solid var(--b-edge); background: linear-gradient(180deg, var(--tile-a), var(--tile-b)); padding: calc(5 * var(--wbcu)) calc(9 * var(--wbcu)); min-width: 0; overflow: visible; }
+.wbc .tile .k { display: block; font: 700 calc(12 * var(--wbcu))/1.1 var(--display); letter-spacing: .07em; text-transform: uppercase; color: var(--b-lab); white-space: nowrap; }
+.wbc .tile .v { display: flex; align-items: baseline; gap: calc(4 * var(--wbcu)); font: 700 calc(26 * var(--wbcu))/1.05 var(--display); letter-spacing: .02em; color: var(--b-ink); margin-top: calc(2 * var(--wbcu)); white-space: nowrap; overflow: hidden; }
+.wbc .tile .v small { font: 600 calc(13 * var(--wbcu))/1 var(--body); color: var(--b-desc); letter-spacing: 0; }
+.wbc .hero .tile.rank .v { color: var(--b-or); }
+.wbc .tile.kc .v { align-items: center; font-size: calc(22 * var(--wbcu)); gap: calc(5 * var(--wbcu)); }
+.wbc .tile.kc .v svg { width: calc(18 * var(--wbcu)); height: calc(18 * var(--wbcu)); flex: none; }
+.wbc .tile.kc.yes { border-color: rgba(60,232,143,.45); }
+.wbc .tile.kc.yes .v { color: var(--b-green); }
+.wbc .tile.kc.no { border-color: rgba(255,201,74,.45); }
+.wbc .tile.kc.no .v { color: var(--b-amber); }
+.wbc .kcnote { margin: 0; font: 500 calc(12.5 * var(--wbcu))/1.32 var(--body); color: var(--b-desc); }
+.wbc .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: calc(5 * var(--wbcu)); }
+.wbc .grid2 .tile { display: flex; align-items: center; justify-content: space-between; gap: calc(6 * var(--wbcu)); height: calc(38 * var(--wbcu)); padding: 0 calc(9 * var(--wbcu)); }
+.wbc .grid2 .tile .k { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wbc .grid2 .tile .v { flex: none; margin: 0; font-size: calc(19 * var(--wbcu)); flex-direction: column; align-items: flex-end; gap: 0; line-height: 1; }
+.wbc .grid2 .tile .v em { font: 600 calc(12 * var(--wbcu))/1.1 var(--body); font-style: normal; color: var(--b-desc); }
+/* every player: a real scrolling list; your row's copy pinned at its bottom while your row is out of it */
+.wbc .board { position: relative; display: grid; grid-template-rows: auto auto minmax(0,1fr); min-height: 0; min-width: 0; }
+.wbc .bh { display: grid; grid-template-columns: calc(26 * var(--wbcu)) minmax(0,1fr) calc(70 * var(--wbcu)) calc(48 * var(--wbcu)) calc(42 * var(--wbcu)); align-items: center; gap: calc(9 * var(--wbcu));
+  padding: calc(7 * var(--wbcu)) calc(16 * var(--wbcu)) calc(3 * var(--wbcu)); font: 700 calc(13 * var(--wbcu))/1 var(--display); letter-spacing: .1em; text-transform: uppercase; color: var(--b-lab); }
+.wbc .bh .all { grid-column: 1 / 4; }
+.wbc .bh .hr { text-align: right; letter-spacing: .04em; }
+.wbc .hint { margin: 0; padding: 0 calc(16 * var(--wbcu)) calc(4 * var(--wbcu)); font: 500 calc(12 * var(--wbcu))/1.2 var(--body); color: var(--b-desc); }
+.wbc .list { position: relative; overflow-y: auto; overflow-x: hidden; min-height: 0; padding: 0 calc(8 * var(--wbcu)) calc(40 * var(--wbcu)) calc(10 * var(--wbcu)); overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; outline: none;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 calc(8 * var(--wbcu)), #000 calc(100% - 14 * var(--wbcu)), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 calc(8 * var(--wbcu)), #000 calc(100% - 14 * var(--wbcu)), transparent 100%); }
+.wbc.calm .list { scroll-behavior: auto; }
+.wbc .prow { display: grid; grid-template-columns: calc(26 * var(--wbcu)) minmax(0,1fr) calc(70 * var(--wbcu)) calc(48 * var(--wbcu)) calc(42 * var(--wbcu)); align-items: center; gap: calc(9 * var(--wbcu));
+  width: 100%; height: calc(30 * var(--wbcu)); padding: 0 calc(8 * var(--wbcu)) 0 calc(6 * var(--wbcu)); border-radius: calc(6 * var(--wbcu)); border: 1px solid transparent; background: transparent; contain: layout paint; }
+.wbc button.prow { -webkit-appearance: none; appearance: none; cursor: pointer; text-align: left; touch-action: pan-y; }
+.wbc .prow:nth-child(odd) { background: rgba(140,168,214,.05); }
+.wbc button.prow:active { background: rgba(140,168,214,.16); }
+.wbc button.prow:focus-visible, .wbc .go:focus-visible, .wbc .list:focus-visible { outline: 2px solid var(--b-cy); outline-offset: -2px; }
+.wbc .prow .rk { font: 700 calc(15 * var(--wbcu))/1 var(--display); color: var(--b-desc); text-align: right; font-variant-numeric: tabular-nums; }
+.wbc .prow .nm { display: flex; align-items: center; gap: calc(6 * var(--wbcu)); min-width: 0; font: 600 calc(14 * var(--wbcu))/1 var(--body); color: var(--b-ink); }
+.wbc .prow .nm span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.wbc .prow .tag { flex: none; font: 700 calc(12 * var(--wbcu))/1 var(--mono); letter-spacing: .04em; padding: calc(2 * var(--wbcu)) calc(4 * var(--wbcu)); border-radius: calc(3 * var(--wbcu)); }
+.wbc .prow .tag.me { background: var(--b-or); color: var(--ink); }
+.wbc .prow .bar { height: calc(7 * var(--wbcu)); border-radius: calc(4 * var(--wbcu)); background: var(--g-well); overflow: hidden; }
+.wbc .prow .bar i { display: block; height: 100%; border-radius: calc(4 * var(--wbcu)); background: linear-gradient(90deg, var(--bar-a), var(--b-cy)); }
+.wbc .prow .dm { font: 700 calc(14 * var(--wbcu))/1 var(--display); text-align: right; font-variant-numeric: tabular-nums; color: var(--b-ink); }
+.wbc .prow .sh { font: 600 calc(13 * var(--wbcu))/1 var(--body); text-align: right; color: var(--b-desc); font-variant-numeric: tabular-nums; }
+.wbc .prow.low .sh { color: var(--b-lab); }
+.wbc .prow.me { border-color: var(--b-or); background: rgba(255,122,46,.12); }
+.wbc .prow.me .bar i { background: linear-gradient(90deg, var(--b-or-4), var(--b-or-3)); }
+.wbc .prow.me .rk { color: var(--b-or); }
+.wbc .prow.pin { position: absolute; left: calc(10 * var(--wbcu)); right: calc(8 * var(--wbcu)); bottom: 0; width: auto; height: calc(34 * var(--wbcu)); z-index: 2; background: var(--pin-bg);
+  border-radius: calc(6 * var(--wbcu)) calc(6 * var(--wbcu)) 0 0; box-shadow: 0 calc(-10 * var(--wbcu)) calc(18 * var(--wbcu)) calc(-6 * var(--wbcu)) var(--shadow); }
+/* the footer: the achievements this fight earned, and the one way out. A chip is as wide as
+   its name at least (a name is never cut; its line under it is), and the chips share what is left */
+.wbc .scf { display: flex; align-items: center; gap: calc(8 * var(--wbcu)); padding: calc(6 * var(--wbcu)) calc(10 * var(--wbcu)) calc(7 * var(--wbcu)) calc(12 * var(--wbcu)); border-top: 1px solid var(--b-hair); min-width: 0; }
+.wbc .scf > .k { font: 700 calc(12 * var(--wbcu))/1.15 var(--display); letter-spacing: .1em; text-transform: uppercase; color: var(--b-lab); width: calc(84 * var(--wbcu)); flex: none; }
+.wbc .achrow { display: flex; gap: calc(7 * var(--wbcu)); min-width: 0; flex: 1; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior: contain; }
+.wbc .achrow::-webkit-scrollbar { display: none; }
+.wbc .ach { flex: 1 0 auto; min-width: 0; display: flex; align-items: center; gap: calc(7 * var(--wbcu)); padding: calc(4 * var(--wbcu)) calc(8 * var(--wbcu)); border-radius: calc(7 * var(--wbcu));
+  border: 1px solid rgba(255,201,74,.35); background: rgba(255,201,74,.07); }
+.wbc .ach svg { width: calc(26 * var(--wbcu)); height: calc(26 * var(--wbcu)); flex: none; }
+.wbc .ach .tx { flex: 1 1 auto; min-width: 0; }
+.wbc .ach b { display: block; font: 700 calc(13 * var(--wbcu))/1.05 var(--display); letter-spacing: .04em; text-transform: uppercase; color: var(--b-ink); white-space: nowrap; }
+.wbc .ach span { display: block; width: 0; min-width: 100%; font: 500 calc(12 * var(--wbcu))/1.15 var(--body); color: var(--b-desc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* more chips than the row holds: the row scrolls sideways, and its edge fades while there are more */
+.wbc .achrow.more { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28 * var(--wbcu)), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28 * var(--wbcu)), transparent); }
+.wbc .go { position: relative; -webkit-appearance: none; appearance: none; border: 0; display: inline-flex; align-items: center; justify-content: center; gap: calc(8 * var(--wbcu)); height: calc(38 * var(--wbcu));
+  padding: 0 calc(18 * var(--wbcu)); border-radius: calc(5 * var(--wbcu)); cursor: pointer; flex: none; margin-left: auto;
+  background: linear-gradient(180deg, var(--b-or-3), var(--b-or-4)); color: var(--b-go-ink); font: 700 calc(17 * var(--wbcu))/1 var(--display); letter-spacing: .1em; text-transform: uppercase;
+  box-shadow: 0 calc(10 * var(--wbcu)) calc(22 * var(--wbcu)) calc(-10 * var(--wbcu)) rgba(255,122,46,.8); }
+/* the approved 38 px button takes taps over at least 44 px (the footer's padding) */
+.wbc .go::before { content: ''; position: absolute; left: 0; right: 0; top: min(-3px, calc((38 * var(--wbcu) - 44px) / 2)); bottom: min(-3px, calc((38 * var(--wbcu) - 44px) / 2)); }
+.wbc .go svg { width: calc(13 * var(--wbcu)); height: calc(13 * var(--wbcu)); fill: currentColor; }

@@ -74,6 +74,7 @@ import { surfaceY } from './wb-world.js';
 import { reach, artPoseAt } from './boss-script.js';
 import { band } from './arena-ground.js';
 import { cinemaAt, buildReplay, replayAt, replayLabel, megaZoom, cineFraming, frameToWorld } from './wb-cinema.js';
+import { showCard } from './wb-card.js';
 import { BOSSES, FUEL_MAX, FUEL_REFILL, FUEL_IDLE_MS, DRIVE_TICK_MS, DRIVE_STEP, BOSS_X, WB_H } from './wb-const.js';
 import { simulateShot, WEAPON_BY_ID, TANK_R, AIM_MIN, AIM_MAX } from '../game-core.js';
 
@@ -288,7 +289,8 @@ export function mount(host) {
   // The cinema's hooks: boss(serverNow) -> {target, trip} | null in place of
   // the cinema's own boss framing; zoom(zBase) -> the form's fight zoom in
   // place of the mega form's approved one; letterbox(ctx, vw, vh, serverNow)
-  // drawn last; card(f) called once when the score card is due (task C16's).
+  // drawn last; card(f) called once when the score card is due, in place of
+  // the score card itself (task C16, wb-card.js).
   // The cinema itself (task C15, wb-cinema.js) runs whenever a hook is empty;
   // the suites fill boss and zoom to drive the camera directly.
   const cinema = { boss: null, zoom: null, letterbox: null, card: null };
@@ -355,7 +357,7 @@ export function mount(host) {
     if (!F) return;
     const D = F;
     F = null;
-    for (const fn of [() => D.renderer.release(), () => D.shells.clear(), () => D.hud.unmount(), () => host.dock.leave()]) {
+    for (const fn of [() => { if (D.card) D.card.close(); }, () => D.renderer.release(), () => D.shells.clear(), () => D.hud.unmount(), () => host.dock.leave()]) {
       try { fn(); } catch (e) { report('wb teardown', e); }
     }
     clearTimeout(drive.timer); drive.timer = null; drive.want = drive.sent = 0; drive.at = -Infinity;
@@ -398,6 +400,7 @@ export function mount(host) {
       weapon: 'cannon', weapons: weaponsOf(f), ammoKey: JSON.stringify(f.me.ammo || {}),
       fireWait: null, fire: null, fireShown: { label: null, disabled: null },
       first: true, reframe: null, notice: null, resumeAt: null, drawnAt: null, cine: newCine(),
+      card: null, moved: false, endSeen: false,
     };
     D.renderer = createRenderer({
       host, fight: f, world: f.world, shells, camera: cam, detail: () => D.level, sprites,
@@ -433,6 +436,17 @@ export function mount(host) {
     D.notice = null; D.resumeAt = null;
     D.reframe = 'respawn';
     ammoChanged(D);
+    endedNow(D);
+  }
+
+  // The end has the screen (Review Focus 5): the Leave question closes the
+  // moment the end is known (its frame, or a resume snap in the ending), and
+  // sends nothing. The destroyed countdown, the first-time card and the menu
+  // are the HUD's, and go with its stage when the cinema starts.
+  function endedNow(D) {
+    if (D.endSeen || !endKind(D.f)) return;
+    D.endSeen = true;
+    try { host.screen.closeAsk(); } catch (e) { report('wb end', e); }
   }
 
   function snapIn(m, at) {
@@ -524,9 +538,14 @@ export function mount(host) {
         D.pred.fuelIs(m.fuel, at);
         ammoChanged(D);
         break;
+      case 'end': endedNow(D); break;
       default: break;
     }
     D.renderer.onFrame(m);
+    // the card already up takes an end or your numbers that came after it
+    if (D.card && (m.op === 'end' || m.op === 'endYou')) {
+      try { D.card.update(m.op === 'end' ? { end: f.end } : { endYou: f.endYou }); } catch (e) { report('wb card', e); }
+    }
     if (b.mega !== was.mega) D.reframe = 'form';
     else if (b.phase !== was.phase) D.reframe = 'phase';
     else if (b.size !== was.size) D.reframe = 'size';
@@ -604,8 +623,35 @@ export function mount(host) {
     if (C.card && !ci.carded) {
       ci.carded = true;
       if (typeof cinema.card === 'function') { try { cinema.card(f); } catch (e) { report('wb card', e); } }
+      else openCard(D, sNow);
     }
     return C;
+  }
+
+  // ---- the score card (task C16, wb-card.js) ---------------------------------------------------
+  // Up when the cinema says it is due, over the boss's last framing, with the
+  // end frames that have come (endYou may follow it; fightFrame hands it on).
+  // Its one button leaves the fight, with no leave frame (the fight is over):
+  // home, or back to a match held for you, which app.js's leaveFight resumes
+  // from cc_resume; the button's words read the same record. A card that
+  // cannot be built leaves at once rather than strand you in the cinema's
+  // last frame with no way out.
+  function heldMatch() {
+    try { const r = JSON.parse(localStorage.getItem('cc_resume') || 'null'); return !!(r && r.code && r.token); } catch { return false; }
+  }
+  function openCard(D, sNow) {
+    const f = D.f, e = f.end || f.boss.script.records.end;
+    if (D.card || !e) return;
+    try {
+      D.card = showCard(host, {
+        fight: f, end: f.end || { kind: e.kind, at: e.at, fb: null, card: null }, endYou: f.endYou, held: heldMatch(), serverNow: sNow,
+        onDone: () => { if (F === D) leaveFight('card'); },
+      });
+    } catch (err) {
+      D.card = null;
+      report('wb card', err);
+      setTimeout(() => { if (F === D) leaveFight('card'); }, 0);
+    }
   }
 
   // The finale's or the escape's framing of the boss (C8's bossFraming with
@@ -666,6 +712,7 @@ export function mount(host) {
     try { R = reach(f.bossId, b01(f.boss.phase), f.boss.size, f.boss.mega); } catch { R = null; }
     const rd = !host.motionOk();
     const C = cineStep(D, sNow, rd);
+    if (D.card) D.card.tick(sNow);
     // After the merge the fight is framed at the mega form's approved zoom
     // (wb-cinema.js megaZoom x z_base; framing keeps it above Z_FIGHT_MIN).
     const b = f.boss, megaOn = b.megaAt !== null && finite(b.megaAt) && sNow >= b.megaAt;
@@ -743,16 +790,21 @@ export function mount(host) {
             aimLater();
             break;
           case 'pinch': {
+            D.moved = true;
             const x = D.pred.x, g = surfaceY(D.f.world, x);
             pinch(D.cam, a.scale, x, finite(g) ? g - TANK_R : D.cam.cy);
             break;
           }
-          case 'pan': if (finite(a.dx) && a.dx !== 0) pan(D.cam, a.dx); break;
+          case 'pan': D.moved = true; if (finite(a.dx) && a.dx !== 0) pan(D.cam, a.dx); break;
           // all fingers up: the view stays where you left it (wb-camera's
           // hold); your driving or the end of your next follow lets it go.
           // In the cinema a tap skips the replay to the finale and the
-          // finale to the score card, for you alone.
+          // finale to the score card, for you alone; fingers lifted from a
+          // pinch or a pan (one held when the end came) were not a tap.
           case 'up': {
+            const moved = D.moved;
+            D.moved = false;
+            if (moved) break;
             const s = toServer(c), C = cinemaAt(D.f, s, !host.motionOk(), D.cine.skip);
             if (C.kind === 'replay') D.cine.skip.finaleAt = s;
             else if (C.kind === 'finale') D.cine.skip.cardAt = s;
@@ -789,9 +841,12 @@ export function mount(host) {
         return true;
       } catch (e) { report('wb fire', e); return false; }
     },
+    // Leave asks first, and only while the fight lasts: after the end the
+    // score card's button is the way out, and no leave frame is sent.
     leave() {
-      if (!F) return;
+      if (!F || endKind(F.f)) return;
       host.screen.askLeave({ title: TEXT.leaveTitle, line: TEXT.leaveLine, yes: TEXT.leaveYes, no: TEXT.leaveNo }, () => {
+        if (!F || endKind(F.f)) return;
         host.send({ type: 'wb', op: 'leave' });
         leaveFight('leave');
       });
