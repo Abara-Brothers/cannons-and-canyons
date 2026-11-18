@@ -2872,7 +2872,9 @@ async function enableTurnPings() {
     // follow the player to their next match (ISSUE-003). Without cloud the
     // token is null and the sub still works the old in-memory way.
     const token = window.Cloud && Cloud.enabled() ? await Cloud.token(true) : null;
-    sendMsg({ type: 'pushSub', sub: sub.toJSON(), token });
+    // Nudges on, World Boss alerts as the row has them (task C19).
+    pushKeyHeld = { endpoint: sub.endpoint };
+    sendMsg({ type: 'pushSub', sub: sub.toJSON(), token, ...pushFields('nudges') });
   } catch {
     showToast('Could not enable nudges here');
   }
@@ -2935,10 +2937,12 @@ async function enableNativePings() {
       const token = t && t.value;
       if (!token) return;
       const auth = window.Cloud && Cloud.enabled() ? await Cloud.token(true) : null;
+      pushKeyHeld = { token };
       sendMsg({
         type: 'pushSub',
         sub: { platform: cap.getPlatform && cap.getPlatform() === 'ios' ? 'ios' : 'android', token },
         token: auth,
+        ...pushFields('nudges'),
       });
     });
     Push.addListener('registrationError', () => showToast('Could not enable nudges here'));
@@ -2972,6 +2976,232 @@ async function enableNativePings() {
 // Those stay behind the Nudges button, where the player asked for them.
 function listenForPushTaps(Push) {
   Push.addListener('pushNotificationActionPerformed', (a) => onPushTap(a && a.notification && a.notification.data && a.notification.data.url));
+}
+
+// ---- The two switches: Nudges and World Boss alerts (World Boss spec 8; task C19) ----
+// WHY THIS EXISTS. From build 10 one device can hold two kinds of push on its
+// one push_subscriptions row: Nudges (your turn, and squad invites from
+// friends) and World Boss alerts, with Quiet at night and the phone's time zone
+// beside them. The browser's notification permission cannot say which kinds a
+// device has, so the switches in Bay controls and the bell on home's timer
+// show what the SERVER has stored for this device, read back with pushPrefs
+// (server/push-prefs.js), and change it with pushPrefs too. window.CC_PUSH is
+// that read: no row, both off and Quiet at night on (what a new subscription
+// starts with) until the first answer. bay.js draws from it and repaints on
+// cc:push.
+//
+// WHAT IT MUST NEVER DO. A World Boss opt-in must never start turn nudges, and
+// a Nudges opt-in must never start World Boss alerts: a pushSub states BOTH
+// kinds (the server stores exactly what it is given), so the path the player
+// took turns its own kind on and passes the other as the row has it. And the
+// device's key (its push endpoint, or its native token) is held in memory
+// only, never stored on the device.
+//
+// BEFORE THE MIGRATION (spec 7.6) the server answers every pushPrefs with
+// 'unavailable' and stores per-kind nothing; every push read and write is as
+// today. The World Boss controls are hidden then (wb state says on: false),
+// and the Nudges row goes back to today's reading, the browser's permission
+// (CC_PUSH.legacy), and today's tap, which asks again: there is no way to turn
+// nudges off before the columns exist.
+window.CC_PUSH = { row: false, nudges: false, wb: false, quiet: true, tz: null };
+let pushKeyHeld = null;       // {endpoint} on the web, {token} in the app
+let pushTzSent = null;        // the last zone sent, so a zone the server would not store goes once
+const pushAsked = [];         // pushPrefs frames in flight, oldest first: {ws, before}
+let pushReadSent = false;     // the launch read-back, once a page
+let wbAsking = false;         // the World Boss path is waiting for its wbPushOk
+const phoneTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch { return null; } };
+const pushRepaint = () => document.dispatchEvent(new Event('cc:push'));
+const nativePush = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.PushNotifications) || null;
+const WB_ALERTS_NEED = 'Alerts need the app or the installed web app on this device';
+const WB_ALERTS_REFUSED = 'Notifications are off for this app. You can allow them in your phone\'s Settings.';
+const WB_ALERTS_FAILED = 'Could not turn on World Boss alerts here.';
+
+// What a pushSub says this device's row holds (spec 8.2): the path taken turns
+// its own kind on, the other stays as the row has it, and a device with no
+// row yet starts with Quiet at night on.
+function pushFields(kind) {
+  const P = window.CC_PUSH;
+  return {
+    kinds: { nudges: kind === 'nudges' ? true : P.nudges === true, wb: kind === 'wb' ? true : P.wb === true },
+    tz: phoneTz(),
+    quiet: P.row ? P.quiet !== false : true,
+  };
+}
+
+// The app's push token. register() hands it back on an event, so the listener
+// goes on first; removeAllListeners() takes boot's tap listener with it, so it
+// goes back on through the one function that adds it (listenForPushTaps).
+// Resolves null on an error, or when no token comes within 15 s.
+function nativeToken(Push) {
+  return new Promise((done) => {
+    let over = false;
+    const end = (v) => { if (!over) { over = true; clearTimeout(tm); done(v); } };
+    const tm = setTimeout(() => end(null), 15000);
+    Promise.resolve(Push.removeAllListeners()).then(() => {
+      Push.addListener('registration', (t) => end(t && typeof t.value === 'string' && t.value ? t.value : null));
+      Push.addListener('registrationError', () => end(null));
+      listenForPushTaps(Push);
+      return Push.register();
+    }).catch(() => end(null));
+  });
+}
+
+// This device's key for pushPrefs, or null when it has none: the web's
+// current subscription endpoint, or (in the app, only when permission is
+// already granted: never a prompt) the token register() hands back.
+async function pushKey() {
+  if (pushKeyHeld) return pushKeyHeld;
+  try {
+    if (IS_NATIVE) {
+      const Push = nativePush();
+      if (!Push) return null;
+      const perm = await Push.checkPermissions();
+      if (!perm || perm.receive !== 'granted') return null;
+      const token = await nativeToken(Push);
+      if (token) pushKeyHeld = { token };
+      return pushKeyHeld;
+    }
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return null;
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
+    if (sub && sub.endpoint) pushKeyHeld = { endpoint: sub.endpoint };
+    return pushKeyHeld;
+  } catch {
+    return null;
+  }
+}
+
+// One pushPrefs frame: a read (no change) or a change. `before` is what a
+// change replaced on CC_PUSH, put back if the server refuses it. -> sent?
+async function pushPrefsSend(change, before) {
+  const key = await pushKey();
+  if (!key || !S.ws || S.ws.readyState !== 1) return false;
+  pushAsked.push({ ws: S.ws, before: before || null });
+  sendMsg({ type: 'pushPrefs', ...key, ...change });
+  return true;
+}
+// Read the row back (opening Bay controls; at launch while the World Boss is on).
+function pushRead() { return pushPrefsSend({}); }
+// A switch: shown at once, sent, and put back if it could not be sent.
+async function pushSwitch(change) {
+  const before = {};
+  for (const k of Object.keys(change)) before[k] = window.CC_PUSH[k];
+  window.CC_PUSH = { ...window.CC_PUSH, ...change };
+  pushRepaint();
+  const sent = await pushPrefsSend(change, before);
+  if (!sent) { window.CC_PUSH = { ...window.CC_PUSH, ...before }; pushRepaint(); }
+  return sent;
+}
+function wbAlertsOff() { return pushSwitch({ wb: false }); }
+function wbQuietSet(on) { return pushSwitch({ quiet: on === true }); }
+function nudgesOff() { return pushSwitch({ nudges: false }); }
+
+// The server's answer. The server answers one socket's frames one at a time,
+// in order, so the oldest frame this socket has in flight is the one answered
+// (frames from a socket that has since closed are never answered: dropped).
+function pushPrefsAnswer(m) {
+  while (pushAsked.length && pushAsked[0].ws !== S.ws) pushAsked.shift();
+  const ask = pushAsked.shift() || null;
+  if (m.error) {
+    if (ask && ask.before) window.CC_PUSH = { ...window.CC_PUSH, ...ask.before };
+    else if (m.error === 'unavailable' && !window.CC_PUSH.row) {
+      let granted = false;
+      try { granted = !IS_NATIVE && 'Notification' in window && Notification.permission === 'granted'; } catch {}
+      window.CC_PUSH = { ...window.CC_PUSH, nudges: granted, legacy: true };
+    }
+    pushRepaint();
+    return;
+  }
+  window.CC_PUSH = { row: m.row === true, nudges: m.nudges === true, wb: m.wb === true, quiet: m.quiet !== false, tz: typeof m.tz === 'string' ? m.tz : null };
+  pushRepaint();
+  pushTzCheck();
+}
+
+// QUIET HOURS FOLLOW A PLAYER WHO TRAVELS (spec 8.2, 8.5): when the phone's
+// zone is not the one the row holds, the row is told, at launch (the read-back
+// answer) and whenever the page or the app comes back to the front. Once per
+// zone: a zone the server will not store (it keeps null) is not sent again.
+function pushTzCheck() {
+  const P = window.CC_PUSH, tz = phoneTz();
+  if (!P.row || !tz || tz === P.tz || tz === pushTzSent) return;
+  const was = pushTzSent;
+  pushTzSent = tz;
+  pushPrefsSend({ tz }).then((sent) => { if (!sent && pushTzSent === tz) pushTzSent = was; });
+}
+// The app's web view fires visibilitychange when the app comes back to the
+// front (as resyncOnReturn relies on), and the shell's document 'resume'. No
+// plugin listener: boot asks the App plugin for appUrlOpen alone.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pushTzCheck(); });
+document.addEventListener('resume', () => pushTzCheck());
+
+// The launch read-back: the first state frame that says the World Boss is on.
+function pushReadAtLaunch() {
+  if (pushReadSent) return;
+  pushReadSent = true;
+  pushRead();
+}
+
+// TURNING WORLD BOSS ALERTS ON (spec 8.3 steps 3-5), from the sheet's Turn on
+// only (bay.js), never on its own: the system prompt, then the subscription,
+// then pushSub; wbPushOk turns the switch on and says so. -> started?
+async function wbAlertsOn() {
+  wbAsking = false;
+  // The subscription goes over the socket: with none, say so before the
+  // system prompt rather than after it.
+  if (!S.ws || S.ws.readyState !== 1) { showToast(WB_ALERTS_FAILED, true); return false; }
+  try {
+    if (IS_NATIVE) return await wbAlertsOnNative();
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) { showToast(WB_ALERTS_NEED, true); return false; }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { showToast(WB_ALERTS_REFUSED, true); return false; }
+    // `ready` never settles on a page whose worker did not register.
+    const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((r) => setTimeout(() => r(null), 10000))]);
+    if (!reg || !reg.pushManager) { showToast(WB_ALERTS_NEED, true); return false; }
+    const res = await fetch(apiUrl('/push/key'));
+    const { key } = await res.json();
+    if (!key) { showToast(WB_ALERTS_FAILED, true); return false; }
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToU8(key) });
+    pushKeyHeld = { endpoint: sub.endpoint };
+    // As the Nudges path does: an account (a guest's, made here if needed) is
+    // what lets the row outlive the room and the deploy.
+    const token = window.Cloud && Cloud.enabled() ? await Cloud.token(true) : null;
+    wbAsking = true;
+    sendMsg({ type: 'pushSub', sub: sub.toJSON(), token, ...pushFields('wb') });
+    return true;
+  } catch {
+    showToast(WB_ALERTS_FAILED, true);
+    return false;
+  }
+}
+async function wbAlertsOnNative() {
+  const cap = window.Capacitor, Push = nativePush();
+  if (!Push) { showToast(WB_ALERTS_NEED, true); return false; }
+  let perm = await Push.checkPermissions();
+  if (perm.receive === 'prompt' || perm.receive === 'prompt-with-rationale') perm = await Push.requestPermissions();
+  if (perm.receive !== 'granted') { showToast(WB_ALERTS_REFUSED, true); return false; }
+  const token = await nativeToken(Push);
+  if (!token) { showToast(WB_ALERTS_FAILED, true); return false; }
+  pushKeyHeld = { token };
+  const auth = window.Cloud && Cloud.enabled() ? await Cloud.token(true) : null;
+  wbAsking = true;
+  sendMsg({ type: 'pushSub', sub: { platform: cap.getPlatform && cap.getPlatform() === 'ios' ? 'ios' : 'android', token }, token: auth, ...pushFields('wb') });
+  return true;
+}
+// wbPushOk: the server stored World Boss alerts for this device. The switch
+// and the bell turn on; the toast (spec 8.3) is for the player who asked
+// through the World Boss path, not for a Nudges opt-in that kept them on.
+function wbPushOk() {
+  window.CC_PUSH = { ...window.CC_PUSH, row: true, wb: true };
+  pushRepaint();
+  const asked = wbAsking;
+  wbAsking = false;
+  return asked;
+}
+// pushOk: the server took this device's nudges.
+function pushOkSeen() {
+  window.CC_PUSH = { ...window.CC_PUSH, row: true, nudges: true };
+  pushRepaint();
 }
 
 let pendingIntent = null;
@@ -3471,6 +3701,9 @@ function wbFrame(m) {
     case 'state':
       window.CC_WB = { on: m.on, next: m.next, live: m.live, dev: m.dev, offset: m.now - Date.now(), at: Date.now() };
       document.dispatchEvent(new Event('cc:wb'));
+      // The bell and the World Boss rows show this device's row (task C19):
+      // read back once a launch, the first time the World Boss is on.
+      if (m.on === true) pushReadAtLaunch();
       wbPreload();
       // In a match: the banner, once a live event (task C18). On the game-over
       // overlay: its Join button. An alert's tap that waited for this frame
@@ -4031,7 +4264,9 @@ function handle(m) {
       buildWeaponStrip(); updateDock();
       showToast('LOADOUTS LOCKED — BATTLE ON');
       break;
-    case 'pushOk': showToast('Nudges on: your turn, and squad invites from friends.'); break;
+    case 'pushOk': showToast('Nudges on: your turn, and squad invites from friends.'); pushOkSeen(); break;
+    case 'wbPushOk': if (wbPushOk()) showToast('World Boss alerts on: 5 minutes before each World Boss, and when one turns MEGA.', true); break;
+    case 'pushPrefs': pushPrefsAnswer(m); break;
     case 'crateTaken': deferHp(() => applyCrateTaken(m)); break;
     case 'crates':      // post-shot re-settle: survivors follow the new ground
       deferHp(() => {

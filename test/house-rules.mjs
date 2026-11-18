@@ -1626,19 +1626,33 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
 // Services), which the page left out (B4). Comments are blanked first, as in
 // rule 16: a commented-out sentence tells a reader nothing. Every run of white
 // space is read as one space, so a sentence the page wraps still matches.
+// WORLD BOSS ALERTS (spec 8.3, 9.3; task C19) are a second kind of alert on
+// the same subscription, asked for in their own words: the Bay controls row
+// and the Quiet at night row under it say when they alert, the toast that
+// confirms them says the same, and the sheet that asks first (bay.js, with
+// app.js read as well, wherever it lives) says what is sent and that Quiet at
+// night is on. An apostrophe in the sheet may be written ', \', &rsquo; or a
+// typographic right quote.
 {
   const flat = (rel) => read(rel).replace(/<!--[\s\S]*?-->/g, ' ').replace(/\s+/g, ' ');
   const privacy = flat('public/privacy.html'), store = flat('store/STORE_LISTING.md');
+  const bay = flat('public/bay.js'), app = flat('public/app.js'), appBay = app + ' ' + bay;
+  const said = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "(?:'|\\\\'|&rsquo;|\u2019)"));
   const MUST = [
     ['public/privacy.html', privacy, /<tr><td>Push subscription[^<]*<\/td><td>[^<]*squad invites from friends/, 'its data table says a push subscription also delivers squad invites from friends'],
     ['public/privacy.html', privacy, /Notifications \(your turn, and squad invites from friends\): your consent/, 'its legal bases name both purposes under consent'],
     ['public/privacy.html', privacy, /<h2>Notifications<\/h2>/, 'its section is "Notifications", not "Turn notifications"'],
     ['public/privacy.html', privacy, /Microsoft[^<]*Windows Push Notification Services[^<]*Edge/, 'it names Microsoft (Windows Push Notification Services, for Edge) among the push operators'],
-    ['public/bay.js', flat('public/bay.js'), /\['notify', 'Nudges', notifyHidden \? '[^']*' : 'Your turn, and squad invites from friends'/, 'the Bay controls row that turns nudges on names both purposes'],
+    ['public/bay.js', bay, /\['notify', 'Nudges', notifyHidden \? '[^']*' : 'Your turn, and squad invites from friends'/, 'the Bay controls row that turns nudges on names both purposes'],
     ['public/app.js', flat('public/app.js'), /case 'pushOk': showToast\('Nudges on: your turn, and squad invites from friends\.'\)/, 'the toast that confirms the opt-in names both purposes'],
     ['public/index.html', flat('public/index.html'), /Nudge me for my turn and squad invites/, 'the legacy opt-in button names both purposes'],
     ['store/STORE_LISTING.md', store, /opt-in nudges for your turn and for squad invites from friends/, 'the store declaration names squad invites from friends'],
     ['store/STORE_LISTING.md', store, /Apple\/Google\/Microsoft\/Mozilla push services/, 'the store processors list names Microsoft'],
+    ['public/bay.js', bay, /'World Boss alerts',[^\n]{0,80}'5 minutes before each World Boss, and when one turns MEGA'/, 'the World Boss alerts row says when it alerts'],
+    ['public/bay.js', bay, /'Quiet at night \(22:00-08:00\)',[^\n]{0,80}'No World Boss alerts from 22:00 to 08:00 your time'/, 'the Quiet at night row says its hours'],
+    ['public/app.js', app, /'wbPushOk'[\s\S]{0,200}?World Boss alerts on: 5 minutes before each World Boss, and when one turns MEGA\./, 'the toast that confirms World Boss alerts says when they come'],
+    ['public/app.js + public/bay.js', appBay, said('Get a phone alert 5 minutes before each day\'s World Boss, and once a day if one turns MEGA while you\'re not in the fight. You can turn this off any time in Bay controls.'), 'the sheet that asks first says what is sent and how to turn it off'],
+    ['public/app.js + public/bay.js', appBay, said('Quiet at night is on: no alerts from 22:00 to 08:00 your time.'), 'the sheet says Quiet at night is on'],
   ];
   const missing = MUST.filter(([, src, re]) => !re.test(src));
   // And no sentence still gives the subscription ONE purpose.
@@ -1652,7 +1666,7 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     fail('a nudge is described as turns only, or a push operator is missing:\n      '
       + missing.map(([rel, , , why]) => `${rel}: ${why}`).concat(STALE.map(([rel, , re]) => `${rel} still says ${re}`)).join('\n      '));
   } else {
-    ok(`every place that asks for or describes the nudge consent names turns AND squad invites from friends (${MUST.length} checks), and the policy names Microsoft for Edge`);
+    ok(`every place that asks for or describes the nudge consent names turns AND squad invites from friends, and the policy names Microsoft for Edge; World Boss alerts say when they come where they are asked for (${MUST.length} checks)`);
   }
 }
 

@@ -762,9 +762,13 @@ if (want('c20')) {
             iw: innerWidth, ih: innerHeight };
         })()`);
         const V = v.name, e = 0.6;
-        assert.equal(g.rows.length, 12, V + ': the row count changed (' + g.rows.length + ')');
-        // Inside the 932 x 430u frame, which is the page: the seventh row of the
-        // left column ends at 424u (the body's top is 60u on this screen).
+        // 13: with the World Boss on, World Boss alerts joins the toggles
+        // (task C19), and Arena detail and Privacy policy sit at the foot of
+        // the right column, which ends at 424u, as the left column's seventh
+        // row did before (block c19 holds every row with alerts on).
+        assert.equal(g.rows.length, 13, V + ': the row count changed (' + g.rows.length + ')');
+        // Inside the 932 x 430u frame, which is the page (the body's top is
+        // 60u on this screen).
         for (const r of g.rows) assert.ok(r.t >= g.stage.t - e && r.b <= g.stage.b + e && r.l >= g.stage.l - e && r.r <= g.stage.r + e, V + ': a row is outside the page ' + JSON.stringify([r, g.stage]));
         assert.ok(Math.max(...g.cols[0].map((c) => c.b)) <= g.stage.t + 428 * g.u, V + ': the left column ends past 428u');
         for (const col of g.cols) col.forEach((c, i) => { if (i) assert.ok(c.t >= col[i - 1].b - e, V + ': rows overlap'); });
@@ -3419,6 +3423,433 @@ if (want('c18')) {
     });
 
     await t('c18 no page errors', () => { assert.deepEqual(cdp.errors, []); });
+  } finally {
+    cdp.close(); srv.stop();
+  }
+}
+
+// ---- c19: alerts, the two switches and Quiet at night ----------------------------
+// WHY C19 EXISTS. From build 10 one device's push subscription carries two
+// kinds of alert, Nudges and World Boss alerts, with Quiet at night beside
+// them (spec 8). The failures this block pins would each be invisible until a
+// player noticed: a World Boss opt-in that quietly turns turn nudges on (or
+// off), a switch that shows the browser's permission instead of what the
+// server stores for this device, a permission prompt before the player has
+// read what it is for, a switch that cannot turn alerts off, quiet hours that
+// stay in the zone the player left, and Bay controls running off a small
+// screen once the new rows are in. The browser's push machinery
+// (Notification, the service worker's PushManager) and the app's push plugin
+// are stubs installed before any page script; the socket is the recorder, and
+// the server's answers are frames handed to the page's own handle().
+if (want('c19')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  const ENDPOINT = 'https://push.invalid/c19-device';
+  const WEB_PUSH = `(() => {
+    window.__perm = { now: 'default', answer: 'granted', asks: 0 };
+    const N = function Notification() {};
+    Object.defineProperty(N, 'permission', { get: () => window.__perm.now });
+    N.requestPermission = () => { window.__perm.asks++; window.__perm.now = window.__perm.answer; return Promise.resolve(window.__perm.answer); };
+    Object.defineProperty(window, 'Notification', { value: N, configurable: true, writable: true });
+    window.__push = { sub: null, made: 0 };
+    const mk = () => ({ endpoint: ${JSON.stringify(ENDPOINT)}, toJSON() { return { endpoint: this.endpoint, expirationTime: null, keys: { p256dh: 'c19-p256dh', auth: 'c19-auth' } }; } });
+    const pushManager = { getSubscription: () => Promise.resolve(window.__push.sub), subscribe: () => { window.__push.made++; window.__push.sub = mk(); return Promise.resolve(window.__push.sub); } };
+    const reg = { pushManager, scope: location.origin + '/' };
+    const sw = navigator.serviceWorker;
+    Object.defineProperty(sw, 'ready', { value: Promise.resolve(reg), configurable: true });
+    sw.getRegistration = () => Promise.resolve(reg);
+    sw.register = () => Promise.resolve(reg);
+    window.__PushManager = window.PushManager;
+  })();`;
+  // The app (getPlatform 'android'), as test/deeplink.mjs builds it: CC_SERVER
+  // pinned null so config.js cannot aim the socket at the production host, and
+  // any socket or fetch to that host refused. The plugin answers
+  // checkPermissions with __cap.perm, requestPermissions with __cap.answer,
+  // and register() with the token on its 'registration' event, async.
+  const NATIVE = `(() => {
+    Object.defineProperty(window, 'CC_SERVER', { get: () => null, set: () => {}, configurable: false });
+    const PROD = 'tanks.abarabrothers.com';
+    const RealWS = window.WebSocket;
+    const G = function (url, p) { if (String(url).indexOf(PROD) !== -1) throw new Error('c19: refused a socket to production'); return new RealWS(url, p); };
+    G.prototype = RealWS.prototype; G.OPEN = RealWS.OPEN; G.CONNECTING = RealWS.CONNECTING; G.CLOSING = RealWS.CLOSING; G.CLOSED = RealWS.CLOSED;
+    window.WebSocket = G;
+    const realFetch = window.fetch.bind(window);
+    window.fetch = (i, o) => { const u = typeof i === 'string' ? i : String((i && i.url) || i); if (u.indexOf(PROD) !== -1) return Promise.reject(new TypeError('c19: refused a fetch to production')); return realFetch(i, o); };
+    window.__cap = { perm: 'granted', answer: 'granted', calls: [], token: 'c19-native-token' };
+    const live = new Map();
+    const Push = {
+      addListener(ev, cb) { __cap.calls.push('addListener:' + ev); if (!live.has(ev)) live.set(ev, []); live.get(ev).push(cb); return { remove: async () => {} }; },
+      removeAllListeners: async () => { __cap.calls.push('removeAllListeners'); live.clear(); },
+      checkPermissions: async () => { __cap.calls.push('checkPermissions'); return { receive: __cap.perm }; },
+      requestPermissions: async () => { __cap.calls.push('requestPermissions'); __cap.perm = __cap.answer; return { receive: __cap.answer }; },
+      register: async () => { __cap.calls.push('register'); setTimeout(() => (live.get('registration') || []).forEach((cb) => cb({ value: __cap.token })), 0); },
+    };
+    window.Capacitor = { getPlatform: () => 'android', isNativePlatform: () => true, Plugins: { PushNotifications: Push } };
+  })();`;
+  const TOASTS = `(() => { window.__toasts = []; new MutationObserver((ms) => { for (const m of ms) for (const nd of m.addedNodes) if (nd.classList && nd.classList.contains('toast-item')) window.__toasts.push(nd.textContent); }).observe($('toast'), { childList: true }); return true; })()`;
+  const TEXT = 'Get a phone alert 5 minutes before each day\'s World Boss, and once a day if one turns MEGA while you\'re not in the fight. You can turn this off any time in Bay controls.';
+  const QUIET_LINE = 'Quiet at night is on: no alerts from 22:00 to 08:00 your time.';
+  const ON = 'World Boss alerts on: 5 minutes before each World Boss, and when one turns MEGA.';
+  const OFF = 'World Boss alerts off.';
+  const REFUSED = 'Notifications are off for this app. You can allow them in your phone\'s Settings.';
+  const NEED = 'Alerts need the app or the installed web app on this device';
+  const WB_ROW = ['wbAlerts', 'World Boss alerts', '5 minutes before each World Boss, and when one turns MEGA'];
+  const QUIET_ROW = ['wbQuiet', 'Quiet at night (22:00-08:00)', 'No World Boss alerts from 22:00 to 08:00 your time'];
+  const NUDGES_ROW = ['notify', 'Nudges', 'Your turn, and squad invites from friends'];
+  const STATE = (extra = {}) => ({ type: 'wb', op: 'state', on: true, next: Date.now() + 2 * 3600e3, live: null, dev: null, now: Date.now(), ...extra });
+  let TZ = null;
+  const ROW = (o = {}) => ({ type: 'pushPrefs', row: true, nudges: false, wb: false, quiet: true, tz: TZ, ...o });
+  const sent = (type) => cdp.ev(`JSON.parse(JSON.stringify(window.__tx.filter((f) => f.type === ${JSON.stringify(type)})))`);
+  const clearTx = () => cdp.ev('(window.__tx.length = 0, true)');
+  const waitSent = async (type, what, n = 1) => {
+    if (!(await cdp.until(`window.__tx.filter((f) => f.type === ${JSON.stringify(type)}).length >= ${n}`, 8000, 50))) throw new Error(what + ': no ' + type + ' was sent');
+    const a = await sent(type); return a[a.length - 1];
+  };
+  const waitToast = async (text) => { if (!(await cdp.until(`window.__toasts.includes(${JSON.stringify(text)})`, 8000, 50))) throw new Error('no toast "' + text + '": ' + JSON.stringify(await cdp.ev('window.__toasts'))); };
+  const click = (sel) => cdp.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('no element ' + ${JSON.stringify(sel)}); e.click(); return true; })()`);
+  const TIMER = '#bay .wbslot .wbt[data-wbt]:not(.hidden)';
+  const home = async () => {
+    await cdp.ev(`(Bay.show('home'), true)`);
+    if (!(await cdp.until(`!!document.querySelector(${JSON.stringify(TIMER)}) && !!document.querySelector(${JSON.stringify(TIMER + ' .bell')})`, 6000))) throw new Error('no countdown on home');
+  };
+  const bell = () => cdp.ev(`(() => { const b = document.querySelector(${JSON.stringify(TIMER)}); return { on: b.querySelector('.bell').classList.contains('on'), pressed: b.getAttribute('aria-pressed') }; })()`);
+  const SHEET = `(() => { const s = document.querySelector('.wba'); if (!s || s.hidden) return null;
+    return { title: s.querySelector('.wba-t').textContent, text: [...s.querySelectorAll('p')].map((p) => p.textContent), buttons: [...s.querySelectorAll('button')].map((b) => b.textContent),
+      role: s.getAttribute('role'), modal: s.getAttribute('aria-modal'), focus: document.activeElement && document.activeElement.textContent, bayInert: $('bay').inert }; })()`;
+  const sheet = () => cdp.ev(SHEET);
+  const askOn = async () => { await click(TIMER); if (!(await sheet())) throw new Error('the bell opened no sheet'); await click('.wba [data-k=on]'); };
+  const rows = () => cdp.ev(`[...document.querySelectorAll('#bay .set .row')].map((r) => { const b = r.querySelector('[data-toggle]'); return b ? [b.dataset.toggle, r.querySelector('.rn2').textContent, r.querySelector('.rd').textContent, b.classList.contains('on'), b.disabled] : null; }).filter(Boolean)`);
+  const row = async (k) => (await rows()).find((r) => r[0] === k) || null;
+  const settings = () => cdp.ev(`(Bay.show('settings'), true)`);
+  try {
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: WEB_PUSH });
+    TZ = await cdp.ev('Intl.DateTimeFormat().resolvedOptions().timeZone');
+    await stubSocket(cdp);
+    await cdp.ev(TOASTS);
+
+    await t('c19 the bell asks first, with the exact words', async () => {
+      // Before any answer: no row, both off, Quiet at night on.
+      assert.deepEqual(await cdp.ev('JSON.parse(JSON.stringify(window.CC_PUSH))'), { row: false, nudges: false, wb: false, quiet: true, tz: null });
+      await inject(cdp, [STATE()]);
+      await home();
+      assert.deepEqual(await bell(), { on: false, pressed: 'false' }, 'the bell is filled before any alert is on');
+      await click(TIMER);
+      assert.deepEqual(await sheet(), { title: 'World Boss alerts', text: [TEXT, QUIET_LINE], buttons: ['Turn on', 'Not now'], role: 'dialog', modal: 'true', focus: 'Turn on', bayInert: true });
+      assert.equal(await cdp.ev('window.__perm.asks'), 0, 'the permission was asked for before Turn on');
+      await click('.wba [data-k=no]');
+      assert.equal(await sheet(), null, 'Not now left the sheet up');
+      assert.equal(await cdp.ev(`$('bay').inert`), false);
+      // Escape is Not now too, and a tap outside the box.
+      await click(TIMER);
+      await cdp.ev(`(document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })), true)`);
+      assert.equal(await sheet(), null, 'Escape left the sheet up');
+      await click(TIMER);
+      await click('.wba');
+      assert.equal(await sheet(), null, 'a tap outside left the sheet up');
+      await sleep(300);
+      assert.deepEqual(await sent('pushSub'), [], 'Not now subscribed');
+      assert.equal(await cdp.ev('window.__perm.asks'), 0, 'Not now asked for the permission');
+    });
+
+    await t('c19 turning World Boss alerts on', async () => {
+      await clearTx();
+      await askOn();
+      const f = await waitSent('pushSub', 'Turn on');
+      assert.equal(await cdp.ev('window.__perm.asks'), 1);
+      assert.deepEqual(f.kinds, { nudges: false, wb: true });
+      assert.equal(f.tz, TZ);
+      assert.equal(f.quiet, true);
+      assert.equal(f.sub.endpoint, ENDPOINT);
+      assert.equal(await cdp.ev('window.__push.made'), 1, 'no subscription was made');
+      assert.deepEqual(await bell(), { on: false, pressed: 'false' }, 'the bell filled before the server took it');
+      await inject(cdp, [{ type: 'wbPushOk' }]);
+      await waitToast(ON);
+      assert.deepEqual(await bell(), { on: true, pressed: 'true' }, 'the bell did not fill');
+      assert.equal(await cdp.ev(`getComputedStyle(document.querySelector(${JSON.stringify(TIMER + ' .bell .bb')})).fill`), 'url("#wbtBellLit")');
+      assert.equal(await cdp.ev(`!!document.querySelector('#wbtBellLit')`), true, 'the lit gradient is not in the page');
+      // It rings once (a swing from its hanger), then hangs still.
+      const swing = () => cdp.ev(`document.querySelector(${JSON.stringify(TIMER + ' .bell .bsw')}).getAttribute('transform')`);
+      await sleep(120);
+      assert.match(String(await swing()), /^rotate\(-?[0-9.]+ 12 2\.6\)$/, 'the bell did not ring');
+      await sleep(1100);
+      assert.equal(await swing(), null, 'the bell kept swinging');
+      // Under reduced motion it fills without ringing.
+      const motion = await cdp.ev('MOTION_OK');
+      try {
+        await cdp.ev('(MOTION_OK = false, true)');
+        await inject(cdp, [ROW({ wb: false })]);
+        await askOn();
+        await waitSent('pushSub', 'Turn on, calm', 2);
+        await inject(cdp, [{ type: 'wbPushOk' }]);
+        assert.deepEqual(await bell(), { on: true, pressed: 'true' });
+        for (let i = 0; i < 5; i++) { assert.equal(await swing(), null, 'the bell rang under reduced motion'); await sleep(60); }
+      } finally { await cdp.ev(`(MOTION_OK = ${JSON.stringify(motion)}, true)`); }
+      await settings();
+      assert.deepEqual(await row('wbAlerts'), [...WB_ROW, true, false]);
+    });
+
+    await t('c19 refusals', async () => {
+      await inject(cdp, [ROW({ row: false, tz: null })]);
+      await home();
+      assert.deepEqual(await bell(), { on: false, pressed: 'false' });
+      await cdp.ev(`(window.__perm.now = 'default', window.__perm.answer = 'denied', true)`);
+      await clearTx();
+      await askOn();
+      await waitToast(REFUSED);
+      assert.deepEqual(await sent('pushSub'), [], 'a refusal subscribed');
+      assert.deepEqual(await bell(), { on: false, pressed: 'false' }, 'the bell filled on a refusal');
+      // No Push on this browser: no prompt at all.
+      const asks = await cdp.ev('window.__perm.asks');
+      await cdp.ev(`(window.__perm.answer = 'granted', delete window.PushManager, true)`);
+      await askOn();
+      await waitToast(NEED);
+      assert.equal(await cdp.ev('window.__perm.asks'), asks, 'a browser without Push was prompted');
+      assert.deepEqual(await sent('pushSub'), []);
+      await cdp.ev(`(window.PushManager = window.__PushManager, true)`);
+      await settings();
+      assert.deepEqual(await row('wbAlerts'), [...WB_ROW, false, false], 'the switch did not stay off');
+    });
+
+    await t('c19 the switches show the server\'s row', async () => {
+      await home();
+      await clearTx();
+      await settings();
+      // Opening Bay controls reads this device's row back, by its endpoint.
+      assert.deepEqual(await waitSent('pushPrefs', 'opening Bay controls'), { type: 'pushPrefs', endpoint: ENDPOINT });
+      await inject(cdp, [ROW({ nudges: false, wb: true, quiet: false })]);
+      const r = await rows();
+      assert.deepEqual(r.find((x) => x[0] === 'notify'), [...NUDGES_ROW, false, false]);
+      assert.deepEqual(r.find((x) => x[0] === 'wbAlerts'), [...WB_ROW, true, false]);
+      assert.deepEqual(r.find((x) => x[0] === 'wbQuiet'), [...QUIET_ROW, false, false]);
+      // In that order, under Nudges.
+      assert.deepEqual(r.map((x) => x[0]).slice(-3), ['notify', 'wbAlerts', 'wbQuiet']);
+      await inject(cdp, [ROW({ nudges: true, wb: false })]);
+      assert.deepEqual(await row('notify'), [...NUDGES_ROW, true, false], 'Nudges does not show the row');
+      // The World Boss off (or its migration missing): both rows go.
+      await inject(cdp, [ROW({ nudges: false, wb: true }), STATE({ on: false, next: null })]);
+      assert.equal(await row('wbAlerts'), null, 'the World Boss alerts row stayed with the World Boss off');
+      assert.equal(await row('wbQuiet'), null, 'the Quiet at night row stayed with the World Boss off');
+      await inject(cdp, [STATE()]);
+      assert.deepEqual(await row('wbAlerts'), [...WB_ROW, true, false]);
+    });
+
+    await t('c19 Quiet at night is on by default and only shown while alerts are on', async () => {
+      await inject(cdp, [ROW({ wb: false })]);
+      assert.equal(await row('wbQuiet'), null, 'Quiet at night shows with alerts off');
+      const { quiet, ...noQuiet } = ROW({ wb: true });
+      await inject(cdp, [noQuiet]);
+      assert.deepEqual(await row('wbQuiet'), [...QUIET_ROW, true, false], 'Quiet at night is not on by default');
+      await clearTx();
+      await click('#bay [data-toggle=wbQuiet]');
+      assert.deepEqual(await waitSent('pushPrefs', 'Quiet at night off'), { type: 'pushPrefs', endpoint: ENDPOINT, quiet: false });
+      assert.deepEqual(await row('wbQuiet'), [...QUIET_ROW, false, false]);
+      await inject(cdp, [ROW({ wb: true, quiet: false })]);
+      await clearTx();
+      await click('#bay [data-toggle=wbQuiet]');
+      assert.deepEqual(await waitSent('pushPrefs', 'Quiet at night on'), { type: 'pushPrefs', endpoint: ENDPOINT, quiet: true });
+      await inject(cdp, [ROW({ wb: true, quiet: true })]);
+      // A refusal puts the switch back.
+      await clearTx();
+      await click('#bay [data-toggle=wbQuiet]');
+      await waitSent('pushPrefs', 'Quiet at night off again');
+      await inject(cdp, [{ type: 'pushPrefs', error: 'unavailable' }]);
+      assert.deepEqual(await row('wbQuiet'), [...QUIET_ROW, true, false], 'a refused change stayed on the switch');
+    });
+
+    await t('c19 turning things off', async () => {
+      await inject(cdp, [ROW({ nudges: true, wb: true })]);
+      await clearTx();
+      const t0 = await cdp.ev('window.__toasts.length');
+      await click('#bay [data-toggle=wbAlerts]');
+      assert.deepEqual(await waitSent('pushPrefs', 'the row off'), { type: 'pushPrefs', endpoint: ENDPOINT, wb: false });
+      assert.deepEqual(await row('wbAlerts'), [...WB_ROW, false, false]);
+      assert.equal(await row('wbQuiet'), null);
+      await inject(cdp, [ROW({ nudges: true, wb: false })]);
+      await sleep(200);
+      assert.deepEqual(await cdp.ev(`window.__toasts.slice(${t0})`), [], 'the row said something');
+      // From the bell: the same frame, and the toast.
+      await inject(cdp, [ROW({ nudges: true, wb: true })]);
+      await home();
+      assert.deepEqual(await bell(), { on: true, pressed: 'true' });
+      await clearTx();
+      await click(TIMER);
+      assert.deepEqual(await waitSent('pushPrefs', 'the bell off'), { type: 'pushPrefs', endpoint: ENDPOINT, wb: false });
+      await waitToast(OFF);
+      assert.equal(await sheet(), null, 'a tap on a filled bell asked');
+      assert.deepEqual(await bell(), { on: false, pressed: 'false' });
+      await inject(cdp, [ROW({ nudges: true, wb: false })]);
+      // Nudges off really is off.
+      await settings();
+      await inject(cdp, [ROW({ nudges: true, wb: false })]);
+      await clearTx();
+      await click('#bay [data-toggle=notify]');
+      assert.deepEqual(await waitSent('pushPrefs', 'Nudges off'), { type: 'pushPrefs', endpoint: ENDPOINT, nudges: false });
+      assert.deepEqual(await sent('pushSub'), [], 'Nudges off subscribed');
+      assert.deepEqual(await row('notify'), [...NUDGES_ROW, false, false]);
+      await inject(cdp, [{ type: 'pushPrefs', row: false, nudges: false, wb: false, quiet: true, tz: null }]);
+    });
+
+    await t('c19 before the migration, Nudges is today\'s switch', async () => {
+      // The server answers 'unavailable' while its columns are missing (spec
+      // 7.6): every push read and write is as today, so the row shows the
+      // browser's permission, and a tap asks again (there is no off yet).
+      await cdp.ev(`(window.__perm.now = 'granted', true)`);
+      await settings();
+      await inject(cdp, [{ type: 'pushPrefs', error: 'unavailable' }]);
+      assert.deepEqual(await row('notify'), [...NUDGES_ROW, true, false]);
+      await clearTx();
+      await click('#bay [data-toggle=notify]');
+      const f = await waitSent('pushSub', 'Nudges before the migration');
+      assert.deepEqual(f.kinds, { nudges: true, wb: false });
+      assert.deepEqual(await sent('pushPrefs'), [], 'a Nudges tap tried to turn them off before the migration');
+      await inject(cdp, [{ type: 'pushOk' }, { type: 'pushPrefs', row: false, nudges: false, wb: false, quiet: true, tz: null }]);
+      assert.deepEqual(await row('notify'), [...NUDGES_ROW, false, false]);
+    });
+
+    await t('c19 a World Boss opt-in never starts nudges', async () => {
+      await cdp.ev(`(window.__perm.now = 'granted', true)`);
+      for (const nudges of [true, false]) {
+        await inject(cdp, [ROW({ nudges, wb: false, quiet: false })]);
+        await home();
+        await clearTx();
+        await askOn();
+        const f = await waitSent('pushSub', 'Turn on, nudges ' + nudges);
+        assert.deepEqual(f.kinds, { nudges, wb: true });
+        // An existing row keeps its Quiet at night.
+        assert.equal(f.quiet, false);
+        await inject(cdp, [{ type: 'wbPushOk' }, ROW({ nudges, wb: true, quiet: false })]);
+      }
+      // And the Nudges opt-in leaves World Boss alerts as the row has them.
+      for (const wb of [true, false]) {
+        await settings();
+        await inject(cdp, [ROW({ nudges: false, wb })]);
+        await clearTx();
+        await click('#bay [data-toggle=notify]');
+        const f = await waitSent('pushSub', 'Nudges on, World Boss alerts ' + wb);
+        assert.deepEqual(f.kinds, { nudges: true, wb });
+        await inject(cdp, [{ type: 'pushOk' }]);
+      }
+    });
+
+    await t('c19 a changed time zone is sent', async () => {
+      await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/London' });
+      try {
+        assert.equal(await cdp.ev('Intl.DateTimeFormat().resolvedOptions().timeZone'), 'Europe/London');
+        await clearTx();
+        await inject(cdp, [ROW({ tz: 'Australia/Brisbane' })]);
+        assert.deepEqual(await waitSent('pushPrefs', 'a reply in another zone'), { type: 'pushPrefs', endpoint: ENDPOINT, tz: 'Europe/London' });
+        // Back to the front in the same zone: nothing more.
+        await cdp.ev(`(document.dispatchEvent(new Event('visibilitychange')), true)`);
+        await sleep(400);
+        assert.equal((await sent('pushPrefs')).length, 1, 'the same zone was sent again');
+        // The player flew: the next time the page is in front, the new zone goes.
+        await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
+        await cdp.ev(`(document.dispatchEvent(new Event('visibilitychange')), true)`);
+        assert.deepEqual(await waitSent('pushPrefs', 'the page back in a new zone', 2), { type: 'pushPrefs', endpoint: ENDPOINT, tz: 'Asia/Tokyo' });
+        await inject(cdp, [ROW({ tz: 'Asia/Tokyo' })]);
+        await sleep(300);
+        assert.equal((await sent('pushPrefs')).length, 2, 'the stored zone was sent again');
+      } finally {
+        await cdp.send('Emulation.setTimezoneOverride', { timezoneId: '' });
+      }
+    });
+
+    await t('c19 the app asks its push plugin, and reads back with its token', async () => {
+      await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: NATIVE });
+      assert.equal(await cdp.ev(`IS_NATIVE === true && /^ws:\\/\\/127\\.0\\.0\\.1:/.test(S.ws.url)`), true, 'not a native page on this suite\'s server');
+      await stubSocket(cdp);
+      await cdp.ev(TOASTS);
+      // At launch, the first state that says the World Boss is on reads the
+      // row back by the token register() hands back; permission is already
+      // granted, so nothing is asked.
+      await inject(cdp, [STATE()]);
+      assert.deepEqual(await waitSent('pushPrefs', 'the launch read-back'), { type: 'pushPrefs', token: 'c19-native-token' });
+      assert.equal((await cdp.ev('window.__cap.calls')).includes('requestPermissions'), false, 'the read-back asked for the permission');
+      await inject(cdp, [ROW({ row: false, tz: null }), STATE()]);
+      assert.equal((await sent('pushPrefs')).length, 1, 'a second state read the row back again');
+      await cdp.ev(`(window.__cap.perm = 'prompt', window.__cap.answer = 'denied', true)`);
+      await home();
+      await clearTx();
+      await askOn();
+      await waitToast(REFUSED);
+      assert.deepEqual(await sent('pushSub'), []);
+      await cdp.ev(`(window.__cap.perm = 'prompt', window.__cap.answer = 'granted', true)`);
+      await askOn();
+      const f = await waitSent('pushSub', 'the app turned on');
+      assert.deepEqual([f.sub, f.kinds, f.tz, f.quiet], [{ platform: 'android', token: 'c19-native-token' }, { nudges: false, wb: true }, TZ, true]);
+      // One tap listener, after every register().
+      assert.equal((await cdp.ev('window.__cap.calls')).filter((c) => c === 'addListener:pushNotificationActionPerformed').length >= 1, true);
+      await inject(cdp, [{ type: 'wbPushOk' }]);
+      await waitToast(ON);
+      assert.deepEqual(await bell(), { on: true, pressed: 'true' });
+    });
+
+    await t('c19 Bay controls still fits with every new row', async () => {
+      // The eight home_fit viewports (as block c20's).
+      const VIEWS = [
+        { name: '667x375', w: 667, h: 375 }, { name: '812x375', w: 812, h: 375 }, { name: '874x402', w: 874, h: 402 },
+        { name: '874x402 iPhone 17 safe areas', w: 874, h: 402, css: ':root{--sa-l:62px;--sa-r:62px;--sa-b:21px;--sa-t:0px}' },
+        { name: '932x430', w: 932, h: 430 }, { name: '568x320', w: 568, h: 320 }, { name: '1194x834 iPad', w: 1194, h: 834 }, { name: '834x1194 iPad portrait', w: 834, h: 1194 },
+      ];
+      const GEOM = `(() => {
+        const len = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:absolute;width:' + css; document.body.appendChild(d); const w = d.getBoundingClientRect().width; d.remove(); return w; };
+        const u = len('calc(var(--u) * 1000)') / 1000;
+        const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; };
+        const fs = (sel) => [...document.querySelectorAll(sel)].map((e) => parseFloat(getComputedStyle(e).fontSize) / u);
+        return { u, stage: box(document.querySelector('#bay .stage')), rows: [...document.querySelectorAll('#bay .set .row')].map(box),
+          cols: [...document.querySelectorAll('#bay .set > div')].map((c) => [...c.children].map(box)),
+          wbr: [...document.querySelectorAll('#bay .set > div')].findIndex((c) => !!c.querySelector('.wbr')),
+          toggles: [...document.querySelectorAll('#bay .set > div:first-child [data-toggle]')].map((b) => b.dataset.toggle),
+          rd: fs('#bay .set .row .rd'), rn: fs('#bay .set .row .rn2'),
+          cut: [...document.querySelectorAll('#bay .set .row .rd, #bay .set .row .rn2')].filter((e) => e.scrollWidth > e.clientWidth + 0.5).map((e) => e.textContent) };
+      })()`;
+      const worst = [];
+      for (const v of VIEWS) {
+        await openGame(cdp, srv.port, { w: v.w, h: v.h, dpr: 2, init: WEB_PUSH });
+        if (v.css) await cdp.ev(`(() => { const s = document.createElement('style'); s.textContent = ${JSON.stringify(v.css)}; document.head.appendChild(s); return true; })()`);
+        await stubSocket(cdp);
+        await cdp.ev(`(() => { const s = document.createElement('style'); s.textContent = '*,*::before,*::after{transition:none !important;animation:none !important}'; document.head.appendChild(s); return true; })()`);
+        await inject(cdp, [STATE({ dev: { role: 'dev', lv: 2, boss: 'scorpion', arena: 'crystal' } }), ROW({ wb: true })]);
+        await settings();
+        await sleep(200);
+        const V = v.name, e = 0.6;
+        const check = (g, what) => {
+          for (const r of g.rows) assert.ok(r.t >= g.stage.t - e && r.b <= g.stage.b + e && r.l >= g.stage.l - e && r.r <= g.stage.r + e, V + what + ': a row is outside the page ' + JSON.stringify([r, g.stage]));
+          for (const col of g.cols) col.forEach((c, i) => { if (i) assert.ok(c.t >= col[i - 1].b - e, V + what + ': rows overlap'); });
+          for (const col of g.cols) for (const c of col) assert.ok(c.b <= g.stage.b + e, V + what + ': a column runs past the page');
+          assert.ok(g.cols[0].every((c) => c.r <= g.cols[1][0].l + e), V + what + ': the columns overlap');
+          assert.ok(g.rd.every((s) => s >= 12.99) && g.rn.every((s) => s >= 14.99), V + what + ': text under 13u ' + JSON.stringify([g.rd, g.rn]));
+          assert.deepEqual(g.cut, [], V + what + ': a line is cut short');
+        };
+        const g = await cdp.ev(GEOM);
+        // Fourteen: the twelve of c20, World Boss alerts and Quiet at night.
+        assert.equal(g.rows.length, 14, V + ': the row count (' + g.rows.length + ')');
+        assert.deepEqual(g.toggles, ['sound', 'aimGuide', 'motion', 'haptics', 'notify', 'wbAlerts', 'wbQuiet'], V);
+        assert.equal(g.wbr, 1, V + ': Arena detail is not in the right column');
+        check(g, '');
+        worst.push(V + ' ' + Math.round(Math.max(...g.rows.map((r) => r.b)) - g.stage.t) + '/' + Math.round(g.stage.b - g.stage.t));
+        // The callsign field open: the right column still ends inside the page.
+        await click('#bay [data-cs="open"]');
+        await sleep(150);
+        check(await cdp.ev(GEOM), ' (callsign open)');
+        await click('#bay [data-cs="cancel"]');
+        // The sheet: inside the screen, its buttons 44 px tall, its words at
+        // least 13u, and at least 12 px on a screen at least 874x402.
+        await cdp.ev('(Bay.wbAlertSheet(), true)');
+        const sh = await cdp.ev(`(() => { const c = document.querySelector('.wba .wba-c').getBoundingClientRect();
+          const px = (sel) => [...document.querySelectorAll(sel)].map((e) => parseFloat(getComputedStyle(e).fontSize));
+          return { c: { l: c.left, t: c.top, r: c.right, b: c.bottom }, iw: innerWidth, ih: innerHeight, btn: [...document.querySelectorAll('.wba button')].map((b) => Math.min(b.getBoundingClientRect().height, b.getBoundingClientRect().width)),
+            px: px('.wba .wba-t, .wba p, .wba button') }; })()`);
+        assert.ok(sh.c.l >= -e && sh.c.t >= -e && sh.c.r <= sh.iw + e && sh.c.b <= sh.ih + e, V + ': the sheet is off the screen ' + JSON.stringify(sh));
+        assert.ok(sh.btn.every((h) => h >= 43.99), V + ': a sheet button under 44 px ' + JSON.stringify(sh.btn));
+        assert.ok(sh.px.every((p) => p >= 13 * g.u - 0.01), V + ': sheet text under 13u ' + JSON.stringify(sh.px));
+        if (Math.max(v.w, v.h) >= 874 && Math.min(v.w, v.h) >= 402) assert.ok(sh.px.every((p) => p >= 11.99), V + ': sheet text under 12 px ' + JSON.stringify(sh.px));
+        await click('.wba [data-k=no]');
+      }
+      console.log('    bottoms: ' + worst.join('; '));
+    });
+
+    await t('c19 no page errors', () => { assert.deepEqual(cdp.errors, []); });
   } finally {
     cdp.close(); srv.stop();
   }

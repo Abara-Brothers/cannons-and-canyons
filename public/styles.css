@@ -3825,3 +3825,28 @@ body.reduce-motion #bay .bcard::after,body.reduce-motion #bay .mbi::after,body.r
 .wb-banner .wbn-h { color: #ffd23f; letter-spacing: .08em; white-space: nowrap; }
 .wb-banner.show button.wbn { pointer-events: auto; cursor: pointer; }
 .wb-banner button.wbn:focus-visible { outline: 2px solid #54c8ff; outline-offset: 2px; }
+/* ---- World Boss alerts: the filled bell and the sheet that asks first (task C19) ----
+   The bell is the World Boss alerts switch: filled while they are on (the approved preview's
+   .bell.on: the lit gradient #wbtBellLit, which bay.js puts in the page once, an orange body and
+   rays, a dark mouth). The sheet (Bay.wbAlertSheet) asks before any system prompt, in the Join
+   sheet's look with a title, the text, and the Quiet at night line under it; Turn on and Not now
+   are at least 44px tall. */
+#bay .wbt .bell.on{color:var(--b-or)}
+#bay .wbt .bell.on .bb{fill:url(#wbtBellLit)}
+#bay .wbt .bell.on .mouth{fill:#3a1c06}
+#bay .wbt .bell.on .rays{opacity:1}
+.wba{position:fixed;inset:0;z-index:84;display:grid;place-items:center;padding:calc(10 * var(--u));background:rgba(3,5,10,.66);
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);font-family:Barlow,system-ui,sans-serif;color:#eef3ff;-webkit-font-smoothing:antialiased}
+.wba[hidden]{display:none}
+.wba *{margin:0;padding:0;box-sizing:border-box}
+.wba-c{width:min(100%,calc(500 * var(--u)));display:grid;gap:calc(10 * var(--u));padding:calc(18 * var(--u)) calc(20 * var(--u)) calc(16 * var(--u));border-radius:calc(9 * var(--u));
+  border:1px solid rgba(255,180,107,.5);background:linear-gradient(180deg,#171f33,#0e1422);box-shadow:0 calc(30 * var(--u)) calc(60 * var(--u)) calc(-16 * var(--u)) rgba(0,0,0,.7)}
+.wba-t{font:700 max(15px, calc(20 * var(--u)))/1.2 Rajdhani,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#eef3ff}
+.wba-p{font:500 max(13px, calc(15 * var(--u)))/1.4 Barlow,system-ui,sans-serif;color:#eef3ff}
+.wba-q{font:600 max(13px, calc(14 * var(--u)))/1.35 Barlow,system-ui,sans-serif;color:#b3c0de}
+.wba-b{display:flex;gap:calc(10 * var(--u));margin-top:calc(6 * var(--u))}
+.wba-b button{appearance:none;-webkit-appearance:none;flex:1;min-height:max(44px, calc(40 * var(--u)));padding:0 calc(14 * var(--u));border-radius:calc(5 * var(--u));cursor:pointer;
+  font:700 max(13px, calc(16 * var(--u)))/1 Rajdhani,system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase}
+.wba-go{border:0;background:linear-gradient(180deg,#ffa055,#ee6a1f);color:#2a1102}
+.wba-no{border:1px solid rgba(140,168,214,.3);background:#161d2e;color:#eef3ff}
+.wba-b button:focus-visible{outline:2px solid #54c8ff;outline-offset:2px}

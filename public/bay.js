@@ -2556,7 +2556,13 @@ SCREENS.settings = function () {
   const s = state();
   const accState = ($('accountBtn') && $('accountBtn').dataset.state) || 'out';
   const notifyHidden = !$('notifyBtn') || $('notifyBtn').classList.contains('hidden');
-  let notifyOn = false; try { notifyOn = !IS_NATIVE_BAY && 'Notification' in window && Notification.permission === 'granted'; } catch {}
+  // THE SWITCHES SHOW THE SERVER'S ROW FOR THIS DEVICE (World Boss spec 8.1;
+  // task C19), read back into window.CC_PUSH by app.js: not the browser's
+  // permission, which cannot tell the two kinds apart.
+  const CC_PUSH = window.CC_PUSH || { row: false, nudges: false, wb: false, quiet: true, tz: null };
+  // The World Boss rows, only while the server says the World Boss is on
+  // (7.6: off, or the migration missing, hides them and the bell).
+  const wbOn = !!(window.CC_WB && window.CC_WB.on === true);
   const T = [
     ['sound',    'Sound',          'Synthesized effects and impacts',        !s.muted, false],
     ['aimGuide', 'Aim guide',      'Show the first-battle coaching again',   pref('cc_aimguide', false), false],
@@ -2564,7 +2570,11 @@ SCREENS.settings = function () {
     ['haptics',  'Haptics',        IS_NATIVE_BAY ? 'Vibrate on impact' : 'Vibrate on impact (phones only)', hapticsOn(), false],
     // ONE CONSENT, TWO PURPOSES (fix wave E6): the same subscription carries a
     // friend's squad invite to a player who is away, so the row says both.
-    ['notify',   'Nudges',         notifyHidden ? 'Not available on this build yet' : 'Your turn, and squad invites from friends', notifyOn, notifyHidden],
+    ['notify',   'Nudges',         notifyHidden ? 'Not available on this build yet' : 'Your turn, and squad invites from friends', CC_PUSH.nudges, notifyHidden],
+    // World Boss alerts under Nudges (both are phone alerts), and Quiet at
+    // night under it while the alerts are on (spec 8.3, 8.5, 9.3).
+    ...(wbOn ? [['wbAlerts', 'World Boss alerts', '5 minutes before each World Boss, and when one turns MEGA', CC_PUSH.wb, false]] : []),
+    ...(wbOn && CC_PUSH.wb ? [['wbQuiet', 'Quiet at night (22:00-08:00)', 'No World Boss alerts from 22:00 to 08:00 your time', CC_PUSH.quiet !== false, false]] : []),
   ].map((r) => '<div class="row"><span class="rt"><span class="rn2">' + r[1] + '</span><span class="rd">' + r[2] + '</span></span>'
     + '<button class="rk2' + (r[3] ? ' on' : '') + '" data-toggle="' + r[0] + '" aria-label="' + r[1] + '"' + (r[4] ? ' disabled style="opacity:.4"' : '') + '><i></i><u>' + (r[3] ? 'On' : 'Off') + '</u></button></div>').join('');
   const row = (n, d, btn, act) => '<div class="row"><span class="rt"><span class="rn2">' + n + '</span><span class="rd">' + d + '</span></span>' + (btn ? '<button class="sbtn" ' + act + '>' + btn + '</button>' : '') + '</div>';
@@ -2644,18 +2654,32 @@ SCREENS.settings = function () {
     // column's LAST children, so the rows above them keep their positions and
     // morphChildren() re-morphs nothing that stays.
     + (callsign.open ? '' : row('How to play', 'The six-chapter field manual', 'Open', 'data-old="helpHomeBtn"'))
-    + (callsign.open ? '' : '<div class="card" style="margin-top:' + u(10) + ';padding:' + u(10) + ' ' + u(13) + '"><span class="lbl">Built by</span>'
+    // The credit card also stands down while the World Boss rows show: the
+    // right column then holds Arena detail and Privacy policy (below), and
+    // ends at the frame's foot (the header's chip still says Abara Brothers).
+    + (callsign.open || wbOn ? '' : '<div class="card" style="margin-top:' + u(10) + ';padding:' + u(10) + ' ' + u(13) + '"><span class="lbl">Built by</span>'
     + '<div style="font-family:Rajdhani,system-ui,sans-serif;font-weight:700;font-size:' + u(19) + ';text-transform:uppercase;letter-spacing:.05em;margin-top:' + u(4) + ';color:#eef3ff">Abara Brothers</div>'
     + '<div style="font-size:' + u(10.5) + ';color:#7f8fb5;margin-top:' + u(4) + ';font-weight:500">Cannons &amp; Canyons &mdash; landscape only, best with a friend.</div></div>');
   const withWhom = linked.length ? ' with ' + linked.map((a) => PROVIDER_NAME[a.provider] || esc(a.provider)).join(' and ') : '';
+  const tail = wbdRow() + row('Privacy policy', 'What the game stores, and why', 'Open', 'data-doc="privacy.html"');
   return chrome('Bay controls', accState === 'in' ? 'Signed in' + withWhom + ' &mdash; progress syncs across devices' : 'Guest &mdash; progress is stored on this device', 'Abara Brothers',
     // Privacy policy rides at the foot of the TOGGLES column: it reads like a
     // footer, and this column had 88u spare where the other had none. See the
     // Friends row above for why the room had to come from here. It opens the
     // policy inside the game (docOpen), never a browser.
-    '<div class="set" style="height:' + u(300) + '"><div style="flex:1">' + T + wbdRow()
-    +   row('Privacy policy', 'What the game stores, and why', 'Open', 'data-doc="privacy.html"')
-    + '</div><div style="flex:1">' + right + '</div></div>', '', wbdButton());
+    //
+    // WITH THE WORLD BOSS ROWS (task C19; spec 9.3: "if the left column no
+    // longer fits, Arena detail moves to the right column"). Every row is 52u
+    // and the body starts at 60u, so a column holds seven rows (424u of the
+    // 430u frame). The toggles column then holds seven (the five toggles,
+    // World Boss alerts, Quiet at night), so Arena detail AND Privacy policy
+    // move to the foot of the right column, under How to play, where the
+    // Built by card was. They move whenever the World Boss is on, not by how
+    // many rows show, so turning alerts on adds Quiet at night under its row
+    // and moves nothing else. While the callsign field is open they stand
+    // down with How to play, for the same reason (the field needs the room).
+    '<div class="set" style="height:' + u(300) + '"><div style="flex:1">' + T + (wbOn ? '' : tail)
+    + '</div><div style="flex:1">' + right + (wbOn && !callsign.open ? tail : '') + '</div></div>', '', wbdButton());
 };
 
 /* ---- Set callsign: opening, submitting, and the on-screen keyboard -------- */
@@ -4685,6 +4709,10 @@ function render(name) {
   // sheet the player left.
   if (next === 'squad' && current !== 'squad' && current !== 'friends') { sq.sheet = ''; sq.joinOpen = false; }
   if (wbd.open && next !== 'settings') wbdClose();
+  // Opening Bay controls reads this device's row back (task C19), so the
+  // switches show what the server holds now; only on the way in, never on a
+  // repaint (the answer itself repaints, on cc:push).
+  if (next === 'settings' && current !== 'settings' && fn('pushRead')) pushRead();
   const entering = !host.firstChild || next !== current;
   // CLEARED BEFORE THE MARKUP IS BUILT. This reset used to sit below, AFTER the
   // html had already been generated from the old state, so a stale red sentence
@@ -4864,7 +4892,17 @@ document.addEventListener('click', (e) => {
     else if (k === 'aimGuide') setPref('cc_aimguide', !pref('cc_aimguide', false));
     else if (k === 'motion') { setPref('cc_motion', !pref('cc_motion', false)); applyMotion(); }
     else if (k === 'haptics') { setPref('cc_haptics', !hapticsOn()); if (hapticsOn()) haptic(900); }
-    else if (k === 'notify') { const b = $('notifyBtn'); if (b && !b.classList.contains('hidden')) b.onclick(); }
+    // Nudges: off now really turns them off (spec 8.1); on is today's opt-in,
+    // with today's words. Before the migration (CC_PUSH.legacy) there is no
+    // off, and a tap asks again, as it always has.
+    else if (k === 'notify') {
+      const P = window.CC_PUSH || {};
+      if (P.nudges && !P.legacy) { if (fn('nudgesOff')) nudgesOff(); }
+      else { const b = $('notifyBtn'); if (b && !b.classList.contains('hidden')) b.onclick(); }
+    }
+    // World Boss alerts: on asks first, with the sheet (spec 8.3); off is off.
+    else if (k === 'wbAlerts') { if (window.CC_PUSH && window.CC_PUSH.wb) { if (fn('wbAlertsOff')) wbAlertsOff(); } else wbAlertSheet(); }
+    else if (k === 'wbQuiet') { if (fn('wbQuietSet')) wbQuietSet(!!(window.CC_PUSH && window.CC_PUSH.quiet === false)); }
     render(current); return;
   }
   if ('launch' in t.dataset) { startGame(); return; }   // Match setup's Start Game: one tap, the exact old path
@@ -5309,7 +5347,7 @@ const wbtDigits = (str) => str.split('').map((ch) => (ch === ':' ? '<i class="c"
 // The badge carries the level's word for a screen reader (ruling C10-N26 (2));
 // the panel shows no word and no pips.
 function wbtInner(st, d, lay, ld) {
-  if (!wbtLiveSt(st)) return '<span class="tc"><span class="lab">World Boss in</span><span class="dg">' + wbtDigits(wbtHms(d.left)) + '</span></span><span class="bell" aria-hidden="true">' + WBT_IC.bell + '</span>';
+  if (!wbtLiveSt(st)) return '<span class="tc"><span class="lab">World Boss in</span><span class="dg">' + wbtDigits(wbtHms(d.left)) + '</span></span><span class="bell' + (wbtBellOn() ? ' on' : '') + '" aria-hidden="true">' + WBT_IC.bell + '</span>';
   const L = WBR_LV[d.lv] || ['', '#eef3ff'];
   const badge = st === 'mega' ? '<b class="lvb mega" aria-label="MEGA, LVL ' + d.lv + ', ' + L[0] + '">MEGA</b>'
     : '<b class="lvb" style="--lc:' + L[1] + '" aria-label="LVL ' + d.lv + ', ' + L[0] + '">LVL ' + d.lv + '</b>';
@@ -5609,6 +5647,7 @@ function wbtBuild(btn, st, d, lay, ld, calm, env) {
   btn.innerHTML = wbtInner(st, d, lay, ld);
   const a = wbtLabel(st, d, ld);
   if (btn.getAttribute('aria-label') !== a) btn.setAttribute('aria-label', a);
+  wbtPressed(btn, st);
   wbtFit(btn, env);
 }
 function wbtUpdate(btn, st, d, calm) {
@@ -5626,7 +5665,7 @@ function wbtUpdate(btn, st, d, calm) {
 function wbtHide(host, btn) {
   wbtStopFlip();
   if (!btn.classList.contains('hidden') || btn.firstChild) {
-    btn.className = 'wbt hidden'; btn.innerHTML = ''; btn.removeAttribute('style'); btn.removeAttribute('aria-label'); delete btn.dataset.lay;
+    btn.className = 'wbt hidden'; btn.innerHTML = ''; btn.removeAttribute('style'); btn.removeAttribute('aria-label'); btn.removeAttribute('aria-pressed'); delete btn.dataset.lay;
   }
   wbt.sig = ''; wbt.st = 'hidden';
   clearTimeout(wbt.tick); wbt.tick = 0;
@@ -5673,9 +5712,10 @@ function placeWbTimer() {
   wbtPulseRun();
 }
 // A tap: the whole panel is JOIN while the fight is up. On the countdown it
-// does nothing yet: the bell (World Boss alerts) is task C19's.
+// is the bell (task C19).
 function wbtPress() {
-  if (wbtLiveSt(wbTimerState()) && fn('wbJoin')) wbJoin('timer');
+  if (wbtLiveSt(wbTimerState())) { if (fn('wbJoin')) wbJoin('timer'); return; }
+  wbBell();
 }
 
 // ---- Bay.wbPulse(): the panel pulses once (an alert brought the player
@@ -5737,6 +5777,115 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   wbsClose();
 }, true);
+/* ---- World Boss alerts: the bell, the sheet and the switches (task C19) ----
+   THE BELL IS THE WORLD BOSS ALERTS SWITCH (spec 2.1, 8.1), the same setting
+   as the World Boss alerts row in Bay controls. Off: an outline bell, and a
+   tap on the countdown asks first, with the sheet below (8.3), never with the
+   system prompt, which waits for Turn on. On: the bell is filled, and a tap
+   turns the alerts off with the toast 'World Boss alerts off.'. The bell and
+   the rows draw window.CC_PUSH, the row the server holds for this device
+   (app.js), and follow it on cc:push. When alerts come on, a bell on screen
+   rings once (the approved preview's: it swings from its hanger, the mouth
+   opens as it tips, the clapper lags); never under reduced motion. */
+const wbtBellOn = () => !!(window.CC_PUSH && window.CC_PUSH.wb === true);
+// The countdown is a toggle while it shows the bell; JOIN is a plain button.
+function wbtPressed(btn, st) {
+  if (wbtLiveSt(st)) btn.removeAttribute('aria-pressed');
+  else btn.setAttribute('aria-pressed', wbtBellOn() ? 'true' : 'false');
+}
+function wbBell() {
+  if (!wbtBellOn()) { wbAlertSheet(); return; }
+  if (fn('wbAlertsOff')) wbAlertsOff().then((sent) => { if (sent && fn('showToast')) showToast('World Boss alerts off.'); });
+}
+// The lit body's gradient (the preview's #bellLit), once per page.
+function wbtBellDefs() {
+  if (document.getElementById('wbtBellDefs')) return;
+  const d = document.createElement('div');
+  d.innerHTML = '<svg id="wbtBellDefs" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><linearGradient id="wbtBellLit" x1="0" y1="0" x2="1" y2="0">'
+    + '<stop offset="0" stop-color="#ffd9a8"/><stop class="s1" offset=".38" stop-color="#ffb46b"/><stop offset="1" stop-color="#c86a1e"/></linearGradient></defs></svg>';
+  (document.body || document.documentElement).appendChild(d.firstChild);
+}
+wbtBellDefs();
+let wbtRingF = 0;
+function wbtRing() {
+  cancelAnimationFrame(wbtRingF); wbtRingF = 0;
+  if (G.MOTION_OK === false) return;
+  const t0 = performance.now(), lit = document.querySelector('#wbtBellLit .s1');
+  const sw = (t) => 17 * Math.exp(-3.1 * t) * Math.sin(2 * Math.PI * 2.5 * t);
+  const lim = (v, a, b) => Math.min(b, Math.max(a, v));
+  const set = (a, al) => {
+    for (const b of document.querySelectorAll('#bay .wbt .bell.on')) {
+      const g = b.querySelector('.bsw'), c = b.querySelector('.clp'), m = b.querySelector('.mouth');
+      if (g) { if (a) g.setAttribute('transform', 'rotate(' + a.toFixed(2) + ' 12 2.6)'); else g.removeAttribute('transform'); }
+      if (c) { if (a) c.setAttribute('transform', 'rotate(' + ((al - a) * 1.4).toFixed(2) + ' 12 15.6)'); else c.removeAttribute('transform'); }
+      if (m) m.setAttribute('ry', lim(1 + a * 0.075, 0.25, 2.4).toFixed(2));
+    }
+    if (lit) lit.setAttribute('offset', lim(0.38 + a * 0.012, 0.12, 0.7).toFixed(3));
+  };
+  const step = (now) => {
+    const p = Math.min(1, (now - t0) / 950), t = p * 0.95;
+    if (p >= 1) { set(0, 0); wbtRingF = 0; return; }
+    set(sw(t), sw(Math.max(0, t - 0.07)));
+    wbtRingF = requestAnimationFrame(step);
+  };
+  wbtRingF = requestAnimationFrame(step);
+}
+// The row changed (app.js, cc:push): the bell fills or empties in place, and
+// Bay controls redraws its switches. The bell rings when the player's own Turn
+// on comes back on (wba.ring), not when a read-back finds them on.
+document.addEventListener('cc:push', () => {
+  const on = wbtBellOn(), host = $('bay');
+  for (const b of document.querySelectorAll('#bay .wbt .bell')) b.classList.toggle('on', on);
+  const btn = host && host.querySelector('.wbslot .wbt[data-wbt]');
+  if (btn && !btn.classList.contains('hidden')) wbtPressed(btn, wbt.st);
+  if (on && wba.ring) { wba.ring = false; if (host && host.classList.contains('active') && current === 'home') wbtRing(); }
+  if (host && host.classList.contains('active') && current === 'settings') render(current);
+});
+
+// ---- the sheet (spec 8.3 step 2): asked from the bell, or from the World
+// Boss alerts row while it is off. Turn on goes on to the system prompt
+// (app.js wbAlertsOn); Not now, Escape and a tap outside it send nothing.
+// The bay under it takes no tap and no focus while it is up.
+const WBA_TEXT = 'Get a phone alert 5 minutes before each day\'s World Boss, and once a day if one turns MEGA while you\'re not in the fight. You can turn this off any time in Bay controls.';
+const WBA_QUIET = 'Quiet at night is on: no alerts from 22:00 to 08:00 your time.';
+const wba = { el: null, from: null, ring: false };
+function wbAlertSheet() {
+  let el = wba.el;
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'wba'; el.hidden = true;
+    el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'wbaT'); el.setAttribute('aria-describedby', 'wbaP');
+    el.innerHTML = '<div class="wba-c"><h2 class="wba-t" id="wbaT">World Boss alerts</h2><p class="wba-p" id="wbaP">' + WBA_TEXT + '</p><p class="wba-q">' + WBA_QUIET + '</p>'
+      + '<div class="wba-b"><button type="button" class="wba-go" data-k="on">Turn on</button><button type="button" class="wba-no" data-k="no">Not now</button></div></div>';
+    el.addEventListener('click', (e) => {
+      const t = e.target;
+      if (t === el || (t.closest && t.closest('[data-k=no]'))) { wbaClose(); return; }
+      if (t.closest && t.closest('[data-k=on]')) {
+        wbaClose();
+        if (fn('wbAlertsOn')) { wba.ring = true; wbAlertsOn().then((ok) => { if (!ok) wba.ring = false; }); }
+      }
+    });
+    ($('app') || document.body).appendChild(el);
+    wba.el = el;
+  }
+  if (el.hidden) { wba.from = document.activeElement !== document.body ? document.activeElement : null; el.hidden = false; }
+  const bay = $('bay'); if (bay) bay.inert = true;
+  el.querySelector('[data-k=on]').focus();
+  return true;
+}
+function wbaClose() {
+  const el = wba.el;
+  if (!el || el.hidden) return;
+  el.hidden = true;
+  const bay = $('bay'); if (bay && !wbd.open && (!wbt.sheet || wbt.sheet.hidden)) bay.inert = false;
+  const back = wba.from; wba.from = null;
+  if (back && back.isConnected && typeof back.focus === 'function') back.focus();
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !wba.el || wba.el.hidden) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  wbaClose();
+}, true);
 window.addEventListener('resize', () => requestAnimationFrame(() => { if (current === 'home') placeWbTimer(); }));
 if (document.fonts) document.fonts.addEventListener('loadingdone', () => { wbt.gen++; wbt.plans.clear(); if (current === 'home') placeWbTimer(); });
 
@@ -5763,10 +5912,10 @@ document.addEventListener('cc:wbrecord', () => {
   const host = $('bay');
   if (host && host.classList.contains('active') && current === 'career') render(current);
 });
-if (fn('showScreen')) { const orig2 = showScreen; showScreen = function (name) { if (name === 'game') { wbdClose(); wbsClose(); } return orig2.apply(this, arguments); }; }
+if (fn('showScreen')) { const orig2 = showScreen; showScreen = function (name) { if (name === 'game') { wbdClose(); wbsClose(); wbaClose(); } return orig2.apply(this, arguments); }; }
 
 // hsqSpots: the squad-on-home layout (task Q4), frozen, read by the suites.
-window.Bay = { show: render, go, back, state, tankURL, MODES, haptic, rankFor, applyMotion, landSquad, where, showData: dataOpen, wbPulse, wbJoinSheet, hsqSpots: HSQ };
+window.Bay = { show: render, go, back, state, tankURL, MODES, haptic, rankFor, applyMotion, landSquad, where, showData: dataOpen, wbPulse, wbJoinSheet, wbAlertSheet, hsqSpots: HSQ };
 
 // refreshAccountChip() fires this the moment a session changes; the two screens
 // that show the account (home chip, Bay controls row) redraw in place. Only
