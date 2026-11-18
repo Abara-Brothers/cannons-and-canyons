@@ -3740,3 +3740,66 @@ body.reduce-motion #bay .bcard::after,body.reduce-motion #bay .mbi::after,body.r
 .wbs-go{border:0;background:linear-gradient(180deg,#ffa055,#ee6a1f);color:#2a1102}
 .wbs-no{border:1px solid rgba(140,168,214,.3);background:#161d2e;color:#eef3ff}
 .wbs-b button:focus-visible{outline:2px solid #54c8ff;outline-offset:2px}
+/* ---- THE SQUAD ON HOME (task Q4; World Boss spec 9.2, owner answers 51, 62, 64) ----
+   TWO LAYERS (owner, 2026-10-22: "the player names should be the top layer to avoid the tank barrel
+   cutting off other players names"). .hsq holds each seat's disc, tank and faint plus and stands just
+   before your platform, so your platform and tank paint over it; .hsqnl holds the names and stands just
+   after your tank, so every name paints over every tank, barrel and pennant on the stage. Mates never
+   use .plat, .refl or .tankw: home_fit, layout and intro read those classes as your own tank.
+   BOTH RIDE WITH THE LAUNCH RIBBON EXACTLY AS YOUR TANK DOES: the margin your .tankw takes on home (--ht,
+   and --tg where the frame fills the safe height), so a mate and its name keep their place against your
+   tank at every size. inset:0 with a top margin shortens a layer rather than pushing it past the stage.
+   EACH SEAT'S BOX IS ITS TANK'S FRAME (w wide, 246/300 of that tall), as stage() places yours; bay.js
+   sqSpot places the disc, tank and plus inside it and sqName the name over it, in design units. */
+#bay .hsq,#bay .hsqnl{position:absolute;inset:0;pointer-events:none}
+#bay[data-scr=home] .hsq,#bay[data-scr=home] .hsqnl{margin-top:calc(var(--ht) + var(--tg))}
+#bay .hsqs{position:absolute}
+/* THE DISC is the platform plate's look at 70%: the blue rim and wash, without your spinning ring, your
+   warm centre light or a reflection, so your own tank stays the lit one. */
+#bay .hsqp{position:absolute;border-radius:50%;opacity:.7;border:1px solid rgba(84,200,255,.3);
+  background:radial-gradient(50% 50% at 50% 50%,rgba(84,200,255,.2),rgba(84,200,255,.04) 58%,transparent 72%)}
+#bay .hsqp::after{content:"";position:absolute;left:6%;top:6%;right:6%;bottom:6%;border-radius:50%;border:1px solid rgba(84,200,255,.22)}
+/* THE MATE'S TANK bobs as yours does (the same keyframes, 5.4 s), each seat a quarter of the cycle on
+   (the delays are inline), so no two rise together. Up and down only: nothing turns or flips (the 3D
+   motion rule). The image is the sprite at its full width, the frame plus its pad, raised by the pad as
+   yours is, so the gun stands whole. Under the World Boss timer it is drawn smaller by your tank's
+   scale, about its own floor (--tko; ruling C10-N26 (1): one shared factor). */
+#bay .hsqt{position:absolute;left:0;top:0;width:100%;height:100%;animation:bob 5.4s ease-in-out infinite}
+#bay .hsqt img{position:absolute;left:0;top:0;max-width:none;
+  filter:drop-shadow(0 calc(2 * var(--u)) 0 rgba(84,200,255,.18)) drop-shadow(0 calc(12 * var(--u)) calc(16 * var(--u)) rgba(0,0,0,.8))}
+#bay[data-scr=home] .hsqt img{scale:var(--tks,1);transform-origin:var(--tko,50% 50%);transition:scale var(--tkd,.4s) ease}
+/* A MATE WHO IS DROPPED OR OFFLINE is drawn faint; the name stays at full strength on the top layer. */
+#bay .hsqs.dim .hsqt{opacity:.45}
+/* THE NAME stands over the mate's muzzle at the top of its bob, 4u clear, and does not bob. 15u, a half
+   unit smaller at a time down to 13u until one line holds it, then a second line at 13u: never cut,
+   never an ellipsis (spec 6.11). bay.js hsqFit does the stepping and sets .wrap for the second line. */
+#bay .hsqn{position:absolute;transform:translate(-50%,-100%);width:max-content;display:flex;align-items:center;justify-content:center;
+  gap:calc(3 * var(--u));padding:calc(2 * var(--u)) calc(7 * var(--u));border-radius:calc(6 * var(--u));background:rgba(9,13,22,.78);
+  color:#e8eef8;font-family:Rajdhani,system-ui,sans-serif;font-weight:600;line-height:1.1;text-align:center}
+#bay .hsqnt{display:block;font-size:calc(15 * var(--u));white-space:nowrap}
+#bay .hsqn.wrap .hsqnt{white-space:normal;overflow-wrap:anywhere;min-width:0}
+/* READY is the drawn tick after the name, as the Squad box draws it; only while the squad readies. */
+#bay .hsqk{flex:none;width:calc(14 * var(--u));height:calc(14 * var(--u));color:#3ce88f}
+#bay .hsqk svg{width:100%;height:100%}
+/* AN EMPTY SEAT IS A FAINT PLUS in a dashed ring, and a tap opens Manage squad (answer 51). At least 44
+   CSS px across at every size; the layer under it takes no taps, so a filled seat never takes a tap
+   meant for what lies under it. */
+#bay .hsqe{position:absolute;width:var(--hsqd);height:var(--hsqd);padding:0;border-radius:50%;border:1.5px dashed rgba(140,168,214,.55);
+  color:rgba(140,168,214,.55);display:grid;place-items:center;pointer-events:auto;transition:color .2s ease,border-color .2s ease}
+#bay .hsqe svg{width:40%;height:40%}
+#bay .hsqe:hover,#bay .hsqe:focus-visible{color:rgba(140,168,214,.85);border-color:rgba(140,168,214,.85)}
+#bay .hsqe:focus-visible{outline:2px solid #54c8ff;outline-offset:2px}
+/* THE SQUAD'S SIZE CHANGES SMOOTHLY (owner, 2026-10-22: "dynamically adjust the tanks size depending on
+   the group size"). For one change only (bay.js hsqGlide sets .hsqgo, so a resize or a rotation never
+   glides), every box eases to its new size and place over .45 s: your platform, ring, reflection and
+   tank, each seat's box, disc, sprite and plus, and each name. Sizes and places only: nothing turns or
+   flips. Reduced motion, the phone's setting or Bay controls' toggle, is the #bay * rules above, which
+   cut every transition to .01ms, so the change is instant. */
+#bay.hsqgo[data-scr=home] .plat,#bay.hsqgo[data-scr=home] .ringw,#bay.hsqgo[data-scr=home] .refl,#bay.hsqgo[data-scr=home] .tankw,
+#bay.hsqgo .hsqs,#bay.hsqgo .hsqp,#bay.hsqgo .hsqn{transition:left .45s ease,top .45s ease,width .45s ease,height .45s ease}
+#bay.hsqgo[data-scr=home] .tankw img{transition:opacity .35s ease,scale var(--tkd,.4s) ease,width .45s ease,margin-top .45s ease}
+#bay.hsqgo[data-scr=home] .refl img{transition:opacity .35s ease,scale var(--tkd,.4s) ease,translate var(--tkd,.4s) ease,width .45s ease}
+#bay.hsqgo[data-scr=home] .hsqt img{transition:scale var(--tkd,.4s) ease,width .45s ease,margin-top .45s ease}
+#bay.hsqgo .hsqe{transition:left .45s ease,top .45s ease,width .45s ease,height .45s ease,color .2s ease,border-color .2s ease}
+/* THE SEATS AND NAMES COME IN AS YOUR PLATFORM DOES: a fade, nothing that turns. */
+#bay.enter .hsq,#bay.enter .hsqnl{animation:fin .7s ease both}

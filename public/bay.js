@@ -354,7 +354,16 @@ function state() {
 
 /* ---- the live tank ---------------------------------------------------------- */
 // Draws seat 8 (unused by any match; 8 % 4 = 0 gives the player's own blue pennant) onto the REAL canvas with a flat floor
-// and no terrain, then copies it out. Every global drawTank reads is set and
+// and no terrain, then copies it out.
+// A SQUAD MATE ON HOME IS SEAT 9, 10 OR 11 (task Q4, World Boss spec 9.2):
+// drawTank's accent is SEAT_COLORS[seat % 4], so a mate's pennant and turret
+// band are #ff6b6b, #ffd23f or #b6ff5a and only your own tank keeps the blue.
+// Checked at this commit: no match seats past 3 (room-engine.js MODE_SEATS
+// seats at most four, and room.tanks is built one per player), and the World
+// Boss fight borrows seat 8 alone (app.js WB_SEAT), so seats 9 to 11 are as
+// unused as 8 is. Seat 8 keeps its cache key and the exact sprite it always
+// drew; any other seat keys `skin@w#seat`. Only the seat changes, never the art.
+// Every global drawTank reads is set and
 // restored inside this one call; the render loop cannot interleave, and the
 // next draw() re-sizes the canvas back anyway because dispW no longer matches.
 //
@@ -385,8 +394,8 @@ function tankTopsOf(cv) {
   for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) if (d[(y * W + x) * 4 + 3] > 0) { tops[x] = y; break; }
   return { w: W, h: H, tops };
 }
-function tankURL(skinId, cssW) {
-  const key = skinId + '@' + cssW;
+function tankURL(skinId, cssW, seat = 8) {
+  const key = skinId + '@' + cssW + (seat === 8 ? '' : '#' + seat);
   if (TANK_CACHE.has(key)) return TANK_CACHE.get(key);
   if (!has('drawTank') || !has('canvas') || !has('S') || !has('TANK_R')) return '';
   const H = Math.round(cssW * 246 / 300), pad = tankPad(cssW);
@@ -418,10 +427,10 @@ function tankURL(skinId, cssW) {
     // the camera so that floor lands at 80% of the frame height.
     const floorY = S.world.h * 0.72;
     cam.cy = floorY - (0.80 * H - H / 2) / cam.zoom;
-    S.tanks[8] = { x: 0, y: floorY }; S.skins[8] = skinId;
-    S.aim[8] = { angle: 38, power: 60 }; S.hp[8] = 150; S.recoil[8] = 0;
-    if (S.lean) S.lean[8] = 0;
-    drawTank(8);
+    S.tanks[seat] = { x: 0, y: floorY }; S.skins[seat] = skinId;
+    S.aim[seat] = { angle: 38, power: 60 }; S.hp[seat] = 150; S.recoil[seat] = 0;
+    if (S.lean) S.lean[seat] = 0;
+    drawTank(seat);
     const out = document.createElement('canvas');
     out.width = canvas.width; out.height = canvas.height;
     out.getContext('2d').drawImage(canvas, 0, 0);
@@ -469,7 +478,10 @@ function dust() {
 // mirrored, as at every size, about the line 2u above its frame's foot, which
 // is a scale about the point 4u above the floor -- 0.2h above the reflection's
 // box (--rtx, --rty: how far that moves the sprite's middle per unit it
-// shrinks). data-tk names the sprite, so its column tops can be found.
+// shrinks). data-tk names the sprite, so its column tops can be found, and
+// data-at is where its frame's top-left stands in design units (task Q4):
+// the timer reads the layout from it rather than from the box, which glides
+// for .45 s when the squad's size changes.
 // drawTank is untouched: the sprite is the same picture, drawn smaller.
 function stage(skinId, o) {
   const w = o.w, h = Math.round(w * 246 / 300), sink = o.sink || 0, pad = tankPad(w);
@@ -477,7 +489,7 @@ function stage(skinId, o) {
   const src = tankURL(skinId, w);
   const img = (style, extra) => src ? '<img src="' + src + '" alt="Your tank" style="width:' + u(w + pad) + ';max-width:none' + (style || '') + '"' + (extra || '') + '>' : '';
   const capR = o.cap ? ';--rtx:' + u(-pad / 2) + ';--rty:' + u(-(+(0.2 * h + (h + pad) / 2).toFixed(3))) : '';
-  const capT = o.cap ? ';--tko:' + u(w / 2) + ' ' + u(+(pad + 0.8 * h).toFixed(3)) + '" data-tk="' + esc(skinId) + '@' + w : '';
+  const capT = o.cap ? ';--tko:' + u(w / 2) + ' ' + u(+(pad + 0.8 * h).toFixed(3)) + '" data-tk="' + esc(skinId) + '@' + w + '" data-at="' + (o.cx - w / 2) + ',' + (o.cy - 3 - h + sink) : '';
   return '<div class="plat" style="left:' + u(o.cx - pw / 2) + ';top:' + u(o.cy - ph / 2) + ';width:' + u(pw) + ';height:' + u(ph) + '">'
     + '<span class="plate"></span><span class="platc"></span><span class="rim"></span>'
     + '<span class="ringw" style="left:0;top:' + u(Math.round((ph - pw) / 2)) + ';width:' + u(pw) + ';height:' + u(pw) + '"><span class="ring"></span></span></div>'
@@ -4323,8 +4335,156 @@ SCREENS.setup = function () {
   return chrome(esc(m.name), 'Match setup', 'Step 2 of 2', body, foot);
 };
 
+/* ---- the squad on home (task Q4; World Boss spec 9.2, owner answers 51, 62, 64)
+   YOUR SQUAD MATES STAND BESIDE YOU, in their own paint, with their callsigns
+   and a READY tick, and each empty seat is a faint plus that opens Manage
+   squad (answer 51). The layout is option C, "You in front, mates a step
+   back", as the owner's delegation picked it from the private preview
+   (worldboss-brief Round 18, answer 64): its tables are copied from the
+   preview's layouts.json exactly, the measured nudges included.
+   THE OWNER'S SIZE RULE (2026-10-22, answer 62: "dynamically adjust the tanks
+   size depending on the group size to fit all tanks on screen"). The squad's
+   size picks a table: alone (no squad, or a squad of one) your tank is
+   today's exactly; with mates every tank shares one factor, yours 204u times
+   it, each mate nine tenths of yours and a step back, so yours stays the
+   biggest and the front one. An empty seat is drawn at the full squad's mate
+   size, so it takes little room. While the World Boss timer shows, every
+   tank is drawn smaller still by one more shared scale (placeWbTimer, ruling
+   C10-N26 (1)), so today's size means today's size under that cap.
+   THE NAMES ARE THE TOP LAYER (answer 62: "the player names should be the top
+   layer to avoid the tank barrel cutting off other players names"). The
+   discs, mates' tanks and plus rings stand in .hsq, before your platform, so
+   your platform and tank paint over them; the names stand in .hsqnl, after
+   your tank, so every name and tick paints over every tank, barrel and
+   pennant on the stage.
+   THE MORPH CONTRACT: both layers draw the same nodes in every state, and an
+   unused node is kept with .hidden, never dropped, so a roster pushed while
+   home is up repaints the three seats in place. */
+const HSQ = (() => {
+  const f = Object.freeze, at = (cx, cy, w) => f({ cx, cy, w });
+  const size = (you, spots) => f({ you: f(you), spots: f(spots) });
+  const sizes = f({
+    1: size({ cx: 466, cy: 320, w: 204, sink: 20 }, [at(323, 310, 81), at(609, 310, 81), at(646, 232, 81)]),
+    2: size({ cx: 466, cy: 320, w: 122, sink: 12 }, [at(297, 307, 110), at(568, 310, 81), at(646, 310, 81)]),
+    3: size({ cx: 466, cy: 320, w: 90, sink: 9 }, [at(318, 310, 81), at(556, 314, 81), at(650, 310, 81)]),
+    4: size({ cx: 466, cy: 320, w: 90, sink: 9 }, [at(318, 310, 81), at(556, 314, 81), at(653, 274, 81)]),
+  });
+  return f({ name: 'You in front, mates a step back', factor: f({ 1: 1, 2: 0.6, 3: 0.44, 4: 0.44 }), sizes, spots: sizes[4].spots });
+})();
+const HSQ_SEATS = Object.freeze([9, 10, 11]);
+// THE BOB, a quarter of its 5.4 s cycle on for each seat, so no two tanks rise
+// together.
+const HSQ_BOB = ['-1.35s', '-2.7s', '-4.05s'];
+// WHO STANDS IN THE THREE SEATS: the roster's rows other than your own, in
+// roster order, at most three. A paint the server did not send, or one this
+// build does not know, is Olive (spec 13.5: a server without the field, after
+// a rollback, draws every mate in Olive). Ready only while the squad readies
+// (two or more); faint while dropped or offline.
+function sqHomeMates(sn) {
+  const out = [], SK = G.SKINS;
+  if (sn && Array.isArray(sn.members)) {
+    const ms = sn.members;
+    ms.forEach((p, i) => {
+      if (i === sn.you || !p || out.length >= 3) return;
+      const skin = typeof p.skin === 'string' && SK && Object.prototype.hasOwnProperty.call(SK, p.skin) ? p.skin : 'olive';
+      out.push({ name: nameOf(p), skin, ready: p.ready === true && ms.length >= 2, dim: p.dropped === true || p.online === false });
+    });
+  }
+  while (out.length < 3) out.push(null);
+  return out;
+}
+// ONE SEAT'S GEOMETRY in design units, from its {cx, cy, w} (the preview's
+// spot geometry, which the suites hold it to): the frame w wide and 246/300 of
+// that tall, standing as far into its disc as yours stands into your platform;
+// the disc placed as stage() places your platform; the plus centred 60% down
+// the frame; the name's bottom edge over the muzzle (0.128 w over the frame)
+// at the top of the 7u bob, 4u clear, no wider than 1.5 w.
+function hsqGeom(s) {
+  const w = s.w, h = Math.round(w * 246 / 300), sink = Math.round(w * 20 / 204), pad = tankPad(w);
+  const top = s.cy - 3 - h + sink, left = s.cx - w / 2, pw = Math.round(1.5 * w), ph = Math.round(pw * 0.193);
+  return { w, h, pad, top, left, pw, ph, ringY: 0.6 * h, pillBottom: top - Math.round(0.128 * w) - 7 - 4, pillMax: Math.round(1.5 * w) };
+}
+// ONE SEAT IN THE BACK LAYER, always the same three children: the disc, the
+// tank and the faint plus. A filled seat hides the plus, an empty one the
+// tank. The plus is at least 44 CSS px across at every size. The tank carries
+// what the timer's cap reads (data-tk, data-at, --tko: stage()'s, for a mate).
+function sqSpot(i, mate, s) {
+  const g = hsqGeom(s), full = !!mate, seat = HSQ_SEATS[i];
+  const src = full ? tankURL(mate.skin, g.w, seat) : '';
+  const cap = full ? ';--tko:' + u(g.w / 2) + ' ' + u(+(g.pad + 0.8 * g.h).toFixed(3)) + '" data-tk="' + esc(mate.skin) + '@' + g.w + '#' + seat + '" data-at="' + g.left + ',' + g.top : '';
+  return '<div class="hsqs' + (full && mate.dim ? ' dim' : '') + '" data-spot="' + (i + 2) + '" style="left:' + u(g.left) + ';top:' + u(g.top) + ';width:' + u(g.w) + ';height:' + u(g.h) + '">'
+    + '<div class="hsqp" aria-hidden="true" style="left:' + u(s.cx - g.pw / 2 - g.left) + ';top:' + u(s.cy - g.ph / 2 - g.top) + ';width:' + u(g.pw) + ';height:' + u(g.ph) + '"></div>'
+    + '<div class="hsqt' + (full ? '' : ' hidden') + '" aria-hidden="true" style="animation-delay:' + HSQ_BOB[i] + cap + '">'
+    +   '<img' + (src ? ' src="' + src + '"' : '') + ' alt="" style="width:' + u(g.w + g.pad) + ';margin-top:' + u(-g.pad) + '">'
+    + '</div>'
+    + '<button class="hsqe' + (full ? ' hidden' : '') + '" data-go="squad" aria-label="Manage squad: add a player" style="--hsqd:max(44px, ' + u(g.w / 2) + ');'
+    +   'left:calc(' + u(g.w / 2) + ' - var(--hsqd) / 2);top:calc(' + u(g.ringY) + ' - var(--hsqd) / 2)">' + IC.plus + '</button>'
+    + '</div>';
+}
+// ONE NAME IN THE TOP LAYER, always the same two children: the name, escaped,
+// and the READY tick. An empty seat hides it. It does not bob, so it is always
+// read in the same place.
+function sqName(i, mate, s) {
+  const g = hsqGeom(s), full = !!mate;
+  return '<div class="hsqn' + (full ? '' : ' hidden') + '" data-spot="' + (i + 2) + '" aria-hidden="true" style="left:' + u(s.cx) + ';top:' + u(g.pillBottom) + ';max-width:' + u(g.pillMax) + '">'
+    + '<span class="hsqnt">' + (full ? esc(mate.name) : '') + '</span>'
+    + '<span class="hsqk' + (full && mate.ready ? '' : ' hidden') + '">' + IC.tick + '</span>'
+    + '</div>';
+}
+// THE SQUAD'S SIZE CHANGES SMOOTHLY (answer 62: someone joins or leaves).
+// #bay.hsqgo turns on the .45 s glide of every tank, disc, plus and name box
+// for one change only, set before the new places land, so neither a resize
+// nor a rotation ever glides. Sizes and places only, nothing turns or flips
+// (the 3D motion rule); reduced motion is the #bay * rules, which make it
+// instant. `drawn` is the size the markup was last built for, `shown` the
+// size on the screen.
+const hsqLay = { drawn: 1, shown: 0, t: 0 };
+// The squad home draws, read where the Squad box reads it: none while there is
+// no connection (the box says "Needs a connection" then).
+// -> { size, you, back, top }: the size's own tank for stage(), the back layer
+// and the names layer.
+function sqHome() {
+  const mates = sqHomeMates(wsReady() ? sq.snap : null);
+  const size = 1 + mates.filter(Boolean).length, t = HSQ.sizes[size];
+  hsqLay.drawn = size;
+  return {
+    size, you: t.you,
+    back: '<div class="hsq">' + mates.map((m, i) => sqSpot(i, m, t.spots[i])).join('') + '</div>',
+    top: '<div class="hsqnl">' + mates.map((m, i) => sqName(i, m, t.spots[i])).join('') + '</div>',
+  };
+}
+// render() calls this with home's new markup built and not yet on the screen,
+// so the class and the new places land in the same style change.
+function hsqGlide(host, entering) {
+  const was = hsqLay.shown;
+  hsqLay.shown = hsqLay.drawn;
+  if (entering || current !== 'home' || !was || was === hsqLay.drawn) return;
+  host.classList.add('hsqgo');
+  clearTimeout(hsqLay.t);
+  hsqLay.t = setTimeout(() => host.classList.remove('hsqgo'), 600);
+}
+// THE NAME FITS, never cut and never an ellipsis (spec 6.11: names 15u, every
+// word at least 13u): 15u, then a half unit smaller at a time down to 13u
+// until one line holds it, then a second line at 13u. After every draw of
+// home, when the bay changes size and when a font arrives.
+function hsqFit() {
+  const host = $('bay');
+  if (!host || current !== 'home') return;
+  for (const n of host.querySelectorAll('.stage > .hsqnl > .hsqn:not(.hidden)')) {
+    const t = n.querySelector('.hsqnt');
+    n.classList.remove('wrap');
+    const over = () => n.scrollWidth > n.clientWidth + 0.5 || t.scrollWidth > t.clientWidth + 0.5;
+    let fs = 15;
+    t.style.fontSize = u(fs);
+    while (over() && fs > 13.001) { fs = Math.max(13, fs - 0.5); t.style.fontSize = u(fs); }
+    if (over()) n.classList.add('wrap');
+  }
+}
+window.addEventListener('resize', () => requestAnimationFrame(hsqFit));
+if (document.fonts) document.fonts.addEventListener('loadingdone', hsqFit);
+
 SCREENS.home = function () {
-  const s = state(), m = s.mode, ready = sqReadyCtl();
+  const s = state(), m = s.mode, ready = sqReadyCtl(), hs = sqHome();
   // LAUNCH MUST NEVER BE A SURPRISE: the Players readout says what it will do.
   // Launch opens Match setup, and setup opens on its default whenever it is
   // entered from here (setupWith), so this is the default and never a choice
@@ -4370,7 +4530,12 @@ SCREENS.home = function () {
     // clear of the boards' lowest edge at the top of its bob. Position only:
     // the sprite, its size and drawTank are untouched (the design is locked).
     // (cap: drawn smaller while the World Boss timer shows; stage(), task C17.)
-    + stage(s.skinId, { cx: 466, cy: 320, w: 204, sink: 20, cap: true })
+    // YOUR SQUAD (task Q4): the mates' seats stand behind your platform and
+    // their names over your tank. Alone, your tank is this one exactly; in a
+    // squad, the same tank at the squad's size (sqHome, owner answer 62).
+    + hs.back
+    + stage(s.skinId, hs.size === 1 ? { cx: 466, cy: 320, w: 204, sink: 20, cap: true } : { ...hs.you, cap: true })
+    + hs.top
     + '<div class="top">'
     +   '<div class="mark">Cannons <i>&amp;</i> Canyons<span>Abara Brothers &middot; Launch Bay</span></div>'
     +   '<div class="grow"></div>'
@@ -4526,6 +4691,8 @@ function render(name) {
   const enterFriends = entering && next === 'friends';
   if (enterFriends) { fr.res = null; fr.ferr = ''; fr.cerr = ''; fr.perr = ''; fr.berr = ''; }
   const html = SCREENS[next]();
+  // A squad that changed size glides to its new places (task Q4).
+  if (next === 'home') hsqGlide(host, entering);
   current = next;
   // Which screen is up, for CSS that must apply to one screen only (the home
   // geometry and type sizes, the service record sizes). Set before the markup
@@ -4575,9 +4742,10 @@ function render(name) {
   // The Squad box's list, cut where it cuts nothing it draws (sqRest; only
   // home has it).
   sqRest();
-  // The World Boss timer, on home only (task C17): placed from the card's own
-  // geometry after every draw, entrance or repaint.
-  if (current === 'home') placeWbTimer();
+  // The squad's names fitted to their seats (task Q4), then the World Boss
+  // timer, on home only (task C17): placed from the card's own geometry after
+  // every draw, entrance or repaint.
+  if (current === 'home') { hsqFit(); placeWbTimer(); }
 }
 
 function go(name) {
@@ -5218,23 +5386,32 @@ function wbtEnv(host) {
   const cl = px(b.left) + px(cs(cards[0]).width) + gap + px(cs(cards[1]).width) + gap, cw = px(cs(cards[2]).width);
   const top = px(b.top) + px(cs(cards[2]).height) + Math.max(3, 5 * U);
   const rot = wbtRot(), vw = rot ? innerHeight : innerWidth, vh = rot ? innerWidth : innerHeight;
-  const big = vw >= 874 && vh >= 402, tank = wbtTank(host, U);
-  const key = [U.toFixed(4), cl.toFixed(3), cw.toFixed(3), top.toFixed(3), big ? 1 : 0, rot ? 1 : 0, wbt.gen, tank ? tank.key : ''].join('|');
-  return { U, cl, cw, top, rot, big, tank, key };
+  const big = vw >= 874 && vh >= 402, tanks = wbtTanks(host, U);
+  const key = [U.toFixed(4), cl.toFixed(3), cw.toFixed(3), top.toFixed(3), big ? 1 : 0, rot ? 1 : 0, wbt.gen, tanks.map((T) => T.key).join(';')].join('|');
+  return { U, cl, cw, top, rot, big, tanks, key };
 }
-// The tank as it stands at its layout size: the sprite's top-left, the size of
-// one of its device pixels, its floor under its middle (the point it scales
-// about, --tko) and its column tops (TANK_TOPS; all at the very top, the most
-// careful answer, if they were never read).
-function wbtTank(host, U) {
-  const tw = host.querySelector('.tankw[data-tk]');
-  if (!tw || !tw.querySelector('img')) return null;
-  const tk = tw.getAttribute('data-tk'), w = +tk.split('@').pop();
-  if (!(w > 0)) return null;
-  const c = getComputedStyle(tw), pad = tankPad(w), h = Math.round(w * 246 / 300);
-  const x0 = parseFloat(c.left) || 0, y0 = (parseFloat(c.top) || 0) + (parseFloat(c.marginTop) || 0) - pad * U;
-  const T = TANK_TOPS.get(tk), tops = T ? T.tops : new Int16Array(64);
-  return { key: tk + '@' + x0.toFixed(2) + ',' + y0.toFixed(2), x0, y0, s: (w + pad) * U / tops.length, tops, ox: x0 + (w / 2) * U, oy: y0 + (pad + 0.8 * h) * U };
+// Every tank home draws, as it stands at its layout size: your own and, in a
+// squad, each mate's (task Q4; ruling C10-N26 (1): "the squad factor also
+// meets this cap", so one scale, --tks, draws all of them smaller about their
+// own floors, and yours stays the biggest). For each: the sprite's top-left,
+// the size of one of its device pixels, its floor under its middle (the point
+// it scales about, --tko) and its column tops (TANK_TOPS; all at the very top,
+// the most careful answer, if they were never read). The frame's place is
+// read from data-at, in design units, and never from the box, which glides
+// while the squad's size changes; its layer's margin (the ribbon's --ht and
+// --tg) from the layer.
+function wbtTanks(host, U) {
+  const out = [];
+  for (const tw of host.querySelectorAll('.stage > .tankw[data-tk], .stage > .hsq .hsqt[data-tk]:not(.hidden)')) {
+    if (!tw.querySelector('img[src]')) continue;
+    const tk = tw.getAttribute('data-tk'), w = parseFloat(tk.split('@').pop()), at = (tw.getAttribute('data-at') || '').split(',').map(Number);
+    if (!(w > 0) || at.length !== 2 || !at.every(Number.isFinite)) continue;
+    const lay = tw.classList.contains('tankw') ? tw : tw.closest('.hsq'), pad = tankPad(w), h = Math.round(w * 246 / 300);
+    const x0 = at[0] * U, y0 = at[1] * U + (parseFloat(getComputedStyle(lay).marginTop) || 0) - pad * U;
+    const T = TANK_TOPS.get(tk), tops = T ? T.tops : new Int16Array(64);
+    out.push({ key: tk + '@' + x0.toFixed(2) + ',' + y0.toFixed(2), x0, y0, s: (w + pad) * U / tops.length, tops, ox: x0 + (w / 2) * U, oy: y0 + (pad + 0.8 * h) * U });
+  }
+  return out;
 }
 // Is the tank, drawn at k, clear of `need` (the panel's bottom, plus 3.5u, plus
 // the 7u of its bob) in every column under the panel?
@@ -5248,14 +5425,15 @@ function wbtClear(T, k, L, R, need) {
   }
   return true;
 }
+const wbtClearAll = (Ts, k, L, R, need) => Ts.every((T) => wbtClear(T, k, L, R, need));
 const wbtNeed = (env, ht) => env.top + ht + 10.5 * env.U + 0.25;
 // The largest size, in steps of 0.0025 of the layout size, never under 0.60.
 // (A screen that needed less would show the tank under the panel; the suite
 // would say so at that size. ruling C10-N26 (1))
 function wbtCapFor(env, ht) {
-  const T = env.tank; if (!T) return 1;
+  const Ts = env.tanks; if (!Ts.length) return 1;
   const need = wbtNeed(env, ht), L = env.cl - 1, R = env.cl + env.cw + 1;
-  for (let i = 0; i <= 160; i++) { const k = (1000 - 2.5 * i) / 1000; if (wbtClear(T, k, L, R, need)) return k; }
+  for (let i = 0; i <= 160; i++) { const k = (1000 - 2.5 * i) / 1000; if (wbtClearAll(Ts, k, L, R, need)) return k; }
   return 0.6;
 }
 // One state measured off screen in the slot (removed at once, never painted):
@@ -5288,7 +5466,7 @@ function wbtForm(env, slot, id, mega) {
     return { lay, ok: v.every((x) => !x.over), ht: Math.max(...v.map((x) => x.ht)) };
   };
   const tall = two('tall');
-  if (tall.ok && (!env.tank || wbtClear(env.tank, 1, env.cl - 1, env.cl + env.cw + 1, wbtNeed(env, tall.ht)))) f = tall;
+  if (tall.ok && wbtClearAll(env.tanks, 1, env.cl - 1, env.cl + env.cw + 1, wbtNeed(env, tall.ht))) f = tall;
   else { const wide = two('wide'); f = wide.ok ? wide : tall; }
   if (wbt.plans.size > 400) wbt.plans.clear();
   wbt.plans.set(key, f);
@@ -5583,7 +5761,8 @@ document.addEventListener('cc:wbrecord', () => {
 });
 if (fn('showScreen')) { const orig2 = showScreen; showScreen = function (name) { if (name === 'game') { wbdClose(); wbsClose(); } return orig2.apply(this, arguments); }; }
 
-window.Bay = { show: render, go, back, state, tankURL, MODES, haptic, rankFor, applyMotion, landSquad, where, showData: dataOpen, wbPulse, wbJoinSheet };
+// hsqSpots: the squad-on-home layout (task Q4), frozen, read by the suites.
+window.Bay = { show: render, go, back, state, tankURL, MODES, haptic, rankFor, applyMotion, landSquad, where, showData: dataOpen, wbPulse, wbJoinSheet, hsqSpots: HSQ };
 
 // refreshAccountChip() fires this the moment a session changes; the two screens
 // that show the account (home chip, Bay controls row) redraw in place. Only

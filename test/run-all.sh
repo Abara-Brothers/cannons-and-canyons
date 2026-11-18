@@ -563,6 +563,16 @@ else
   # tank on its platform under every board, and the Bay controls line legible.
   # Self-hosted on its own free ports. Skips without Chrome.
   run home_fit node test/home_fit.mjs
+  # The squad on home (build 10, World Boss spec 9.2; owner answers 51, 62
+  # and 64): your mates' tanks beside yours in their own paint, at seats 9 to
+  # 11, with their names and READY tick on the top layer, and a faint plus on
+  # each empty seat that opens Manage squad; the morph keeps every node as the
+  # roster changes; a server without the paint draws Olive; the owner's size
+  # rule (one shared factor, yours the biggest, today's tank alone), the
+  # glide when the squad's size changes, and every tank clear of the World
+  # Boss timer at one scale. Self-hosted on its own free ports. Skips without
+  # Chrome.
+  run squad_home node test/squad_home.mjs
   # The mode cards are stills from the game (owner, 2026-10-07; made by
   # tools/cards/capture.mjs): each screen shows its mode's own still for its
   # shape, loaded, big enough for an iPad, not dimmed away; the glint stops for
