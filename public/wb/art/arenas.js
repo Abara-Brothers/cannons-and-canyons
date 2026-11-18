@@ -13,6 +13,13 @@
 //   c  release() is called by the fight's controller when the fight is left (task C13; no change here)
 //   d  no extension tile is baked during the merge (o.fusion 0-6 s) or once the fight has ended (o.end),
 //      spec 6.13 (task C8's own test asks it of the art)
+//   e  release() with no size also lets go of the shared glow sprites, which cacheBytes() counts: spec
+//      6.13's "everything released on leaving the fight" (task C23's wb_perf found them still held)
+//   f  the shared glow sprites are kept least recently used out first, at most 24 of them (spec 6.13's
+//      memory; task C23's wb_perf found a fight's eased colours growing them past 50 MB)
+//   g  release(w, h) is called by the fight's controller for the size the Warden's merge drew the arena at
+//      (its mega camera's taller frame, a second cache entry), half a second after the fusion last drew it;
+//      never for the fight's own size (task C23, ruling C10-N31; public/wb/wb-draw.js; no change here)
 // Every other line, and so every other pixel, is the owner's approved art: without o.surface, o.game and a
 // held bake, this file draws exactly what the hand-off draws (test/wb_render.mjs c8 holds it to that, hash
 // for hash). It needs public/wb/art/wb-geom.js loaded first (WB_GEOM.clampCam, ruling RL-4).
@@ -233,10 +240,17 @@
   function disc(g, x, y, r) { g.beginPath(); g.arc(x, y, Math.max(0.1, r), 0, TAU); g.fill(); }
   function poly(g, pts) { g.beginPath(); g.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) g.lineTo(pts[i], pts[i + 1]); g.closePath(); g.fill(); }
   // a soft radial glow, from one pre-rendered sprite per colour (no gradient is built per call)
-  const SPR = new Map();
+  // (Plan C, edit f) the sprites are kept least recently used out first, at most SPR_MAX of them (64 KB each): a
+  // fight's reactions ease their colours (a chime, the merge, the finale), so it asks for hundreds of colours and a
+  // cache that kept every one grew past spec 6.13's 64 MB (task C23); a frame asks for at most a dozen, and a
+  // sprite is made from its key alone, so one let go and made again draws the same pixels
+  const SPR = new Map(), SPR_MAX = 24;
   function sprite(key, wd, ht, paint) {
-    let c = SPR.get(key); if (c) return c;
-    c = document.createElement('canvas'); c.width = wd; c.height = ht; paint(c.getContext('2d'), wd, ht); SPR.set(key, c); return c;
+    let c = SPR.get(key);
+    if (c) { SPR.delete(key); SPR.set(key, c); return c; }   // (Plan C, edit f) the most recently used last
+    c = document.createElement('canvas'); c.width = wd; c.height = ht; paint(c.getContext('2d'), wd, ht); SPR.set(key, c);
+    while (SPR.size > SPR_MAX) SPR.delete(SPR.keys().next().value);   // (Plan C, edit f) the least recently used out
+    return c;
   }
   const glowSprite = (col) => sprite('g' + col, 128, 128, (g) => {
     const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
@@ -1145,7 +1159,7 @@
     }
     A._cache = cache;
     A.release = function (w, h) {
-      if (w == null) { caches.clear(); STATS.baked = 0; STATS.maxBakeMs = 0; STATS.waiting = 0; STATS.cuts = 0; return; }   // (P3) and the tile counters (Plan C, edit a: and the cut steps)
+      if (w == null) { caches.clear(); SPR.clear(); STATS.baked = 0; STATS.maxBakeMs = 0; STATS.waiting = 0; STATS.cuts = 0; return; }   // (P3) and the tile counters (Plan C, edit a: and the cut steps; edit e: and the glow sprites)
       const p = sizeKey(Math.round(w * 100) / 100, Math.round(h * 100) / 100);
       for (const k of [...caches.keys()]) if (k.startsWith(p)) caches.delete(k);
     };

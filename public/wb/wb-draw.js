@@ -408,6 +408,12 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
   // the last frame before a crossfade, and a layer for the fusion fading out over the fight (each
   // made once by bake, spec 6.13, and kept at the canvas's size)
   let snapC = null, snapAt = NaN, snapOf = null, layerC = null;
+  // the size the fusion last drew the arena at, and when (server ms). The Warden's merge draws the
+  // arena at its mega camera's taller frame (874 x 450.24 for a 874 x 402 frame), a second cache
+  // entry of about 61 MB that the fight never draws again once the pan back is over; it is let go
+  // half a second after the fusion last drew it (task C23, ruling C10-N31; arenas.js edit g). The
+  // fight's own entry is never let go during a fight, so nothing is rebuilt.
+  let cineW = 0, cineH = 0, cineAt = NaN;
   const sizeTo = (cv) => { if (cv.width !== canvas.width || cv.height !== canvas.height) { cv.width = canvas.width; cv.height = canvas.height; } return cv; };
 
   // The end of the fight's beat as the boss draws it: the end record, and
@@ -537,7 +543,7 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
     });
     const o = {
       game: true, reduced, cine: DETAIL[level].cine, ground: A.ground, darkByBackdrop: true, arenaCam: true,
-      backdrop: (c2, w, h, t, info) => A.draw(c2, w, h, t0 + t, oA(info)),
+      backdrop: (c2, w, h, t, info) => { cineW = w; cineH = h; cineAt = now; return A.draw(c2, w, h, t0 + t, oA(info)); },
       front: typeof A.drawFront === 'function' ? (c2, w, h, t, info) => A.drawFront(c2, w, h, t0 + t, oA(info)) : null,
       drawPlay,
     };
@@ -1313,6 +1319,11 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
     const fade = CI ? fadeOf(now) : null;
     if (fade && (fade.at !== snapAt || fade.of !== snapOf)) snapshot(fade);
     if (mk === 'merge' || (bk !== null && bk < 0.75)) { mergeFrame(now, dt, mk === 'merge' ? CI.t : 6, mk, fade, perf); return; }
+    // the cinema's arena entry, once the fusion has not drawn it for 0.5 s (never the fight's own size)
+    if (now - cineAt >= 500) {
+      if (Math.round(cineW * 100) !== Math.round(F.fw * 100) || Math.round(cineH * 100) !== Math.round(F.fh * 100)) { if (typeof A.release === 'function') A.release(cineW, cineH); }
+      cineAt = NaN;
+    }
     // the replay shows the boss as it stood when the shell flew
     const e = endK ? endRec() : null;
     bossState(rp && e ? Math.min(e.at, R.t0 + ((R.offset + rp.index) * 1000) / PLAYBACK_HZ) : now);
@@ -1499,7 +1510,7 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
       blasts.length = 0; nums.length = 0; sparks.length = 0; atkP.clear(); frozenX.clear(); minionSeen.clear(); shotW.clear();
       // the cinema's scratch canvases give their memory back
       for (const cv of [snapC, layerC]) if (cv) { cv.width = 0; cv.height = 0; }
-      snapC = null; layerC = null; snapAt = NaN; snapOf = null; mList.length = 0; mPool.length = 0; anim = null;
+      snapC = null; layerC = null; snapAt = NaN; snapOf = null; cineAt = NaN; mList.length = 0; mPool.length = 0; anim = null;
       SPR = null; F = null; vw = 0; vh = 0;
     },
   };
