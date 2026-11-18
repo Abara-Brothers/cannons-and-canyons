@@ -1836,11 +1836,11 @@ if (want('c14')) {
       // on top took the word to about 2.5:1. Read on rendered pixels at the
       // word's centre, in real frames (a screenshot needs one): the face with
       // the word hidden, then the word's own colour as a solid block, each
-      // through every filter above it. The approved look itself measures about
-      // 4.1:1 there (#8f9bc4 over the face between its 28% and 64% stops), so
-      // the floor is 4:1, not 6.11's 4.5:1 for grey controls: raising it needs
-      // a lighter approved grey, which is the owner's call (C14 fix 1 report).
-      const FLOOR = 4;
+      // through every filter above it. The floor is spec 6.11's 4.5:1 for grey
+      // controls. The first approved grey, #8f9bc4, measured 4.21:1 there, so
+      // the grey was raised in lightness only (hue and saturation kept; task
+      // C14f, ruling C10-N27 (2)) to the smallest value that clears 4.5:1.
+      const FLOOR = 4.5;
       const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
       const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
       const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
@@ -1895,6 +1895,34 @@ if (want('c14')) {
       // neither state ended while it was measured
       assert.deepEqual([merge.after, dead.after].map((a) => [a.cap, a.off, a.dead]), [['PAUSED', true, false], ['FIRE', true, true]]);
       console.log('    off cap: in the merge ' + said(merge) + '; destroyed ' + said(dead));
+    });
+
+    await t("c14 FIRE's band keeps its approved shadow when dimmed in a fight", async () => {
+      // Approved section B (screens.html:332-334, 359): the band's shadow is the
+      // inset ink ring AND the amber glow, and the reload and off looks change
+      // only its opacity. H05's ":disabled" band rule (inset ring only, for
+      // "not your turn") must not take the glow from the fight's dimmed states
+      // (C10-N28). Same element, same size: each fight state's computed
+      // box-shadow equals the enabled band's. Outside a fight the disabled
+      // band keeps H05's inset-only shadow, unchanged.
+      const SH = `(() => { const b = document.querySelector('#fireBtn .fb-band'); return { sh: getComputedStyle(b).boxShadow, op: getComputedStyle(b).opacity,
+        cool: $('fireBtn').classList.contains('cool'), off: $('fireBtn').classList.contains('off'), disabled: $('fireBtn').disabled }; })()`;
+      await openFight({});
+      const ready = await cdp.ev(SH);
+      await cdp.ev(`(handle({ type: 'wb', op: 'you', ammo: ${JSON.stringify(AMMO)}, cdUntil: WB.now() + 60000, fuel: 4500, stun: 0 }), true)`);
+      if (!(await cdp.until(`$('fireBtn').classList.contains('cool')`, 3000, 50))) throw new Error('never reloading');
+      const cool = await cdp.ev(SH);
+      const turn = await cdp.ev(`(() => { const g = $('game'); g.classList.remove('wbf'); try { return ${SH}; } finally { g.classList.add('wbf'); } })()`);
+      await cdp.ev(`(handle({ type: 'wb', op: 'you', ammo: ${JSON.stringify(AMMO)}, cdUntil: 0, fuel: 4500, stun: 0 }), true)`);
+      await cdp.ev(`(handle(${JSON.stringify(megaFrame({ at: await nowS(), xm: 0.3, max: 30000 }))}), true)`);
+      if (!(await cdp.until(`$('fireBtn').classList.contains('off')`, 3000, 50))) throw new Error('the merge never turned FIRE off');
+      const off = await cdp.ev(SH);
+      assert.deepEqual({ r: ready.disabled, c: [cool.cool, cool.disabled], o: [off.off, off.disabled] }, { r: false, c: [true, true], o: [true, true] });
+      assert.ok(ready.sh.includes('rgba(255, 180, 50') && ready.sh.includes('inset'), 'the enabled band: ' + ready.sh);
+      assert.deepEqual({ cool: cool.sh, off: off.sh }, { cool: ready.sh, off: ready.sh }, 'the dimmed band lost its approved shadow');
+      assert.ok(turn.disabled, 'the turn-based button is disabled');
+      assert.ok(turn.sh.includes('inset') && !turn.sh.includes('rgba(255, 180, 50') && !/\)\s*,/.test(turn.sh), 'outside a fight the disabled band is inset-only: ' + turn.sh);
+      await cdp.ev(`(handle(${JSON.stringify(respawnFrame({}))}), true)`);
     });
 
     await t('c14 volley', async () => {

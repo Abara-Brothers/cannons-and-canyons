@@ -3490,8 +3490,10 @@ body.reduce-motion #bay .bcard::after,body.reduce-motion #bay .mbi::after,body.r
 .wbf .fire-btn.cool .fb-face, .wbf .fire-btn.cool .fb-sheen, .wbf .fire-btn.cool .fb-skirt,
 .wbf .fire-btn.off .fb-face, .wbf .fire-btn.off .fb-sheen, .wbf .fire-btn.off .fb-skirt { filter: grayscale(.6) brightness(.55); }
 .wbf .fire-btn.cool .fb-label { color: #ffc94a; font-size: calc(var(--fs) * .22); top: 33%; letter-spacing: .02em; text-shadow: 0 calc(1 * var(--u)) calc(4 * var(--u)) rgba(20,10,0,.95); }
-.wbf .fire-btn.off .fb-label { color: #8f9bc4; }
+.wbf .fire-btn.off .fb-label { color: #95a1c7; }
 .wbf .fire-btn.cool .fb-band, .wbf .fire-btn.off .fb-band { opacity: .22; }
+/* the approved dimmed band keeps its base shadow, ring and glow (screens.html:332-334); H05's ":disabled" band rule is for "not your turn" only */
+.wbf .fire-btn.cool:disabled .fb-band, .wbf .fire-btn.off:disabled .fb-band { box-shadow: inset 0 0 0 calc(2 * var(--u)) #0d0f12, 0 0 calc(16 * var(--u)) rgba(255,180,50,.5); }
 .wbf .fire-btn.ready .fb-band { animation: wbFireReady .9s ease-out; }
 @keyframes wbFireReady { 0% { opacity: var(--rest); } 30% { opacity: 1; } 100% { opacity: var(--rest); } }
 
