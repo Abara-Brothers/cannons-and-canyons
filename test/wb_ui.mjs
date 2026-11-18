@@ -2950,12 +2950,13 @@ if (want('c17')) {
         assert.equal(r.live, 'LIVE'); assert.equal(r.badge, 'LVL ' + B.level); assert.equal(r.badgeAria, 'LVL ' + B.level + ', ' + L.word);
         assert.equal(r.badgeBg, rgb); assert.equal(r.name, B.name); assert.equal(r.left, '07:42'); assert.equal(r.left, mmss(462));
         assert.equal(r.ppl, '23'); assert.equal(r.join, 'JOIN'); assert.equal(r.pips, 0);
-        assert.equal(r.aria, 'Join the World Boss');
+        assert.equal(r.aria, 'Join the World Boss: ' + B.name + ', LVL ' + B.level + ', ' + L.word + ', 8 minutes left');
         await wbs({ live: liveOf(id, true) }, true);
         r = await read();
         assert.ok(r.cls.includes('s-mega'), r.cls.join(' '));
         assert.equal(r.badge, 'MEGA'); assert.equal(r.badgeAria, 'MEGA, LVL ' + B.level + ', ' + L.word); assert.equal(r.pips, 0);
         assert.equal(r.name, B.mega); assert.equal(r.join, 'JOIN');
+        assert.equal(r.aria, 'Join the World Boss: ' + B.mega + ', MEGA, LVL ' + B.level + ', ' + L.word + ', 8 minutes left');
       }
       assert.equal((await read()).text.includes('BRUTAL'), false, 'the level word is on the timer');
       // the live state ending goes straight back to the countdown: no result state
@@ -3007,6 +3008,28 @@ if (want('c17')) {
       await wbs(FINAL, false);
       await cdp.until(`!document.querySelector('#bay .wbslot .slab')`, 3000);
       assert.equal((await read()).aria, 'World Boss in 5 minutes');
+      // C10-N30 (4): the live label (boss, level, minutes left) follows the same rule, mega too
+      for (const mega of [false, true]) {
+        await fresh();
+        const B = BOSSES.hydra, L = LEVELS[B.level], nm = mega ? B.mega : B.name, pre = 'Join the World Boss: ' + nm + ', ' + (mega ? 'MEGA, ' : '') + 'LVL ' + B.level + ', ' + L.word + ', ';
+        await wbs({ live: liveOf('hydra', mega, { ends: 15209000 - 300 }) }, true);
+        assert.equal((await read()).aria, pre + '4 hours 13 minutes left');
+        await cdp.ev(`(() => { const b = document.querySelector('#bay .wbt'); window.__aria = [];
+          new MutationObserver((ms) => { for (const m of ms) window.__aria.push(b.getAttribute('aria-label')); }).observe(b, { attributes: true, attributeFilter: ['aria-label'] }); return true; })()`);
+        if (!(await cdp.until(`document.querySelector('#bay .wbt [data-k=left]').textContent === '253:27'`, 4000, 50))) throw new Error('the live clock did not tick twice: ' + (await cdp.ev(`document.querySelector('#bay .wbt [data-k=left]').textContent`)));
+        let lt = 2;
+        for (let s = 15206; s >= 15150; s--) {
+          await cdp.ev(`__wbs(${JSON.stringify({ live: liveOf('hydra', mega, { ends: s * 1000 - 300 }) })})`);
+          lt++;
+        }
+        assert.equal(lt, 59);
+        assert.deepEqual(await cdp.ev('window.__aria'), [], (mega ? 'mega' : 'live') + ' label written within the minute');
+        await wbs({ live: liveOf('hydra', mega, { ends: 15149000 - 300 }) }, false);
+        assert.deepEqual(await cdp.ev('window.__aria'), [pre + '4 hours 12 minutes left'], 'the next minute was not written once');
+      }
+      await fresh();
+      await wbs({ live: liveOf('hydra', false, { ends: 20000 - 300 }) }, true);
+      assert.ok((await read()).aria.endsWith(', under a minute left'), (await read()).aria);
     });
 
     await t('c17 the slab turns in 3D; reduced motion crossfades', async () => {
@@ -3069,7 +3092,7 @@ if (want('c17')) {
       assert.ok(r.same, 'the repaint replaced the timer');
       assert.ok(r.cls.includes('s-live') && !r.cls.includes('hidden'), r.cls.join(' '));
       assert.ok(r.html && r.style, 'the repaint changed what the timer shows or where it stands');
-      assert.equal(r.aria, 'Join the World Boss');
+      assert.equal(r.aria, 'Join the World Boss: NEON HYDRA, LVL 3, BRUTAL, 8 minutes left');
       if (!(await cdp.until(`!document.querySelector('#bay .wbslot .slab')`, 3000))) throw new Error('the turn never ended');
       assert.equal((await read()).name, 'NEON HYDRA');
     });

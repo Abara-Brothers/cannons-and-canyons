@@ -5370,7 +5370,9 @@ function wbtAbout(left) {
   if (m < 1) return 'under a minute';
   return (h ? wbtSay(h, 'hour') : '') + (h && mm ? ' ' : '') + (mm ? wbtSay(mm, 'minute') : '');
 }
-const wbtLabel = (st, d, ld) => (!wbtLiveSt(st) ? 'World Boss in ' + wbtAbout(d.left) : ld ? 'Loading' : 'Join the World Boss');
+// Live (ruling C10-N30 (4)): the boss, its level (the badge's own words) and the minutes left.
+const wbtLabel = (st, d, ld) => (!wbtLiveSt(st) ? 'World Boss in ' + wbtAbout(d.left) : ld ? 'Loading'
+  : 'Join the World Boss: ' + d.name + ', ' + (st === 'mega' ? 'MEGA, ' : '') + 'LVL ' + d.lv + ', ' + (WBR_LV[d.lv] || [''])[0] + ', ' + wbtAbout(d.left) + ' left');
 
 // ---- measuring, on the app's own axes (the rotation shim turns the page 90
 // degrees clockwise in a narrow portrait window: a box's left is its top there)
