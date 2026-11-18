@@ -594,8 +594,9 @@ else
   # Chrome. Self-hosted on its own free ports (test/fixtures/wb-page.mjs).
   # One process a block, each under the file's own 900 s watchdog (ruling
   # C10-N20 (6)): c8, the c10 cases of the whole hit-volume file, and the c10
-  # cases of each ported boss (Plan C task C10).
-  for b in c8 c10-file c10-cratermaw c10-scorpion c10-hydra c10-stormwing c10-warden; do
+  # cases of each ported boss (Plan C task C10), then the fight renderer (c12)
+  # and the cinemas (c15, task C14f).
+  for b in c8 c10-file c10-cratermaw c10-scorpion c10-hydra c10-stormwing c10-warden c12 c15; do
     run "wb_render_${b//-/_}" env WB_RENDER_ONLY="$b" node test/wb_render.mjs
   done
 

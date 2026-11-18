@@ -318,7 +318,7 @@ if (C10_FILE || C10_RUN.length) {
     const sh = readFileSync(join(ROOT, 'test/run-all.sh'), 'utf8');
     const m = sh.match(/^ *for b in ([\w -]+); do\n *run "wb_render_\$\{b\/\/-\/_\}" env WB_RENDER_ONLY="\$b" node test\/wb_render\.mjs\n *done$/m);
     assert.ok(m, 'test/run-all.sh has no per-block wb_render loop');
-    assert.deepEqual(m[1].trim().split(/ +/), ['c8', 'c10-file', ...C10_PORTED.map((id) => 'c10-' + id)], 'test/run-all.sh: the wb_render blocks');
+    assert.deepEqual(m[1].trim().split(/ +/), ['c8', 'c10-file', ...C10_PORTED.map((id) => 'c10-' + id), 'c12', 'c15'], 'test/run-all.sh: the wb_render blocks');
     assert.equal((sh.match(/test\/wb_render\.mjs/g) || []).length, 1, 'test/run-all.sh runs test/wb_render.mjs outside its per-block loop');
   });
 
