@@ -618,6 +618,22 @@ else
   for b in c8 c10-file c10-cratermaw c10-scorpion c10-hydra c10-stormwing c10-warden c12 c15; do
     run "wb_render_${b//-/_}" env WB_RENDER_ONLY="$b" node test/wb_render.mjs
   done
+  # The World Boss fight camera in the real page (Plan C task C23; spec 6.3,
+  # 6.6, 6.12): the scale never below z_base, your tank and the ground stage
+  # together, still while the boss leaps, a two-finger pan (real touches)
+  # held, never past the world's ends, your shells followed into a roof gap,
+  # across the arena and above its top over painted sky, and the trips to
+  # the boss. Scripted frames on a frozen clock. Self-hosted on its own free
+  # ports (test/fixtures/wb-page.mjs). Skips without Chrome.
+  run wb_camera node test/wb_camera.mjs
+  # The World Boss frame budgets and memory (Plan C task C23; spec 6.13): each
+  # arena's whole fight timed at 874 x 402, DPR 2, High (50 tanks, 9 shots a
+  # second, the event storm, a pan end to end, the merge, the mega fight, the
+  # finale) and again at Medium, the art's memory at both views, nothing kept
+  # after leaving. Chrome's accelerated canvas, as the spec's harness. Its
+  # log's first line is pmset -g batt. Self-hosted on its own free ports.
+  # Skips without Chrome.
+  run wb_perf node test/wb_perf.mjs
 
   # Expected chatter: the listen banner, the readiness line (8.58 — locally it
   # always reads supabase=unconfigured, which is correct with no env), and the

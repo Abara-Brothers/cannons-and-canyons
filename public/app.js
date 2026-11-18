@@ -5434,7 +5434,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (pointers.size === 2) {
     S.charging = false; S.pullPointer = null; S.pullAnchor = null;
     const [a, b] = [...pointers.values()];
-    if (wbActive()) { wbPinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2 }; return; }
+    if (wbActive()) { wbPinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, seen: new Set() }; return; }
     cancelFollow();   // a pinch takes the camera back from a shot follow
     pinchStart = { d: Math.hypot(a.x - b.x, a.y - b.y), zoom: S.userZoom, cy: (a.y + b.y) / 2, panY: S.panY || 0, cx: (a.x + b.x) / 2, panX: S.panX || 0 };
     return;
@@ -5451,13 +5451,15 @@ canvas.addEventListener('pointermove', (e) => {
   pointers.set(e.pointerId, { x: evX(e), y: evY(e) });
   // A fight's two fingers: the spread's change is a pinch, the centre's
   // travel a pan the other way (the view follows the fingers), each from
-  // the last move (task C13; wb-camera.js pinch and pan).
+  // the last move (task C13; wb-camera.js pinch and pan). The browser sends
+  // each finger's move as its own event, so the pair is read once both have
+  // reported (or one has moved twice: the other is still): read between
+  // them, fingers moving together would look like a spread that grows and
+  // shrinks, a pinch that pulls the view toward your tank (task C23).
   if (pointers.size === 2 && wbPinch && wbActive()) {
-    const [a, b] = [...pointers.values()];
-    const d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2;
-    if (wbPinch.d > 0 && d > 0 && d !== wbPinch.d) WB.gesture('pinch', { scale: d / wbPinch.d, cx });
-    if (cx !== wbPinch.cx) WB.gesture('pan', { dx: wbPinch.cx - cx });
-    wbPinch = { d, cx };
+    const again = wbPinch.seen.has(e.pointerId);
+    wbPinch.seen.add(e.pointerId);
+    if (again || wbPinch.seen.size === 2) wbTwoFingers();
     return;
   }
   if (pointers.size === 2 && pinchStart) {
@@ -5481,7 +5483,18 @@ canvas.addEventListener('pointermove', (e) => {
     if (pull > 48) { markAimGuideDone(); if (!wbActive()) coachPass('pull'); }   // a real pull — the gesture is learned
   }
 });
+// The two fingers' pinch and pan since the last reading (the pointermove
+// handler above), from where both are now.
+function wbTwoFingers() {
+  const [a, b] = [...pointers.values()];
+  const d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2;
+  if (wbPinch.d > 0 && d > 0 && d !== wbPinch.d) WB.gesture('pinch', { scale: d / wbPinch.d, cx });
+  if (cx !== wbPinch.cx) WB.gesture('pan', { dx: wbPinch.cx - cx });
+  wbPinch = { d, cx, seen: new Set() };
+}
 const endPointer = (e) => {
+  // a finger lifting reads the pair's last moves first (one finger's alone may be waiting)
+  if (pointers.size === 2 && wbPinch && wbPinch.seen.size && pointers.has(e.pointerId) && wbActive()) wbTwoFingers();
   const had = pointers.delete(e.pointerId);
   if (pointers.size < 2) { pinchStart = null; wbPinch = null; }
   if (pointers.size === 0) {

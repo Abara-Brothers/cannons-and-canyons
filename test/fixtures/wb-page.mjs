@@ -76,7 +76,11 @@ export async function startServer({ env = {} } = {}) {
 // page's exception text; until(expr, ms) polls ev until it is truthy.
 // errors collects uncaught page exceptions and console.error lines, so a throw
 // inside a draw that the frame loop recovers from is still seen by the suite.
-export async function openChrome() {
+// The canvas is drawn in software (pixels the same on any machine) unless
+// gpu is set: test/wb_perf.mjs times the draw as spec 6.13's harness does,
+// with Chrome's accelerated canvas, where a draw call records its work and
+// the raster is the GPU's (the approved art's own timing, ext.mjs perf).
+export async function openChrome({ gpu = false } = {}) {
   const dbg = await freePort();
   const prof = join(tmpdir(), `cc-wb-${dbg}`);
   rmSync(prof, { recursive: true, force: true });
@@ -84,7 +88,7 @@ export async function openChrome() {
   const proc = spawn(CHROME, ['--headless=new', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--remote-debugging-port=${dbg}`,
     `--user-data-dir=${prof}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--hide-scrollbars',
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-    '--disable-gpu', '--disable-accelerated-2d-canvas', 'about:blank'], { stdio: 'ignore' });
+    ...(gpu ? [] : ['--disable-gpu', '--disable-accelerated-2d-canvas']), 'about:blank'], { stdio: 'ignore' });
   owned.procs.add(proc);
   let wsUrl = null;
   for (let i = 0; i < 60 && !wsUrl; i++) {
