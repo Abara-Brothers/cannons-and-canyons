@@ -26,8 +26,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHROME, ROOT, hasChrome, sleep, startServer, openChrome, openGame, stubSocket, inject, pixelHash, TAP_SOCKET } from './fixtures/wb-page.mjs';
 import { snapFrame, impactFrame, leftFrame, storm, SERVER0, handle as hOf, tickFrame, hitFrame, respawnFrame, megaFrame, phaseFrame, volleyFrame, minionFrame, shotFrame, endFrame, endYouFrame } from './fixtures/wb-frames.mjs';
-import { PLAYBACK_HZ, BOSSES, LEVELS, ACHIEVEMENTS } from '../public/wb/wb-const.js';
+import { PLAYBACK_HZ, BOSSES, LEVELS, ACHIEVEMENTS, ARENAS } from '../public/wb/wb-const.js';
 import { zBase } from '../public/wb/wb-camera.js';
+import { hhmmss, mmss } from '../public/wb/wb-clock.js';
 
 if (!hasChrome()) { console.log(`SKIP  wb_ui tests -- no Chrome at ${CHROME}`); process.exit(3); }
 const RUN_MS = 300000;
@@ -2720,6 +2721,482 @@ if (want('c16')) {
     });
 
     await t('c16 no page errors', () => { assert.deepEqual(cdp.errors, []); });
+  } finally {
+    cdp.close(); srv.stop();
+  }
+}
+
+// ---- c17: the home timer and joining -------------------------------------------
+// The spawn timer on home (spec 2.1, approved screens section A) and JOIN (spec
+// 2.3), as rulings C10-N26 and C10-N29 settle them: while the timer shows,
+// home's tank is drawn no larger than keeps its top, at the top of its 7u bob,
+// 3.5u under the timer's tallest state, and the size that needs is never under
+// 0.60 (the three-line layout sits 1u tighter for it); the LVL badge has no
+// pips and no level word (the word is in its aria-label); below 874 x 402 a
+// name may step down to 15u and the other words to 13u; the 44 px is the tap
+// target, hit-tested. Every state frame is stamped with the page's own clock,
+// so the server offset is 0 and the times on the timer are exact.
+if (want('c17')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  const IPHONE17 = ':root{--sa-l:62px;--sa-r:62px;--sa-b:21px;--sa-t:0px}';
+  const VIEWS = [
+    { name: '667x375', w: 667, h: 375 }, { name: '812x375', w: 812, h: 375 }, { name: '874x402', w: 874, h: 402 },
+    { name: '874x402 iPhone 17 safe areas', w: 874, h: 402, css: IPHONE17 },
+    { name: '932x430', w: 932, h: 430 }, { name: '568x320', w: 568, h: 320 }, { name: '1194x834 iPad', w: 1194, h: 834 }, { name: '834x1194 iPad portrait', w: 834, h: 1194 },
+  ];
+  // every home_fit viewport without and with the test safe areas (C10-N26 (6))
+  const CONFIGS = VIEWS.flatMap((v) => (v.css ? [v] : [v, { ...v, name: v.name + ' + test safe areas', css: IPHONE17 }]));
+  const QUIET = '*,*::before,*::after{transition:none !important;animation:none !important}';
+  const NAMES = Object.values(BOSSES).flatMap((b) => [b.name, b.mega]);
+  const SECRET = [...NAMES, ...Object.values(ARENAS).map((a) => a.name.toUpperCase()), ...LEVELS.slice(1).map((l) => l.word), 'LVL', 'MEGA'];
+  const liveOf = (id, mega, o = {}) => ({ lv: BOSSES[id].level, boss: id, arena: BOSSES[id].arena, mega, ends: 462000 - 300, players: 23, full: false, ...o });
+  const COUNT = { next: 15154000 - 300 }, FINAL = { next: 299000 - 300 };
+  const STATES = [['count', COUNT], ['final', FINAL],
+    ...Object.keys(BOSSES).flatMap((id) => [['live ' + BOSSES[id].name, { live: liveOf(id, false) }], ['mega ' + BOSSES[id].mega, { live: liveOf(id, true) }]])];
+  // __wbs(o) hands the page a state frame; __toasts records every toast as it is added.
+  const INSTALL = `(() => {
+    window.__wbs = (o) => { const n = Date.now(); const live = o.live ? Object.assign({}, o.live, { ends: n + o.live.ends }) : null;
+      handle({ type: 'wb', op: 'state', on: o.on !== false, dev: null, now: n, next: o.next == null ? null : n + o.next, live }); return true; };
+    window.__toasts = [];
+    new MutationObserver((ms) => { for (const m of ms) for (const nd of m.addedNodes) if (nd.classList && nd.classList.contains('toast-item')) window.__toasts.push(nd.textContent); }).observe($('toast'), { childList: true });
+    return true; })()`;
+  const style = (id, css) => cdp.ev(`(() => { let s = document.getElementById(${JSON.stringify(id)}); if (!s) { s = document.createElement('style'); s.id = ${JSON.stringify(id)}; document.head.appendChild(s); }
+    s.textContent = ${JSON.stringify(css || '')}; return true; })()`);
+  const fresh = async (opts = {}) => { await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, ...opts }); await stubSocket(cdp); await cdp.ev(INSTALL); };
+  // A state frame; with `enter`, it lands while another screen is up and home is then entered (no turn plays).
+  const wbs = (o, enter) => cdp.ev(enter ? `(Bay.show('settings'), __wbs(${JSON.stringify(o)}), Bay.show('home'), true)` : `__wbs(${JSON.stringify(o)})`);
+  const READ = `(() => { const b = document.querySelector('#bay .wbt'); if (!b) return null;
+    const T = (e) => (e ? e.textContent.replace(/\\s+/g, ' ').trim() : null), q = (s) => b.querySelector(s);
+    const lvb = q('.lvb'), dg = q('.dg');
+    return { hidden: b.classList.contains('hidden'), tag: b.tagName, cls: [...b.classList], aria: b.getAttribute('aria-label'), lay: b.dataset.lay || null,
+      lab: q('.lab') ? q('.lab').innerText.trim() : null,
+      dg: dg ? [...dg.children].map((i) => (i.classList.contains('c') ? ':' : i.querySelector('.f0').textContent)).join('') : null,
+      live: q('.live') ? q('.live').innerText.trim() : null, bell: !!q('.bell svg'),
+      badge: T(lvb), badgeAria: lvb ? lvb.getAttribute('aria-label') : null, badgeBg: lvb ? getComputedStyle(lvb).backgroundColor : null,
+      pips: b.querySelectorAll('.pip, .pips').length, name: T(q('.bn')), left: T(q('[data-k=left]')), ppl: T(q('[data-k=ppl]')),
+      join: T(q('.join')), anim: getComputedStyle(b).animationName, text: b.innerText.replace(/\\s+/g, ' ').trim(),
+      labels: [...b.querySelectorAll('[aria-label],[title]')].map((e) => (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '')).join(' ') };
+  })()`;
+  const read = () => cdp.ev(READ);
+  // Where the timer is, against the card, the tap target, the words, the rest of home and the tank.
+  const MEASURE = `(async () => {
+    const b = document.querySelector('#bay .wbt'), R = (e) => e.getBoundingClientRect();
+    const len = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:absolute;left:-9999px;top:0;height:0;width:' + css; document.body.appendChild(d); const w = d.getBoundingClientRect().width; d.remove(); return w; };
+    const u = len('calc(var(--u) * 1000)') / 1000;
+    const boards = [...document.querySelectorAll('#bay .boards .board')], card = R(boards[2]), p = R(b);
+    // the tap target: a 44 px band from the timer's top, across the card's width, all of it the timer's
+    let miss = null;
+    for (let i = 0; i <= 12 && !miss; i++) for (const dy of [0.5, 11, 22, 33, 43.5]) {
+      const x = card.left + 0.5 + (card.width - 1) * i / 12, y = p.top + dy, e = document.elementFromPoint(x, y);
+      if (!e || !b.contains(e)) { miss = [+x.toFixed(1), +y.toFixed(1), e ? (e.className || e.tagName) : null]; break; }
+    }
+    const sizes = [];
+    for (const e of b.querySelectorAll('*')) if ([...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) sizes.push([e.classList.contains('bn') ? 'name' : 'text', parseFloat(getComputedStyle(e).fontSize), e.textContent.trim()]);
+    const over = [];
+    const inside = (row, kids) => { const rr = R(row); for (const ch of kids) { if (ch.classList.contains('grow') || getComputedStyle(ch).display === 'none') continue; const c = R(ch); if (c.right > rr.right + 0.25 || c.left < rr.left - 0.25) over.push(ch.className || ch.tagName); } };
+    for (const row of b.querySelectorAll('.row, .tc')) inside(row, row.children);
+    const cs = getComputedStyle(b), box = { right: p.right - parseFloat(cs.borderRightWidth), left: p.left + parseFloat(cs.borderLeftWidth) };
+    for (const ch of b.children) { const c = R(ch); if (c.right > box.right + 0.25 || c.left < box.left - 0.25) over.push('panel>' + (ch.className || ch.tagName)); }
+    const hit = (a) => a.left < p.right - 0.01 && a.right > p.left + 0.01 && a.top < p.bottom - 0.01 && a.bottom > p.top + 0.01;
+    const others = [...boards, ...document.querySelectorAll('#bay .top .chip, #bay .pnl:not(.hidden), #bay .lbar')].filter((e) => hit(R(e))).map((e) => e.className);
+    // the tank's own pixels under the visible panel, at the top of its 7u bob
+    const img = document.querySelector('#bay .tankw img'); await img.decode();
+    const W = img.naturalWidth, H = img.naturalHeight, c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d'); g.drawImage(img, 0, 0); const d = g.getImageData(0, 0, W, H).data;
+    const ib = R(img), kx = ib.width / W, ky = ib.height / H, bob = 7 * u;
+    let gap = Infinity, cols = 0;
+    for (let x = 0; x < W; x++) { const x0 = ib.left + x * kx; if (x0 + kx <= p.left || x0 >= p.right) continue;
+      for (let y = 0; y < H; y++) if (d[(y * W + x) * 4 + 3] > 0) { cols++; gap = Math.min(gap, ib.top + y * ky - bob - p.bottom); break; } }
+    // THE SIZE THE TANK NEEDS UNDER THIS PANEL, the suite's own reading with no
+    // floor (ruling C10-N29 (1)): the same sprite scaled about its own origin
+    // (the floor under its middle), the largest size in 0.0025 steps at which
+    // every column top under the panel stays 3.5u under it at the top of the bob.
+    const ics = getComputedStyle(img), k1 = ics.scale === 'none' ? 1 : parseFloat(ics.scale), to = ics.transformOrigin.split(' ').map(parseFloat);
+    const ul = ib.left - to[0] * (1 - k1), ut = ib.top - to[1] * (1 - k1), sx = kx / k1, sy = ky / k1, ox = ul + to[0], oy = ut + to[1];
+    const tops = [];
+    for (let x = 0; x < W; x++) { let y = 0; while (y < H && !(d[(y * W + x) * 4 + 3] > 0)) y++; tops.push(y < H ? y : -1); }
+    let need = null;
+    for (let i = 0; i <= 280 && need === null; i++) {
+      const k = (1000 - 2.5 * i) / 1000; let ok = true;
+      for (let x = 0; x < W && ok; x++) {
+        if (tops[x] < 0) continue;
+        const xl = ox + k * (ul + x * sx - ox); if (xl + k * sx <= p.left || xl >= p.right) continue;
+        if (oy + k * (ut + tops[x] * sy - oy) - bob - p.bottom < 3.5 * u) ok = false;
+      }
+      if (ok) need = k;
+    }
+    return { u, vw: innerWidth, vh: innerHeight, card: [card.left, card.top, card.right, card.bottom], p: [p.left, p.top, p.right, p.bottom], miss, sizes, over, others, gap, cols, need,
+      scale: getComputedStyle(img).scale, rscale: getComputedStyle(document.querySelector('#bay .refl img')).scale, lay: b.dataset.lay || null };
+  })()`;
+  const near = (a, b, tol = 0.5) => Math.abs(a - b) <= tol;
+  const CANT = 'Can\'t join right now. Try again in a few minutes.';
+  // The countdown as it is going to read: a drum that is turning already carries its new digit on f1.
+  const DG = `[...document.querySelectorAll('#bay .wbt .dg > i')].map((i) => (i.classList.contains('c') ? ':' : i.querySelector('.f1').textContent || i.querySelector('.f0').textContent)).join('')`;
+  const clickTimer =() => cdp.ev(`(document.querySelector('#bay .wbt').click(), true)`);
+  const wbTx = () => cdp.ev(`window.__tx.filter((f) => f.type === 'wb' && f.op !== 'ping')`);
+  const joins = () => cdp.ev(`window.__tx.filter((f) => f.type === 'wb' && f.op === 'join').length`);
+  try {
+    // ---- the sweep: every viewport, with and without the safe areas, every state ----
+    const sweep = [];
+    let sweepErr = null;
+    await fresh();
+    await style('c17q', QUIET);
+    try {
+      for (const v of CONFIGS) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: v.w, height: v.h, deviceScaleFactor: 2, mobile: false });
+        await style('c17sa', v.css || '');
+        await cdp.ev(`(__wbs({ on: false }), Bay.show('settings'), Bay.show('home'), true)`);
+        await sleep(120);
+        const none = await cdp.ev(`(() => { const b = document.querySelector('#bay .wbt'); const i = document.querySelector('#bay .tankw img');
+          return { there: !!b, hidden: !!b && b.classList.contains('hidden'), scale: getComputedStyle(i).scale, r: getComputedStyle(document.querySelector('#bay .refl img')).scale }; })()`);
+        sweep.push({ v: v.name, state: 'none', none });
+        for (const [name, o] of STATES) {
+          await wbs(o, true);
+          sweep.push({ v: v.name, state: name, m: await cdp.ev(MEASURE) });
+          if (o.live) {   // Loading, in the same layout
+            await cdp.ev(`(wbJoin('test'), true)`);
+            sweep.push({ v: v.name, state: name + ' (Loading)', m: await cdp.ev(MEASURE), join: (await read()).join });
+            await cdp.ev(`(wbJoinEnd(), true)`);
+          }
+        }
+      }
+    } catch (e) { sweepErr = e; }
+    await style('c17sa', '');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 874, height: 402, deviceScaleFactor: 2, mobile: false });
+    const big = (m) => m.vw >= 874 && m.vh >= 402;
+
+    await t('c17 the timer sits under the Boss Fight card, exactly its width', () => {
+      if (sweepErr) throw sweepErr;
+      assert.equal(sweep.length, CONFIGS.length * (1 + STATES.length + STATES.filter((s) => s[1].live).length));
+      for (const s of sweep) {
+        const at = '[' + s.v + ', ' + s.state + '] ';
+        if (s.none) { assert.ok(s.none.there && s.none.hidden, at + 'a timer shows with the World Boss off'); continue; }
+        const m = s.m, [cl, , cr, cb] = m.card, [pl, pt, pr, pb] = m.p;
+        assert.ok(near(pr - pl, cr - cl), at + 'width ' + (pr - pl) + ' against the card ' + (cr - cl));
+        assert.ok(near(pl, cl) && near(pr, cr), at + 'edges ' + [pl, pr] + ' against the card ' + [cl, cr]);
+        assert.ok(near(pt - cb, Math.max(3, 5 * m.u)), at + 'gap ' + (pt - cb) + ' against ' + Math.max(3, 5 * m.u));
+        assert.equal(m.miss, null, at + 'the 44 px tap target misses at ' + JSON.stringify(m.miss));
+        for (const [k, fs, txt] of m.sizes) {
+          const floor = big(m) ? 12 : Math.min(12, (k === 'name' ? 15 : 13) * m.u);
+          assert.ok(fs >= floor - 0.01, at + '"' + txt + '" is ' + fs + ' px, under ' + floor.toFixed(2));
+        }
+        assert.deepEqual(m.over, [], at + 'a row is over its width');
+        assert.deepEqual(m.others, [], at + 'the timer overlaps');
+        if (s.join !== undefined) assert.equal(s.join, 'Loading', at + 'JOIN does not read Loading');
+      }
+      console.log('    c17 placed: ' + CONFIGS.length + ' viewports x ' + STATES.length + ' states (+ Loading), widths and gaps within 0.5 px');
+    });
+
+    // Every row is checked and the first failure at each viewport is reported,
+    // so a fault shows every size it breaks (ruling C10-N26 (6): RED at 874x402).
+    await t('c17 the tank stays whole under the timer (rulings C10-N26, C10-N29)', () => {
+      if (sweepErr) throw sweepErr;
+      const low = {}, needs = {}, bad = new Map();
+      for (const s of sweep) {
+        const at = '[' + s.v + ', ' + s.state + '] ', fail = (msg) => { if (!bad.has(s.v)) bad.set(s.v, at + msg); };
+        if (s.none) { if (!(s.none.scale === '1' || s.none.scale === 'none')) fail('the tank is not its own size with the timer hidden: ' + s.none.scale); continue; }
+        const m = s.m, k = m.scale === 'none' ? 1 : parseFloat(m.scale);
+        if (!(m.need >= 0.6 - 1e-9)) fail('under this panel the tank needs k = ' + m.need + ', under 0.60 (ruling C10-N29 (1))');
+        else if (!(m.cols > 0)) fail('no tank column under the timer was sampled');
+        else if (!(m.gap >= 0)) fail('an opaque tank pixel is inside the timer (' + m.gap.toFixed(2) + ' px)');
+        else if (!(m.gap >= 3.5 * m.u - 0.5)) fail('the tank comes ' + m.gap.toFixed(2) + ' px under the timer, not 3.5u (' + (3.5 * m.u).toFixed(2) + ')');
+        else if (!(k >= 0.6 - 1e-9 && k <= 1)) fail('the tank is drawn at ' + k);
+        else if (m.rscale !== m.scale) fail('the reflection does not follow the tank: ' + m.rscale + ' against ' + m.scale);
+        low[s.v] = Math.min(low[s.v] === undefined ? 1 : low[s.v], k);
+        needs[s.v] = Math.min(needs[s.v] === undefined ? 1 : needs[s.v], m.need === null ? 0 : m.need);
+      }
+      console.log('    c17 smallest tank per viewport (drawn / needed): ' + Object.keys(low).map((v) => v + ' ' + low[v].toFixed(4) + ' / ' + needs[v].toFixed(4)).join('; '));
+      if (bad.size) throw new Error(bad.size + ' viewport(s) fail, the first row at each: ' + [...bad.values()].join(' | '));
+    });
+
+    await fresh();
+    await t('c17 four states', async () => {
+      assert.equal((await read()).hidden, true, 'a timer before any state frame');
+      await wbs({ on: true, next: null }, false);
+      assert.equal((await read()).hidden, true, 'on, with nothing to count to and nothing live');
+      await wbs(COUNT, true);
+      let r = await read();
+      assert.equal(r.tag, 'BUTTON');
+      assert.equal(r.hidden, false);
+      assert.ok(r.cls.includes('s-count'), r.cls.join(' '));
+      assert.equal(r.lab, 'WORLD BOSS IN');
+      assert.equal(r.dg, '04:12:34');
+      assert.equal(r.dg, hhmmss(15154));
+      assert.ok(r.bell, 'no bell');
+      assert.ok(!r.cls.includes('glow'));
+      await wbs(FINAL, false);
+      await cdp.until(`!document.querySelector('#bay .wbslot .slab')`, 3000);
+      r = await read();
+      assert.ok(r.cls.includes('s-final') && r.cls.includes('glow'), r.cls.join(' '));
+      assert.equal(r.dg, '00:04:59');
+      assert.equal(r.anim, 'wbtbreathe');
+      for (const id of Object.keys(BOSSES)) {
+        const B = BOSSES[id], L = LEVELS[B.level], rgb = 'rgb(' + [1, 3, 5].map((k) => parseInt(L.color.slice(k, k + 2), 16)).join(', ') + ')';
+        await wbs({ live: liveOf(id, false) }, true);
+        r = await read();
+        assert.ok(r.cls.includes('s-live'), r.cls.join(' '));
+        assert.equal(r.live, 'LIVE'); assert.equal(r.badge, 'LVL ' + B.level); assert.equal(r.badgeAria, 'LVL ' + B.level + ', ' + L.word);
+        assert.equal(r.badgeBg, rgb); assert.equal(r.name, B.name); assert.equal(r.left, '07:42'); assert.equal(r.left, mmss(462));
+        assert.equal(r.ppl, '23'); assert.equal(r.join, 'JOIN'); assert.equal(r.pips, 0);
+        assert.equal(r.aria, 'Join the World Boss');
+        await wbs({ live: liveOf(id, true) }, true);
+        r = await read();
+        assert.ok(r.cls.includes('s-mega'), r.cls.join(' '));
+        assert.equal(r.badge, 'MEGA'); assert.equal(r.badgeAria, 'MEGA, LVL ' + B.level + ', ' + L.word); assert.equal(r.pips, 0);
+        assert.equal(r.name, B.mega); assert.equal(r.join, 'JOIN');
+      }
+      assert.equal((await read()).text.includes('BRUTAL'), false, 'the level word is on the timer');
+      // the live state ending goes straight back to the countdown: no result state
+      await wbs({ live: liveOf('hydra', false) }, true);
+      await wbs({ next: 19 * 3600000 + 26 * 60000 + 51000 - 300, live: null }, false);
+      await cdp.until(`!document.querySelector('#bay .wbslot .slab')`, 3000);
+      r = await read();
+      assert.ok(r.cls.includes('s-count'), r.cls.join(' '));
+      assert.equal(r.dg, '19:26:51');
+      await wbs({ on: false }, false);
+      assert.equal((await read()).hidden, true, 'the timer outlived the World Boss being switched off');
+      // reduced motion: the final five minutes without the glow
+      await fresh({ reduced: true });
+      await wbs(FINAL, true);
+      r = await read();
+      assert.ok(r.cls.includes('s-final') && r.cls.includes('calm') && !r.cls.includes('glow'), r.cls.join(' '));
+      assert.equal(r.anim, 'none');
+    });
+
+    await fresh();
+    await t('c17 the LIVE clock is the arena a join would use', async () => {
+      await wbs({ live: liveOf('hydra', false, { ends: 600000 - 300 }) }, true);
+      assert.equal((await read()).left, '10:00');
+      await sleep(1100);
+      assert.equal((await read()).left, '09:59', 'the clock does not tick');
+    });
+
+    // Ruling C10-N29 (4). 04:13:29 to 04:12:30 is one minute rounded (253): two
+    // of the clock's own ticks, then 57 more seconds landed as state frames
+    // (each goes through placeWbTimer as a tick does), and the label is never
+    // written; the next second rounds to 252 and writes it once.
+    await t('c17 the label says the minute and is not rewritten every second', async () => {
+      await fresh();
+      await wbs({ next: 15209000 - 300 }, true);
+      assert.equal((await read()).aria, 'World Boss in 4 hours 13 minutes');
+      await cdp.ev(`(() => { const b = document.querySelector('#bay .wbt'); window.__aria = [];
+        new MutationObserver((ms) => { for (const m of ms) window.__aria.push(b.getAttribute('aria-label')); }).observe(b, { attributes: true, attributeFilter: ['aria-label'] }); return true; })()`);
+      if (!(await cdp.until(DG + ` === '04:13:27'`, 4000, 50))) throw new Error('the clock did not tick twice: ' + (await cdp.ev(DG)));
+      let ticks = 2;
+      for (let s = 15206; s >= 15150; s--) {
+        assert.equal(await cdp.ev(`(__wbs(${JSON.stringify({ next: s * 1000 - 300 })}), ${DG})`), hhmmss(s), 'the second ' + hhmmss(s) + ' did not show');
+        ticks++;
+      }
+      assert.equal(ticks, 59);
+      assert.deepEqual(await cdp.ev('window.__aria'), [], 'the label was written within the minute');
+      assert.equal((await read()).aria, 'World Boss in 4 hours 13 minutes');
+      await wbs({ next: 15149000 - 300 }, false);
+      assert.deepEqual(await cdp.ev('window.__aria'), ['World Boss in 4 hours 12 minutes'], 'the next minute was not written once');
+      await wbs(FINAL, false);
+      await cdp.until(`!document.querySelector('#bay .wbslot .slab')`, 3000);
+      assert.equal((await read()).aria, 'World Boss in 5 minutes');
+    });
+
+    await t('c17 the slab turns in 3D; reduced motion crossfades', async () => {
+      const SAMPLE = (ms) => `new Promise((done) => { const out = []; const t0 = performance.now();
+        const f = () => { const s = document.querySelector('#bay .wbslot .slab');
+          out.push({ slab: s ? s.style.transform : null, persp: s ? getComputedStyle(s.parentElement).perspective : null,
+            faces: [...document.querySelectorAll('#bay .wbslot .face')].map((e) => e.style.opacity),
+            rx: [...document.querySelectorAll('#bay .wbslot *')].filter((e) => /rotateX\\((?!0(\\.0+)?deg)/.test(e.style.transform)).map((e) => e.className),
+            drum: [...document.querySelectorAll('#bay .wbt:not(.face) .dg .dr')].map((e) => e.style.transform).filter(Boolean),
+            sx: [...document.querySelectorAll('#bay .wbslot *')].some((e) => /scale[XY]?\\(/.test(e.style.transform)) });
+          if (performance.now() - t0 < ${ms}) requestAnimationFrame(f); else done(out); }; requestAnimationFrame(f); })`;
+      for (const reduced of [false, true]) {
+        await fresh({ reduced });
+        const mode = reduced ? 'reduced motion' : 'motion';
+        await wbs(COUNT, true);
+        await sleep(200);
+        const go = cdp.ev(SAMPLE(1000));
+        await wbs({ live: liveOf('hydra', false) }, false);
+        const turn = await go;
+        // back to the countdown, then one second off it: a digit rolls (and the clock's own tick rolls one too)
+        const drumGo = cdp.ev(SAMPLE(1900));
+        await wbs({ live: null, next: 15154000 - 1300 }, false);
+        await sleep(900);
+        await wbs({ live: null, next: 15154000 - 2300 }, false);
+        const roll = await drumGo;
+        if (!reduced) {
+          assert.ok(turn.some((x) => /rotateX\(-?\d/.test(x.slab || '') && !/rotateX\(-?0(\.0+)?deg\)/.test(x.slab)), mode + ': the slab never turned: ' + JSON.stringify(turn.slice(0, 4)));
+          assert.ok(turn.filter((x) => x.slab).every((x) => x.persp && x.persp !== 'none'), mode + ': the slab turns with no perspective');
+          assert.ok(roll.some((x) => x.drum.some((d) => /rotateX\(-?[1-9]/.test(d))) || turn.some((x) => x.drum.some((d) => /rotateX\(-?[1-9]/.test(d))), mode + ': no digit rolled on its drum');
+        } else {
+          assert.ok(turn.every((x) => !x.rx.length && !x.drum.length), mode + ': something turned: ' + JSON.stringify(turn.find((x) => x.rx.length || x.drum.length)));
+          assert.ok(roll.every((x) => !x.drum.length), mode + ': a digit rolled');
+          assert.ok(turn.some((x) => x.faces.some((o) => +o > 0.02 && +o < 0.98)), mode + ': no crossfade: ' + JSON.stringify(turn.slice(0, 6)));
+        }
+        assert.ok(turn.every((x) => !x.sx), mode + ': a scaleX/scaleY squash');
+        // the tank's size change: 0.4 s, instant under reduced motion
+        const tr = await cdp.ev(`(() => { const c = getComputedStyle(document.querySelector('#bay .tankw img')); const p = c.transitionProperty.split(',').map((x) => x.trim()), d = c.transitionDuration.split(',').map((x) => parseFloat(x));
+          const i = p.indexOf('scale'); return i < 0 ? null : d[i % d.length]; })()`);   // a shorter list repeats (CSS Transitions 1, 2)
+        if (reduced) assert.ok(tr !== null && tr <= 0.001, mode + ': the tank size changes over ' + tr + ' s');
+        else assert.equal(tr, 0.4, mode + ': the tank size change is not 0.4 s');
+      }
+    });
+
+    // THE MORPH CONTRACT (RL-30) and the timer's data-self slot: home repainted
+    // in the middle of a turn (as a cc:social or cc:wb repaint does) keeps the
+    // turn, the button and what it shows.
+    await t('c17 a repaint of home leaves the timer to itself', async () => {
+      await fresh();
+      await wbs(COUNT, true);
+      await sleep(200);
+      const r = await cdp.ev(`(() => { const b = document.querySelector('#bay .wbt'); b.__c17 = 1;
+        __wbs(${JSON.stringify({ live: liveOf('hydra', false) })});
+        const during = !!document.querySelector('#bay .wbslot .slab'), html = b.innerHTML, style = b.getAttribute('style');
+        Bay.show('home');
+        const b2 = document.querySelector('#bay .wbt');
+        return { during, after: !!document.querySelector('#bay .wbslot .slab'), same: b2 === b && b2.__c17 === 1, cls: [...b2.classList],
+          html: b2.innerHTML === html, style: b2.getAttribute('style') === style, aria: b2.getAttribute('aria-label') }; })()`);
+      assert.ok(r.during, 'no turn began');
+      assert.ok(r.after, 'the repaint cut the turn short');
+      assert.ok(r.same, 'the repaint replaced the timer');
+      assert.ok(r.cls.includes('s-live') && !r.cls.includes('hidden'), r.cls.join(' '));
+      assert.ok(r.html && r.style, 'the repaint changed what the timer shows or where it stands');
+      assert.equal(r.aria, 'Join the World Boss');
+      if (!(await cdp.until(`!document.querySelector('#bay .wbslot .slab')`, 3000))) throw new Error('the turn never ended');
+      assert.equal((await read()).name, 'NEON HYDRA');
+    });
+
+    await fresh();
+    await t('c17 nothing about the boss before spawn', async () => {
+      for (const o of [COUNT, FINAL]) {
+        await wbs(o, true);
+        const r = await read();
+        const slot = await cdp.ev(`document.querySelector('#bay .wbslot').innerHTML.toUpperCase()`);
+        for (const w of SECRET) {
+          assert.ok(!r.text.toUpperCase().includes(w), 'the timer shows ' + w);
+          assert.ok(!r.labels.toUpperCase().includes(w), 'the timer\'s labels say ' + w);
+          assert.ok(!slot.includes(w), 'the timer\'s markup holds ' + w);
+        }
+      }
+    });
+
+    await t('c17 a page with no account sees the timer and can join', async () => {
+      await fresh();
+      assert.equal(await cdp.ev(`!!(window.Cloud && typeof Cloud.hasSession === 'function' && Cloud.hasSession())`), false, 'the page has an account');
+      await wbs({ live: liveOf('hydra', false) }, true);
+      assert.equal((await read()).hidden, false);
+      await clickTimer();
+      if (!(await cdp.until(`window.__tx.some((f) => f.type === 'wb' && f.op === 'join')`, 20000, 100))) throw new Error('no join was sent');
+      const want = await cdp.ev(`({ type: 'wb', op: 'join', rack: WB_HOST.rack(), skin: mySkin() })`);
+      const j = (await wbTx()).filter((f) => f.op === 'join');
+      assert.deepEqual(j, [want]);
+      assert.ok(Array.isArray(want.rack) && want.rack.length === 3 && typeof want.skin === 'string', JSON.stringify(want));
+      const n0 = await cdp.ev('window.__tx.length');
+      await inject(cdp, [{ type: 'wb', op: 'noid' }]);
+      const claim = await cdp.ev(`window.__tx.slice(${n0}).filter((f) => f.type === 'name')`);
+      assert.equal(claim.length, 1, 'no name claim after noid: ' + JSON.stringify(await cdp.ev(`window.__tx.slice(${n0})`)));
+      assert.equal(claim[0].account, undefined, 'the claim was made for an account');
+      assert.equal((await read()).join, 'Loading');
+      assert.equal(await joins(), 1, 'joined again before the claim was answered');
+      await inject(cdp, [{ type: 'name', ok: true, name: 'Dusty Mesa' }]);
+      assert.equal(await joins(), 2, 'no second join once the claim was answered');
+      const j2 = (await wbTx()).filter((f) => f.op === 'join');
+      assert.deepEqual(j2[1], want);
+      await inject(cdp, [{ type: 'name', ok: true, name: 'Dusty Mesa' }]);
+      assert.equal(await joins(), 2, 'a later name reply joined again');
+    });
+
+    await t('c17 the refusals', async () => {
+      const TEXT = {
+        claim: 'Can\'t join right now. Try again in a few minutes.',
+        address: 'Too many players on this connection are already in this World Boss.',
+        full: 'All World Boss arenas are full. Try again in a minute.',
+      };
+      const cases = [
+        ['a refused claim', [{ type: 'wb', op: 'noid' }, { type: 'name', ok: false, error: 'unavailable' }], TEXT.claim],
+        ['busy address', [{ type: 'wb', op: 'busy', why: 'address' }], TEXT.address],
+        ['full', [{ type: 'wb', op: 'full' }], TEXT.full],
+      ];
+      await fresh();
+      await wbs({ live: liveOf('hydra', false) }, true);
+      for (const [what, frames, text] of cases) {
+        const n = await joins();
+        await clickTimer();
+        if (!(await cdp.until(`window.__tx.filter((f) => f.type === 'wb' && f.op === 'join').length > ${n}`, 20000, 100))) throw new Error(what + ': no join was sent');
+        assert.equal((await read()).join, 'Loading', what);
+        const t0 = await cdp.ev('window.__toasts.length');
+        await inject(cdp, frames);
+        if (!(await cdp.until(`window.__toasts.length > ${t0}`, 5000, 50))) throw new Error(what + ': no toast');
+        assert.deepEqual(await cdp.ev(`window.__toasts.slice(${t0})`), [text], what);
+        assert.equal((await read()).join, 'JOIN', what + ': still Loading after the refusal');
+      }
+    });
+
+    // Ruling C10-N29 (2): no answer at all in 15 s, and a socket that is down,
+    // say what a refused claim says and give JOIN back.
+    await t('c17 a join with no answer gives up after 15 s, and so does one with no socket', async () => {
+      await fresh();
+      await wbs({ live: liveOf('hydra', false) }, true);
+      const t0 = await cdp.ev('window.__toasts.length'), s0 = Date.now();
+      await clickTimer();
+      if (!(await cdp.until(`window.__tx.some((f) => f.type === 'wb' && f.op === 'join')`, 20000, 100))) throw new Error('no join was sent');
+      assert.equal((await read()).join, 'Loading');
+      if (!(await cdp.until(`window.__toasts.length > ${t0}`, 20000, 100))) throw new Error('no toast in 20 s');
+      const took = Date.now() - s0;
+      assert.ok(took >= 14900 && took <= 18000, 'it gave up after ' + took + ' ms, not 15 s');
+      assert.deepEqual(await cdp.ev(`window.__toasts.slice(${t0})`), [CANT]);
+      assert.equal((await read()).join, 'JOIN', 'still Loading after the wait');
+      assert.equal(await cdp.ev('wbJoinLoading()'), false);
+      assert.equal(await joins(), 1);
+      await cdp.ev('(S.ws.readyState = 3, true)');
+      const t1 = await cdp.ev('window.__toasts.length');
+      await clickTimer();
+      if (!(await cdp.until(`window.__toasts.length > ${t1}`, 20000, 100))) throw new Error('no toast with the socket down');
+      assert.deepEqual(await cdp.ev(`window.__toasts.slice(${t1})`), [CANT]);
+      assert.equal((await read()).join, 'JOIN', 'still Loading with the socket down');
+      assert.equal(await joins(), 1, 'a join went with the socket down');
+    });
+
+    await t('c17 JOIN reads Loading until the fight opens', async () => {
+      await fresh({ init: `try { localStorage.setItem('cc_wb_seen', '1'); } catch {}` });
+      await wbs({ live: liveOf('hydra', false) }, true);
+      await clickTimer();
+      let r = await read();
+      assert.equal(r.join, 'Loading'); assert.equal(r.aria, 'Loading');
+      if (!(await cdp.until(`window.__tx.some((f) => f.type === 'wb' && f.op === 'join')`, 20000, 100))) throw new Error('no join was sent');
+      await sleep(300);
+      assert.equal((await read()).join, 'Loading', 'Loading ended before the fight opened');
+      assert.equal(await cdp.ev('wbJoinLoading()'), true);
+      await clickTimer();
+      assert.equal(await joins(), 1, 'a second tap while Loading joined again');
+      await cdp.ev(`(handle(${JSON.stringify(snapFrame({ arenaId: 'skyline', bossId: 'hydra', lv: 3 }))}), true)`);
+      if (!(await cdp.until('wbActive()', 20000))) throw new Error('the fight never opened');
+      assert.equal(await cdp.ev('wbJoinLoading()'), false, 'still Loading with the fight open');
+    });
+
+    await t('c17 the pulse and the Join sheet', async () => {
+      await fresh();
+      assert.equal(await cdp.ev('Bay.wbJoinSheet()'), false, 'a sheet with nothing live');
+      await wbs({ live: liveOf('hydra', false) }, true);
+      const p = await cdp.ev(`(() => { Bay.wbPulse(); const b = document.querySelector('#bay .wbt'); return { cls: b.classList.contains('pulse'), anim: getComputedStyle(b).animationName }; })()`);
+      assert.ok(p.cls && /wbtpulse/.test(p.anim), JSON.stringify(p));
+      if (!(await cdp.until(`!document.querySelector('#bay .wbt').classList.contains('pulse')`, 3000))) throw new Error('the pulse never ended');
+      await sleep(400);
+      assert.equal(await cdp.ev(`document.querySelector('#bay .wbt').classList.contains('pulse')`), false, 'it pulsed again');
+      const SHEET = `(() => { const s = document.querySelector('.wbs'); if (!s || s.hidden) return null;
+        return { line: s.querySelector('.wbs-l').textContent.trim(), buttons: [...s.querySelectorAll('button')].map((b) => b.textContent.trim()), role: s.getAttribute('role'), bayInert: $('bay').inert }; })()`;
+      assert.equal(await cdp.ev('Bay.wbJoinSheet()'), true);
+      assert.deepEqual(await cdp.ev(SHEET), { line: 'NEON HYDRA is live. Join now?', buttons: ['Join', 'Not now'], role: 'dialog', bayInert: true });
+      const n0 = (await wbTx()).length;
+      await cdp.ev(`([...document.querySelectorAll('.wbs button')].find((b) => b.textContent.trim() === 'Not now').click(), true)`);
+      assert.equal(await cdp.ev(SHEET), null, 'Not now left the sheet up');
+      assert.equal(await cdp.ev(`$('bay').inert`), false);
+      await sleep(500);
+      assert.equal((await wbTx()).length, n0, 'Not now sent something');
+      assert.equal(await cdp.ev('Bay.wbJoinSheet()'), true);
+      await cdp.ev(`([...document.querySelectorAll('.wbs button')].find((b) => b.textContent.trim() === 'Join').click(), true)`);
+      assert.equal(await cdp.ev(SHEET), null, 'Join left the sheet up');
+      if (!(await cdp.until(`window.__tx.some((f) => f.type === 'wb' && f.op === 'join')`, 20000, 100))) throw new Error('Join sent no join');
+    });
+
+    await t('c17 no page errors', () => { assert.deepEqual(cdp.errors, []); });
   } finally {
     cdp.close(); srv.stop();
   }

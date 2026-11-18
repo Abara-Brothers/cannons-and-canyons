@@ -2749,6 +2749,12 @@ function claimLater(ws, account = claimAccount) {
   }, wait);
 }
 function nameClaimed(m) {
+  // A World Boss JOIN waiting on this claim (task C17; wbFrame's noid): the
+  // join goes again once it is answered, and a refusal ends it with a toast.
+  if (wbJoining && wbJoining.claim === 'sent' && m && m.type === 'name') {
+    if (m.ok === true) { wbJoining.claim = 'done'; wbJoinSend(); }
+    else if (m.error) { wbJoinEnd(); showToast(WB_JOIN_CANT, true); }
+  }
   if (m && m.type === 'name' && m.ok !== true && m.error) { if (claimWs && claimWs === S.ws) claimLater(claimWs); return; }
   if (!m || m.type !== 'name' || m.ok !== true || typeof m.name !== 'string' || !m.name) return;
   clearTimeout(claimTimer); claimTries = 0;
@@ -3453,11 +3459,24 @@ function wbFrame(m) {
     case 'state':
       window.CC_WB = { on: m.on, next: m.next, live: m.live, dev: m.dev, offset: m.now - Date.now(), at: Date.now() };
       document.dispatchEvent(new Event('cc:wb'));
+      wbPreload();
       break;
     case 'dev': case 'record': case 'carry':
       if (typeof wbReplyTo[m.op] === 'function') wbReplyTo[m.op](m);
       break;
+    case 'noid':
+      // A JOIN FROM A SOCKET WITH NO NAME YET (task C17): the server wants the
+      // name claimed first. It is claimed once, as a guest's (an account's
+      // socket has said its hello), and the join goes again on the answer
+      // (nameClaimed); a second noid for the same join is a refusal.
+      if (!wbJoining) break;
+      if (!wbJoining.claim) { wbJoining.claim = 'sent'; sendClaim(S.ws, false); }
+      else { wbJoinEnd(); showToast(WB_JOIN_CANT, true); }
+      break;
     default:
+      // A join the server turned away (full, or busy) ends Loading; the fight's
+      // router says why, as it always has.
+      if (wbJoining && (m.op === 'full' || m.op === 'busy')) wbJoinEnd();
       if (WB) { WB.handle(m, performance.now()); break; }
       wbQueuePush(m);
       loadWB();
@@ -3510,6 +3529,66 @@ function loadWB() {
     return null;
   });
   return wbLoading;
+}
+
+// JOINING FROM HOME (task C17). The home timer while a boss is up, and the
+// Join sheet, call wbJoin(from): the fight's modules (loadWB) and the day's
+// art (preload) come down first, then {type: 'wb', op: 'join', rack, skin}
+// goes. From the tap until the fight opens (wbScreen.enterFight) the timer
+// reads Loading, and a second tap joins nothing. A socket with no name yet is
+// answered noid: the name is claimed (wbFrame) and the join goes once more on
+// the claim's answer (nameClaimed); a refused claim, or a socket that is down,
+// says WB_JOIN_CANT. Full and busy end Loading and wb.js words them. With no
+// answer at all in WB_JOIN_WAIT_MS, Loading ends and says the same.
+const WB_JOIN_WAIT_MS = 15000;
+const WB_JOIN_CANT = "Can't join right now. Try again in a few minutes.";
+let wbJoining = null;              // { from, claim: '' | 'sent' | 'done', timer }
+function wbJoinLoading() { return !!wbJoining; }
+function wbJoinEnd() {
+  if (!wbJoining) return;
+  clearTimeout(wbJoining.timer);
+  wbJoining = null;
+  document.dispatchEvent(new Event('cc:wb'));
+}
+function wbJoin(from) {
+  const w = window.CC_WB, L = w && w.on === true ? w.live : null;
+  if (!L || typeof L !== 'object' || wbJoining || wbActive()) return false;
+  const j = { from: String(from || ''), claim: '', timer: 0 };
+  wbJoining = j;
+  j.timer = setTimeout(() => { if (wbJoining !== j) return; wbJoinEnd(); showToast(WB_JOIN_CANT, true); }, WB_JOIN_WAIT_MS);
+  document.dispatchEvent(new Event('cc:wb'));
+  loadWB().then((ctl) => {
+    if (wbJoining !== j) return null;
+    if (!ctl) { wbJoinEnd(); showToast(WB_JOIN_CANT, true); return null; }
+    return Promise.resolve(ctl.preload(L.arena)).catch(() => false).then(() => { if (wbJoining === j) wbJoinSend(); });
+  });
+  return true;
+}
+function wbJoinSend() {
+  if (!(S.ws && S.ws.readyState === 1)) { wbJoinEnd(); showToast(WB_JOIN_CANT, true); return; }
+  sendMsg({ type: 'wb', op: 'join', rack: WB_HOST.rack(), skin: mySkin() });
+}
+// THE FIGHT'S FILES COME DOWN BEFORE THEY ARE ASKED FOR (task C17): the modules
+// once the countdown is in its final five minutes, and the day's arena as soon
+// as its boss is up (once an arena), so a JOIN waits on the server and not on
+// the files.
+let wbPreloadTimer = 0, wbPreloaded = '';
+function wbPreload() {
+  clearTimeout(wbPreloadTimer); wbPreloadTimer = 0;
+  const w = window.CC_WB;
+  if (!w || w.on !== true) return;
+  if (w.live && typeof w.live === 'object' && typeof w.live.arena === 'string') {
+    const a = w.live.arena;
+    if (wbPreloaded === a) return;
+    wbPreloaded = a;
+    loadWB().then((ctl) => { if (!ctl) { if (wbPreloaded === a) wbPreloaded = ''; return; } ctl.preload(a); });
+    return;
+  }
+  wbPreloaded = '';
+  if (!Number.isFinite(w.next)) return;
+  const ms = w.next - (Date.now() + w.offset) - 300000;
+  if (ms <= 0) loadWB();
+  else if (ms < 2147483647) wbPreloadTimer = setTimeout(() => { wbPreloadTimer = 0; loadWB(); }, ms);
 }
 
 // THE DEVELOPER MENU'S ASK (task C20; spec 5.11). bay.js's Developer sheet
@@ -10049,6 +10128,7 @@ const wbScreen = {
     wbAsk = null;
   },
   enterFight() {
+    wbJoinEnd();                           // the fight is open: the timer's Loading is over (task C17)
     showScreen('game');
     $('game').classList.add('wbf');
     S.playing = false; S.anim = null; S.terrain = null;

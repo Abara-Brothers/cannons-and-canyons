@@ -373,6 +373,18 @@ function state() {
 // frame did.
 const tankPad = (cssW) => Math.ceil(cssW * 0.15) + 2;
 const TANK_CACHE = new Map();
+// THE TOP OF EVERY COLUMN OF THE SPRITE (task C17), kept beside it under the
+// same key: per device-pixel column, the first row from the top with any paint
+// in it (-1 for an empty column). Home's tank is drawn smaller while the World
+// Boss timer shows (ruling C10-N26), by as little as keeps its top -- gun and
+// pennant included -- clear of the timer, and this is how that is known.
+// Read once per sprite, from the canvas the sprite is made from.
+const TANK_TOPS = new Map();
+function tankTopsOf(cv) {
+  const W = cv.width, H = cv.height, d = cv.getContext('2d').getImageData(0, 0, W, H).data, tops = new Int16Array(W).fill(-1);
+  for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) if (d[(y * W + x) * 4 + 3] > 0) { tops[x] = y; break; }
+  return { w: W, h: H, tops };
+}
 function tankURL(skinId, cssW) {
   const key = skinId + '@' + cssW;
   if (TANK_CACHE.has(key)) return TANK_CACHE.get(key);
@@ -414,6 +426,7 @@ function tankURL(skinId, cssW) {
     out.width = canvas.width; out.height = canvas.height;
     out.getContext('2d').drawImage(canvas, 0, 0);
     url = out.toDataURL('image/png');
+    TANK_TOPS.set(key, tankTopsOf(out));
   } catch (e) {
     try { if (has('reportClientError')) reportClientError('bay tank', e); } catch {}
   } finally {
@@ -448,16 +461,28 @@ function dust() {
 // so its frame starts at the top of .tankw as it always did. The reflection's
 // is not: flipped about its own middle, the frame's floor is already at its
 // top, and .refl (overflow:hidden, the frame's width) cuts off the pad.
+// o.cap: this tank may be drawn smaller (home, under the World Boss timer; task
+// C17, ruling C10-N26), a uniform scale, set by placeWbTimer through --tks on
+// #bay. It turns about the tank's floor under its middle (--tko, on the
+// sprite, whose top-left is the pad's), so the tank stands where it stood. The
+// reflection is what this function draws for a tank that size standing there:
+// mirrored, as at every size, about the line 2u above its frame's foot, which
+// is a scale about the point 4u above the floor -- 0.2h above the reflection's
+// box (--rtx, --rty: how far that moves the sprite's middle per unit it
+// shrinks). data-tk names the sprite, so its column tops can be found.
+// drawTank is untouched: the sprite is the same picture, drawn smaller.
 function stage(skinId, o) {
   const w = o.w, h = Math.round(w * 246 / 300), sink = o.sink || 0, pad = tankPad(w);
   const pw = Math.round(w * 1.5), ph = Math.round(pw * 0.193);
   const src = tankURL(skinId, w);
   const img = (style, extra) => src ? '<img src="' + src + '" alt="Your tank" style="width:' + u(w + pad) + ';max-width:none' + (style || '') + '"' + (extra || '') + '>' : '';
+  const capR = o.cap ? ';--rtx:' + u(-pad / 2) + ';--rty:' + u(-(+(0.2 * h + (h + pad) / 2).toFixed(3))) : '';
+  const capT = o.cap ? ';--tko:' + u(w / 2) + ' ' + u(+(pad + 0.8 * h).toFixed(3)) + '" data-tk="' + esc(skinId) + '@' + w : '';
   return '<div class="plat" style="left:' + u(o.cx - pw / 2) + ';top:' + u(o.cy - ph / 2) + ';width:' + u(pw) + ';height:' + u(ph) + '">'
     + '<span class="plate"></span><span class="platc"></span><span class="rim"></span>'
     + '<span class="ringw" style="left:0;top:' + u(Math.round((ph - pw) / 2)) + ';width:' + u(pw) + ';height:' + u(pw) + '"><span class="ring"></span></span></div>'
-    + '<div class="refl" style="left:' + u(o.cx - w / 2) + ';top:' + u(o.cy - 7 + sink) + ';width:' + u(w) + ';height:' + u(Math.round(h * 0.34)) + '">' + img('', ' alt=""') + '</div>'
-    + '<div class="tankw" style="left:' + u(o.cx - w / 2) + ';top:' + u(o.cy - 3 - h + sink) + ';width:' + u(w) + '">' + img(';margin-top:' + u(-pad)) + '</div>';
+    + '<div class="refl" style="left:' + u(o.cx - w / 2) + ';top:' + u(o.cy - 7 + sink) + ';width:' + u(w) + ';height:' + u(Math.round(h * 0.34)) + capR + '">' + img('', ' alt=""') + '</div>'
+    + '<div class="tankw" style="left:' + u(o.cx - w / 2) + ';top:' + u(o.cy - 3 - h + sink) + ';width:' + u(w) + capT + '">' + img(';margin-top:' + u(-pad)) + '</div>';
 }
 
 /* ---- inner-page chrome: same room, different station ------------------------ */
@@ -4344,7 +4369,8 @@ SCREENS.home = function () {
     // on its far rim, and the top of the sprite -- the barrel's end -- stays
     // clear of the boards' lowest edge at the top of its bob. Position only:
     // the sprite, its size and drawTank are untouched (the design is locked).
-    + stage(s.skinId, { cx: 466, cy: 320, w: 204, sink: 20 })
+    // (cap: drawn smaller while the World Boss timer shows; stage(), task C17.)
+    + stage(s.skinId, { cx: 466, cy: 320, w: 204, sink: 20, cap: true })
     + '<div class="top">'
     +   '<div class="mark">Cannons <i>&amp;</i> Canyons<span>Abara Brothers &middot; Launch Bay</span></div>'
     +   '<div class="grow"></div>'
@@ -4357,6 +4383,10 @@ SCREENS.home = function () {
     +   '<button class="chip sq" data-go="settings" title="Settings">' + IC.gear + '</button>'
     + '</div>'
     + '<div class="boards">' + boards + '</div>'
+    // THE WORLD BOSS TIMER (task C17) places and paints itself (placeWbTimer,
+    // after every draw of home); the markup only gives it its place, in every
+    // state, hidden until there is something to show (THE MORPH CONTRACT).
+    + '<div class="wbslot" data-self><button type="button" class="wbt hidden" data-wbt></button></div>'
     + sqPanel()
     + '<div class="pnl stn" style="right:' + u(18) + ';width:' + u(196) + '"><div class="ph">Bay stations<s></s></div>' + stations + '</div>'
     + '<div class="lbar">'
@@ -4406,6 +4436,12 @@ function crossfade(oldImg, tplImg) {
 }
 function morphNode(live, tpl) {
   if (live.nodeType === 3 && tpl.nodeType === 3) { if (live.data !== tpl.data) live.data = tpl.data; return; }
+  // A NODE THAT PAINTS ITSELF (data-self) is the template's to place and never
+  // to change: the World Boss timer (task C17) turns, rolls its digits and
+  // places itself between repaints, and a cc:social or cc:wb repaint must not
+  // cut a turn, stop a drum or undo where it stands. Only its place among its
+  // siblings is the markup's, which is why SCREENS.home draws it every time.
+  if (live.nodeType === 1 && tpl.nodeType === 1 && live.tagName === tpl.tagName && live.hasAttribute('data-self') && tpl.hasAttribute('data-self')) return;
   if (live.nodeType !== 1 || tpl.nodeType !== 1 || live.tagName !== tpl.tagName) { live.replaceWith(tpl.cloneNode(true)); return; }
   if (live.tagName === 'IMG' && live.getAttribute('src') !== tpl.getAttribute('src') && live.closest(XF_SCOPE)) { crossfade(live, tpl); return; }
   for (const a of tpl.attributes) if (live.getAttribute(a.name) !== a.value) live.setAttribute(a.name, a.value);
@@ -4539,6 +4575,9 @@ function render(name) {
   // The Squad box's list, cut where it cuts nothing it draws (sqRest; only
   // home has it).
   sqRest();
+  // The World Boss timer, on home only (task C17): placed from the card's own
+  // geometry after every draw, entrance or repaint.
+  if (current === 'home') placeWbTimer();
 }
 
 function go(name) {
@@ -4578,9 +4617,10 @@ function sqLockWhy(k, v) {
 }
 document.addEventListener('click', (e) => {
   const host = $('bay'); if (!host || !host.classList.contains('active')) return;
-  const t = e.target.closest('[data-go],[data-back],[data-set],[data-toggle],[data-launch],[data-rdy],[data-pick],[data-old],[data-skin],[data-solo],[data-cs],[data-fr],[data-sq],[data-doc],[data-wbdetail],[data-wbdev]');
+  const t = e.target.closest('[data-go],[data-back],[data-set],[data-toggle],[data-launch],[data-rdy],[data-pick],[data-old],[data-skin],[data-solo],[data-cs],[data-fr],[data-sq],[data-doc],[data-wbdetail],[data-wbdev],[data-wbt]');
   if (!t || !host.contains(t)) return;
   if (has('Audio')) Audio.ensure();
+  if ('wbt' in t.dataset) { wbtPress(); return; }
   // The lobby's Back IS Cancel. Leaving any other way strands a queued create
   // (it would flush into a room nobody asked for, and the grace timer would
   // yank the bay back to the lobby) or, in a solo room, leaves the in-page
@@ -5010,6 +5050,514 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   wbdClose();
 }, true);
+/* ---- World Boss: the home timer and the Join sheet (task C17) --------------
+   ONE PANEL, DIRECTLY UNDER THE BOSS FIGHT CARD AND EXACTLY ITS WIDTH (owner,
+   2026-10-16; the approved design is the preview's section A). It counts down
+   to the day's spawn (WORLD BOSS IN over the countdown, the bell beside it),
+   turns amber for the final five minutes, and once the boss is up shows LIVE,
+   the level badge, the boss's name, the time left and the players in it: then
+   the whole panel is JOIN, and reads Loading from the tap until the fight
+   opens. There is no result state: a fight that ends turns straight back to
+   the next countdown. Every change of state is a slab turned about its long
+   axis in perspective, and every digit rolls on its own drum; under reduced
+   motion the states crossfade and the digits change in place. Nothing about
+   the boss -- name, level, arena -- is in the panel, its labels or its markup
+   before it spawns. With the World Boss off, or on with nothing to count to
+   and nothing live, the button is hidden (it stays in the markup: THE MORPH
+   CONTRACT; its slot is data-self, so a repaint of home never touches it).
+   THE TANK IS DRAWN SMALLER WHILE THE PANEL SHOWS (ruling C10-N26 (1)): at the
+   top of its 7u bob, the top of the tank, gun and pennant included, stays at
+   least 3.5u under the bottom of the panel's TALLEST state at this size (the
+   countdown, the final minutes, and the fight of the boss CC_WB names, or of
+   every boss while none is named), so the tank keeps one size through every
+   change of state. A uniform scale about its floor, over 0.4 s (at once under
+   reduced motion), never under 0.60; the platform and the ring stay.
+   TEXT (ruling C10-N26 (3)): every word is at least 12 px at 874x402 and on
+   every screen at least that large both ways, where only a long name may step
+   down, to 12 px. On a smaller screen a row that is over may step its name
+   down to 15u, give up as much as 1u of its gaps and padding, and then step
+   its other words down to 13u (wbtFit), in that order. */
+// TWINS of public/wb/wb-const.js BOSSES (name, mega name, level) and of
+// wb-clock.js hhmmss / mmss: a classic script cannot import them, and
+// test/wb_ui.mjs c17 holds every name, level and colour equal to the module's.
+const WBT_BOSS = {
+  cratermaw: ['CRATERMAW', 'CRATERMAW PRIME', 1],
+  scorpion: ['CRYSTAL SCORPION', 'TWINSTING', 2],
+  hydra: ['NEON HYDRA', 'HYDRA OVERLORD', 3],
+  stormwing: ['STORMWING', 'TEMPEST STORMWING', 4],
+  warden: ['ECLIPSE WARDEN', 'ECLIPSE TITAN', 5],
+};
+const wbtTwo = (n) => String(n).padStart(2, '0');
+const wbtWhole = (s) => Math.max(0, Math.floor(s) || 0);
+const wbtHms = (s) => { const v = wbtWhole(s); return wbtTwo(Math.floor(v / 3600)) + ':' + wbtTwo(Math.floor(v / 60) % 60) + ':' + wbtTwo(v % 60); };
+const wbtMs = (s) => { const v = wbtWhole(s); return wbtTwo(Math.floor(v / 60)) + ':' + wbtTwo(v % 60); };
+// Hand-drawn icons (the approved preview's): the bell, the clock, the crowd.
+const WBT_IC = {
+  bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><g class="rays" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.2 7.4c.4-1.6 1.3-3 2.6-4"/><path d="M20.8 7.4c-.4-1.6-1.3-3-2.6-4"/></g>'
+    + '<g class="bsw"><g class="clp"><path d="M12 15.6v2.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle class="clap" cx="12" cy="19.2" r="1.75"/></g>'
+    + '<path class="bb" d="M12 3.6c-3.2 0-5.4 2.4-5.4 5.7v3.4c0 1.2-.5 2.3-1.5 3.1l-.9.8h15.6l-.9-.8c-1-.8-1.5-1.9-1.5-3.1V9.3c0-3.3-2.2-5.7-5.4-5.7z"/>'
+    + '<path d="M12 3.6c-3.2 0-5.4 2.4-5.4 5.7v3.4c0 1.2-.5 2.3-1.5 3.1l-.9.8h15.6l-.9-.8c-1-.8-1.5-1.9-1.5-3.1V9.3c0-3.3-2.2-5.7-5.4-5.7z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>'
+    + '<ellipse class="mouth" cx="12" cy="16.6" rx="7.6" ry="1" stroke="currentColor" stroke-width="1.3"/><circle cx="12" cy="2.6" r="1.1" fill="currentColor"/></g></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4.4l2.8 1.8M9.6 2.6h4.8"/></svg>',
+  crowd: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15.5h7.6l1-2.4H4.4z" fill="currentColor" opacity=".6"/><rect x="2.4" y="15.5" width="9.4" height="3.4" rx="1.7" fill="currentColor" opacity=".6"/><path d="M12.2 12.6h8.2l1.1-2.6H13.6z" fill="currentColor"/><rect x="11.6" y="12.6" width="10.2" height="3.7" rx="1.8" fill="currentColor"/><path d="M17.2 10l3.4-2.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+};
+// The slab's edge colour in each state (the preview's EDGE).
+const WBT_EDGE = { count: '#34405e', final: '#7a5a16', live: '#782229', mega: '#76285f' };
+const wbt = { st: 'hidden', sig: '', flip: null, tick: 0, again: 0, pulse: 0, pulseT: 0, plans: new Map(), gen: 0, sheet: null, from: null };
+
+// ---- the state, on the server's clock
+const wbtOff = () => { const w = window.CC_WB; return w && Number.isFinite(w.offset) ? w.offset : 0; };
+// Whole seconds to `at`, rounded UP as the approved preview's aLeft is: 04:59
+// shows until the last of that second has gone.
+const wbtLeft = (at, now) => (Number.isFinite(at) ? Math.max(0, Math.ceil((at - now) / 1000)) : 0);
+const wbtLiveSt = (st) => st === 'live' || st === 'mega';
+// 'hidden' | 'count' | 'final' | 'live' | 'mega', at a client time (Date.now()
+// when absent). Final is the last 300 s of the countdown, as shown.
+function wbTimerState(nowClient) {
+  const w = window.CC_WB;
+  if (!w || w.on !== true) return 'hidden';
+  const L = w.live;
+  if (L && typeof L === 'object' && Object.prototype.hasOwnProperty.call(WBT_BOSS, L.boss)) return L.mega === true ? 'mega' : 'live';
+  if (!Number.isFinite(w.next)) return 'hidden';
+  return wbtLeft(w.next, (Number.isFinite(nowClient) ? nowClient : Date.now()) + wbtOff()) > 300 ? 'count' : 'final';
+}
+function wbtData(st) {
+  const w = window.CC_WB, now = Date.now() + wbtOff();
+  if (!wbtLiveSt(st)) return { left: wbtLeft(w.next, now), at: w.next };
+  const L = w.live, B = WBT_BOSS[L.boss];
+  return { left: wbtLeft(L.ends, now), at: L.ends, id: L.boss, name: st === 'mega' ? B[1] : B[0], lv: B[2],
+    players: Number.isFinite(L.players) ? Math.max(0, Math.floor(L.players)) : 0 };
+}
+
+// ---- the panel's markup: rows are spans (a button holds phrasing content only)
+const wbtDigits = (str) => str.split('').map((ch) => (ch === ':' ? '<i class="c">:</i>' : '<i class="d"><b class="dr"><s class="f0">' + ch + '</s><s class="f1"></s></b></i>')).join('');
+// The six things a live panel shows, in two layouts (the preview's):
+//   wide (2 lines): [LVL 3] NEON HYDRA / (dot) LIVE 07:42 (crowd) 23 ... JOIN
+//   tall (3 lines): (dot) LIVE ... [LVL 3] / NEON HYDRA / (clock) 07:42 (crowd) 23 ... JOIN
+// The badge carries the level's word for a screen reader (ruling C10-N26 (2));
+// the panel shows no word and no pips.
+function wbtInner(st, d, lay, ld) {
+  if (!wbtLiveSt(st)) return '<span class="tc"><span class="lab">World Boss in</span><span class="dg">' + wbtDigits(wbtHms(d.left)) + '</span></span><span class="bell" aria-hidden="true">' + WBT_IC.bell + '</span>';
+  const L = WBR_LV[d.lv] || ['', '#eef3ff'];
+  const badge = st === 'mega' ? '<b class="lvb mega" aria-label="MEGA, LVL ' + d.lv + ', ' + L[0] + '">MEGA</b>'
+    : '<b class="lvb" style="--lc:' + L[1] + '" aria-label="LVL ' + d.lv + ', ' + L[0] + '">LVL ' + d.lv + '</b>';
+  const name = '<span class="bn">' + esc(d.name) + '</span>', live = '<span class="live"><i></i>LIVE</span>';
+  const time = (icon) => '<span class="tm">' + (icon ? WBT_IC.clock : '') + '<b data-k="left">' + wbtMs(d.left) + '</b></span>';
+  const ppl = '<span class="pp">' + WBT_IC.crowd + '<b data-k="ppl">' + d.players + '</b></span>';
+  const join = '<span class="join">' + (ld ? 'Loading' : 'JOIN') + '</span>';
+  if (lay === 'tall') return '<span class="row r1">' + live + '<span class="grow"></span>' + badge + '</span><span class="row r2">' + name + '</span>'
+    + '<span class="row r3">' + time(true) + ppl + '<span class="grow"></span>' + join + '</span>';
+  return '<span class="row r1">' + badge + name + '</span><span class="row r2">' + live + time(false) + ppl + '<span class="grow"></span>' + join + '</span>';
+}
+const wbtCls = (st, lay, ld, calm) => 'wbt s-' + st + ' l-' + lay + (st === 'final' && !calm ? ' glow' : '') + (calm ? ' calm' : '') + (ld ? ' ld' : '');
+// WHAT A SCREEN READER HEARS (ruling C10-N29 (4)): the time to the spawn
+// rounded to the minute, in words ('World Boss in 4 hours 13 minutes'), and the
+// label is rewritten only when those words change (wbtBuild, wbtUpdate), so a
+// reader on the focused button is not read a new label every second.
+const wbtSay = (n, one) => n + ' ' + one + (n === 1 ? '' : 's');
+function wbtAbout(left) {
+  const m = Math.round(left / 60), h = Math.floor(m / 60), mm = m % 60;
+  if (m < 1) return 'under a minute';
+  return (h ? wbtSay(h, 'hour') : '') + (h && mm ? ' ' : '') + (mm ? wbtSay(mm, 'minute') : '');
+}
+const wbtLabel = (st, d, ld) => (!wbtLiveSt(st) ? 'World Boss in ' + wbtAbout(d.left) : ld ? 'Loading' : 'Join the World Boss');
+
+// ---- measuring, on the app's own axes (the rotation shim turns the page 90
+// degrees clockwise in a narrow portrait window: a box's left is its top there)
+const wbtRot = () => getComputedStyle(document.documentElement).getPropertyValue('--rotated').trim() === '1';
+const wbtBox = (r, rot) => (rot ? { l: r.top, r: r.bottom, h: r.width } : { l: r.left, r: r.right, h: r.height });
+// Is anything over? The suite's own reading (test/wb_ui.mjs c17): every row's,
+// and the countdown column's, children inside it, and every child of the panel
+// inside its border.
+function wbtRowOver(row, rot) {
+  const B = (e) => wbtBox(e.getBoundingClientRect(), rot), rr = B(row);
+  for (const ch of row.children) {
+    if (ch.classList.contains('grow') || getComputedStyle(ch).display === 'none') continue;
+    const c = B(ch); if (c.r > rr.r + 0.05 || c.l < rr.l - 0.05) return true;
+  }
+  return false;
+}
+function wbtOver(el, rot) {
+  for (const row of el.querySelectorAll('.row, .tc')) if (wbtRowOver(row, rot)) return true;
+  const B = (e) => wbtBox(e.getBoundingClientRect(), rot);
+  const cs = getComputedStyle(el), p = B(el), l = p.l + (parseFloat(cs.borderLeftWidth) || 0), r = p.r - (parseFloat(cs.borderRightWidth) || 0);
+  for (const ch of el.children) { const c = B(ch); if (c.r > r + 0.05 || c.l < l - 0.05) return true; }
+  return false;
+}
+// A row that is over makes room (ruling C10-N26 (3)): the name's own row steps
+// the name down a quarter pixel at a time to its floor (12 px; 15u on a small
+// screen if that is less); on a small screen only, any row still over then
+// gives up as much as 1u of the gaps and padding (--gt), a quarter u at a time,
+// and then every other word steps down together to 13u (12 px if less).
+function wbtFit(el, env) {
+  if (!wbtOver(el, env.rot)) return;
+  const U = env.U, bn = el.querySelector('.bn');
+  if (bn) {
+    const lo = env.big ? 12 : Math.min(12, 15 * U), row = bn.parentElement;
+    for (let fs = parseFloat(getComputedStyle(bn).fontSize); fs > lo + 1e-3 && wbtRowOver(row, env.rot);) { fs = Math.max(lo, fs - 0.25); bn.style.fontSize = fs.toFixed(2) + 'px'; }
+  }
+  if (env.big) return;
+  for (let g = 1; g <= 4 && wbtOver(el, env.rot); g++) el.style.setProperty('--gt', String(g / 4));
+  const words = [...el.querySelectorAll('.lab, .dg, .live, .tm, .pp, .lvb, .join')], lo = Math.min(12, 13 * U);
+  const fs0 = words.map((e) => parseFloat(getComputedStyle(e).fontSize));
+  for (let d = 0.25; wbtOver(el, env.rot); d += 0.25) {
+    let moved = false;
+    words.forEach((e, i) => { if (fs0[i] - d + 0.25 > lo + 1e-6) { e.style.fontSize = Math.max(lo, fs0[i] - d).toFixed(2) + 'px'; moved = true; } });
+    if (!moved) break;
+  }
+}
+// Where the panel goes, read from the layout (never from a box on the screen:
+// the cards rise into place on the way in), in the stage's own px.
+function wbtEnv(host) {
+  const stg = host.querySelector('.stage'), bd = host.querySelector('.boards'), cards = bd ? bd.children : null;
+  if (!stg || !cards || cards.length < 3) return null;
+  const cs = (e) => getComputedStyle(e), px = (v) => parseFloat(v) || 0;
+  const U = px(cs(stg).width) / 932;
+  if (!(U > 0)) return null;
+  const b = cs(bd), gap = px(b.columnGap);
+  const cl = px(b.left) + px(cs(cards[0]).width) + gap + px(cs(cards[1]).width) + gap, cw = px(cs(cards[2]).width);
+  const top = px(b.top) + px(cs(cards[2]).height) + Math.max(3, 5 * U);
+  const rot = wbtRot(), vw = rot ? innerHeight : innerWidth, vh = rot ? innerWidth : innerHeight;
+  const big = vw >= 874 && vh >= 402, tank = wbtTank(host, U);
+  const key = [U.toFixed(4), cl.toFixed(3), cw.toFixed(3), top.toFixed(3), big ? 1 : 0, rot ? 1 : 0, wbt.gen, tank ? tank.key : ''].join('|');
+  return { U, cl, cw, top, rot, big, tank, key };
+}
+// The tank as it stands at its layout size: the sprite's top-left, the size of
+// one of its device pixels, its floor under its middle (the point it scales
+// about, --tko) and its column tops (TANK_TOPS; all at the very top, the most
+// careful answer, if they were never read).
+function wbtTank(host, U) {
+  const tw = host.querySelector('.tankw[data-tk]');
+  if (!tw || !tw.querySelector('img')) return null;
+  const tk = tw.getAttribute('data-tk'), w = +tk.split('@').pop();
+  if (!(w > 0)) return null;
+  const c = getComputedStyle(tw), pad = tankPad(w), h = Math.round(w * 246 / 300);
+  const x0 = parseFloat(c.left) || 0, y0 = (parseFloat(c.top) || 0) + (parseFloat(c.marginTop) || 0) - pad * U;
+  const T = TANK_TOPS.get(tk), tops = T ? T.tops : new Int16Array(64);
+  return { key: tk + '@' + x0.toFixed(2) + ',' + y0.toFixed(2), x0, y0, s: (w + pad) * U / tops.length, tops, ox: x0 + (w / 2) * U, oy: y0 + (pad + 0.8 * h) * U };
+}
+// Is the tank, drawn at k, clear of `need` (the panel's bottom, plus 3.5u, plus
+// the 7u of its bob) in every column under the panel?
+function wbtClear(T, k, L, R, need) {
+  const s = T.s, sw = k * s;
+  for (let c = 0; c < T.tops.length; c++) {
+    const t = T.tops[c]; if (t < 0) continue;
+    const x = T.ox + k * (T.x0 + c * s - T.ox);
+    if (x + sw <= L || x >= R) continue;
+    if (T.oy + k * (T.y0 + t * s - T.oy) < need) return false;
+  }
+  return true;
+}
+const wbtNeed = (env, ht) => env.top + ht + 10.5 * env.U + 0.25;
+// The largest size, in steps of 0.0025 of the layout size, never under 0.60.
+// (A screen that needed less would show the tank under the panel; the suite
+// would say so at that size. ruling C10-N26 (1))
+function wbtCapFor(env, ht) {
+  const T = env.tank; if (!T) return 1;
+  const need = wbtNeed(env, ht), L = env.cl - 1, R = env.cl + env.cw + 1;
+  for (let i = 0; i <= 160; i++) { const k = (1000 - 2.5 * i) / 1000; if (wbtClear(T, k, L, R, need)) return k; }
+  return 0.6;
+}
+// One state measured off screen in the slot (removed at once, never painted):
+// whether anything is over once fitted, and how tall it is.
+function wbtMeasure(env, slot, st, d, lay, ld) {
+  const el = document.createElement('button');
+  el.type = 'button'; el.tabIndex = -1; el.setAttribute('aria-hidden', 'true');
+  el.className = wbtCls(st, lay, ld, true);
+  el.style.cssText = 'left:' + env.cl + 'px;top:' + env.top + 'px;width:' + env.cw + 'px;visibility:hidden';
+  el.innerHTML = wbtInner(st, d, lay, ld);
+  slot.appendChild(el);
+  wbtFit(el, env);
+  const r = { over: wbtOver(el, env.rot), ht: wbtBox(el.getBoundingClientRect(), env.rot).h };
+  el.remove();
+  return r;
+}
+// A boss's fight, live or fused, at this size: three lines (the name on its own
+// row) when they fit without drawing the tank smaller, else two when they fit,
+// else three (a name too long to sit beside the badge; ruling C10-N26 (2)).
+// Measured with three figures of players, with one and with Loading, so
+// neither the count nor a tap moves it: it fits as all three, and is as tall as
+// the tallest of them (a row with less in it steps less down).
+function wbtForm(env, slot, id, mega) {
+  const key = env.key + '|' + id + (mega ? '+' : '');
+  let f = wbt.plans.get(key);
+  if (f) return f;
+  const B = WBT_BOSS[id], st = mega ? 'mega' : 'live', d = (players) => ({ left: 600, players, id, name: mega ? B[1] : B[0], lv: B[2] });
+  const two = (lay) => {
+    const v = [wbtMeasure(env, slot, st, d(188), lay, false), wbtMeasure(env, slot, st, d(8), lay, false), wbtMeasure(env, slot, st, d(188), lay, true)];
+    return { lay, ok: v.every((x) => !x.over), ht: Math.max(...v.map((x) => x.ht)) };
+  };
+  const tall = two('tall');
+  if (tall.ok && (!env.tank || wbtClear(env.tank, 1, env.cl - 1, env.cl + env.cw + 1, wbtNeed(env, tall.ht)))) f = tall;
+  else { const wide = two('wide'); f = wide.ok ? wide : tall; }
+  if (wbt.plans.size > 400) wbt.plans.clear();
+  wbt.plans.set(key, f);
+  return f;
+}
+// The tallest state at this size, and the tank's size under it.
+function wbtPlan(env, slot) {
+  const w = window.CC_WB, L = w && w.live, ids = L && Object.prototype.hasOwnProperty.call(WBT_BOSS, L.boss) ? [L.boss] : Object.keys(WBT_BOSS);
+  const key = env.key + '|plan|' + ids.join(',');
+  let p = wbt.plans.get(key);
+  if (p) return p;
+  let ht = 0;
+  for (const st of ['count', 'final']) ht = Math.max(ht, wbtMeasure(env, slot, st, { left: 86399 }, 'count', false).ht);
+  for (const id of ids) for (const m of [false, true]) ht = Math.max(ht, wbtForm(env, slot, id, m).ht);
+  p = { ht, k: wbtCapFor(env, ht) };
+  wbt.plans.set(key, p);
+  return p;
+}
+function wbtCap(host, k, calm) {
+  const v = k >= 1 ? '1' : k.toFixed(4);
+  if (host.style.getPropertyValue('--tks') !== v) host.style.setProperty('--tks', v);
+  const d = calm ? '0s' : '.4s';
+  if (host.style.getPropertyValue('--tkd') !== d) host.style.setProperty('--tkd', d);
+}
+
+// ---- tweens (the preview's): a turn eases in, overshoots a little and settles
+const wbtC01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const wbtLerp = (a, b, f) => a + (b - a) * f;
+const wbtEase = (f) => { f = wbtC01(f); return f * f * (3 - 2 * f); };
+const wbtEaseIO = (f) => { f = wbtC01(f); return f < 0.5 ? 4 * f * f * f : 1 - Math.pow(-2 * f + 2, 3) / 2; };
+const wbtTurnEase = (p) => (p < 0.82 ? 1.03 * wbtEaseIO(p / 0.82) : 1.03 - 0.03 * wbtEase((p - 0.82) / 0.18));
+const WBT_KEY = (() => { const v = [-0.42, -0.62, 0.66], m = Math.hypot(v[0], v[1], v[2]); return v.map((x) => x / m); })();
+const wbtShade = (hex, k) => 'rgb(' + [1, 3, 5].map((i) => Math.round(Math.min(255, Math.max(0, parseInt(hex.slice(i, i + 2), 16) * k)))).join(',') + ')';
+const wbtTweens = new Set();
+let wbtRaf = 0;
+function wbtKick() {
+  if (wbtRaf) return;
+  const go = () => {
+    wbtRaf = 0;
+    const n = performance.now();
+    for (const tw of [...wbtTweens]) { const p = wbtC01((n - tw.t0) / tw.dur); tw.fn(p); if (p >= 1) { wbtTweens.delete(tw); if (tw.done) tw.done(); } }
+    if (wbtTweens.size) wbtRaf = requestAnimationFrame(go);
+  };
+  wbtRaf = requestAnimationFrame(go);
+}
+function wbtTween(dur, fn, done) { const tw = { t0: performance.now(), dur, fn, done }; wbtTweens.add(tw); fn(0); wbtKick(); return tw; }
+function wbtEnd(tw) { if (!tw || !wbtTweens.has(tw)) return; wbtTweens.delete(tw); tw.fn(1); if (tw.done) tw.done(); }
+
+// ---- a digit's drum: the new digit comes over the top as the drum turns
+function wbtRoll(cell, nd, calm) {
+  const dr = cell.firstElementChild, f0 = dr && dr.children[0], f1 = dr && dr.children[1];
+  if (!f0 || !f1 || nd == null) return;
+  if (cell._tw && cell._to === nd) return;
+  if (cell._tw) { const t = cell._tw; cell._tw = null; wbtEnd(t); }
+  if (f0.textContent === nd) return;
+  cell._to = nd;
+  if (calm) { f0.textContent = nd; return; }
+  f1.textContent = nd;
+  cell._tw = wbtTween(320, (p) => {
+    const e = wbtTurnEase(p);
+    dr.style.transform = 'translateZ(-.52em) rotateX(' + (-90 * e).toFixed(2) + 'deg)';
+    f0.style.opacity = (1 - 0.7 * wbtC01(e)).toFixed(3); f1.style.opacity = (0.3 + 0.7 * wbtC01(e)).toFixed(3);
+  }, () => { cell._tw = null; f0.textContent = nd; f1.textContent = ''; dr.style.transform = ''; f0.style.opacity = ''; f1.style.opacity = ''; });
+}
+
+// ---- a change of state: the panel as it was and as it is now, on the two
+// faces of a slab with thickness, turned about its long axis in perspective;
+// the edges show as it turns, each face is shaded by where it points (a key
+// light from the upper left), and its shadow on the wall follows it. The real
+// button is rebuilt at once, under the slab and still the tap target.
+// Reduced motion: the old face fades out over the new panel, nothing turns.
+function wbtFace(btn) {
+  const f = btn.cloneNode(true);
+  f.removeAttribute('data-wbt'); f.removeAttribute('aria-label'); f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1; f.inert = true;
+  f.classList.remove('pulse', 'under'); f.classList.add('face');
+  return { el: f, l: btn.offsetLeft, t: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight };
+}
+function wbtStopFlip() { const f = wbt.flip; if (!f) return; wbt.flip = null; wbtEnd(f.tw); }
+function wbtTurn(slot, old, btn, from, to, calm, U) {
+  if (calm) {
+    slot.appendChild(old.el);
+    btn.style.opacity = '0';
+    const f = { tw: null };
+    f.tw = wbtTween(220, (p) => { old.el.style.opacity = (1 - p).toFixed(3); btn.style.opacity = p.toFixed(3); },
+      () => { if (wbt.flip === f) wbt.flip = null; old.el.remove(); btn.style.opacity = ''; });
+    wbt.flip = f;
+    return;
+  }
+  const nb = wbtFace(btn), o = old, n = nb, TH = Math.max(4, 7 * U);
+  btn.classList.add('under');
+  const slab = document.createElement('div'); slab.className = 'slab';
+  const sh = document.createElement('div'); sh.className = 'cshadow';
+  for (const f of [o.el, n.el]) { f.style.left = '0px'; f.style.top = '0px'; f.insertAdjacentHTML('beforeend', '<i class="sh"></i><i class="sp"></i>'); }
+  const eg = [0, 1, 2, 3].map(() => { const e = document.createElement('i'); e.className = 'eg'; return e; });
+  slab.append(o.el, n.el, ...eg);
+  slot.append(sh, slab);
+  const K = WBT_KEY, dot = (x, y, z) => x * K[0] + y * K[1] + z * K[2], d0 = K[2];
+  const fs = o.el.querySelector('.sh'), fp = o.el.querySelector('.sp'), bs = n.el.querySelector('.sh'), bp = n.el.querySelector('.sp');
+  const f = { tw: null };
+  f.tw = wbtTween(660, (p) => {
+    const e = wbtTurnEase(p), th = -180 * e, r = th * Math.PI / 180, cs = Math.cos(r), sn = Math.sin(r);
+    const arc = Math.sin(Math.PI * wbtC01(e)), wob = 9 * arc * (p < 0.5 ? 1 : 0.6), lift = 14 * arc, wr = wob * Math.PI / 180, cw = Math.cos(wr), sw = Math.sin(wr);
+    // a normal after rotateX(th), then rotateY(wob)
+    const N3 = (x, y, z) => { const y1 = y * cs - z * sn, z1 = y * sn + z * cs; return [x * cw + z1 * sw, y1, -x * sw + z1 * cw]; };
+    const m = wbtEase((p - 0.3) / 0.36), W = wbtLerp(o.w, n.w, m), H = wbtLerp(o.h, n.h, m), cx = wbtLerp(o.l + o.w / 2, n.l + n.w / 2, m), top = wbtLerp(o.t, n.t, m);
+    slab.style.cssText = 'left:' + (cx - W / 2).toFixed(2) + 'px;top:' + top.toFixed(2) + 'px;width:' + W.toFixed(2) + 'px;height:' + H.toFixed(2) + 'px;transform:translateZ(' + lift.toFixed(2) + 'px) rotateY(' + wob.toFixed(2) + 'deg) rotateX(' + th.toFixed(2) + 'deg)';
+    o.el.style.left = ((W - o.w) / 2).toFixed(2) + 'px'; o.el.style.top = ((H - o.h) / 2).toFixed(2) + 'px'; o.el.style.transform = 'translateZ(' + (TH / 2).toFixed(2) + 'px)';
+    n.el.style.left = ((W - n.w) / 2).toFixed(2) + 'px'; n.el.style.top = ((H - n.h) / 2).toFixed(2) + 'px'; n.el.style.transform = 'rotateX(180deg) translateZ(' + (TH / 2).toFixed(2) + 'px)';
+    // the edges: top and bottom turn into view, the ends show a sliver in perspective
+    const ec = p < 0.5 ? WBT_EDGE[from] : WBT_EDGE[to];
+    const setE = (el, css, v) => { el.style.cssText = css; const q = N3(v[0], v[1], v[2]), d = Math.max(0, dot(q[0], q[1], q[2])); el.style.background = 'linear-gradient(180deg,' + wbtShade(ec, 0.62 + 0.8 * d) + ',' + wbtShade(ec, 0.4 + 0.62 * d) + ')'; };
+    setE(eg[0], 'left:0;top:' + ((H - TH) / 2).toFixed(2) + 'px;width:' + W.toFixed(2) + 'px;height:' + TH.toFixed(2) + 'px;transform:rotateX(90deg) translateZ(' + (H / 2).toFixed(2) + 'px)', [0, -1, 0]);
+    setE(eg[1], 'left:0;top:' + ((H - TH) / 2).toFixed(2) + 'px;width:' + W.toFixed(2) + 'px;height:' + TH.toFixed(2) + 'px;transform:rotateX(-90deg) translateZ(' + (H / 2).toFixed(2) + 'px)', [0, 1, 0]);
+    setE(eg[2], 'left:' + ((W - TH) / 2).toFixed(2) + 'px;top:0;width:' + TH.toFixed(2) + 'px;height:' + H.toFixed(2) + 'px;transform:rotateY(-90deg) translateZ(' + (W / 2).toFixed(2) + 'px)', [-1, 0, 0]);
+    setE(eg[3], 'left:' + ((W - TH) / 2).toFixed(2) + 'px;top:0;width:' + TH.toFixed(2) + 'px;height:' + H.toFixed(2) + 'px;transform:rotateY(90deg) translateZ(' + (W / 2).toFixed(2) + 'px)', [1, 0, 0]);
+    // the faces' own light: the old darkens as it tips away from the key light,
+    // the new catches it as it comes up, and a sheen slides across each
+    const nf = N3(0, 0, 1), df = dot(nf[0], nf[1], nf[2]), db = -df;
+    fs.style.opacity = Math.min(0.78, Math.max(0, d0 - df) * 1.05).toFixed(3); fp.style.opacity = Math.min(0.5, Math.max(0, df - d0) * 1.8 + 0.18 * Math.sin(Math.min(1, e * 2) * Math.PI)).toFixed(3);
+    bs.style.opacity = Math.min(0.78, Math.max(0, d0 - db) * 1.05).toFixed(3); bp.style.opacity = Math.min(0.5, Math.max(0, db - d0) * 1.8 + 0.18 * Math.sin(wbtC01(e * 2 - 1) * Math.PI)).toFixed(3);
+    fp.style.backgroundPosition = (100 - e * 160).toFixed(1) + '% 0'; bp.style.backgroundPosition = (160 - e * 160).toFixed(1) + '% 0';
+    // its shadow on the wall behind: as tall as the slab looks from the front, a little below it
+    const Hp = Math.abs(cs) * H + Math.abs(sn) * TH;
+    sh.style.cssText = 'left:' + (cx - W / 2 - 6 + lift * 0.25).toFixed(2) + 'px;top:' + (top + H / 2 - Hp / 2 + 5 * U + lift * 0.45).toFixed(2) + 'px;width:' + (W + 12 + lift).toFixed(2) + 'px;height:' + (Hp + 8 + lift * 0.4).toFixed(2) + 'px;opacity:' + ((0.6 + 0.2 * Math.abs(sn)) * (1 - 0.35 * arc)).toFixed(3);
+  }, () => { if (wbt.flip === f) wbt.flip = null; slab.remove(); sh.remove(); btn.classList.remove('under'); });
+  wbt.flip = f;
+}
+
+// ---- placing it: after every draw of home, on every state frame, on the
+// clock's tick, when the bay changes size and when a font arrives
+function wbtBuild(btn, st, d, lay, ld, calm, env) {
+  const pulsing = btn.classList.contains('pulse');
+  btn.className = wbtCls(st, lay, ld, calm) + (pulsing ? ' pulse' : '');
+  btn.style.cssText = 'left:' + env.cl + 'px;top:' + env.top + 'px;width:' + env.cw + 'px';
+  btn.dataset.lay = lay;
+  btn.innerHTML = wbtInner(st, d, lay, ld);
+  const a = wbtLabel(st, d, ld);
+  if (btn.getAttribute('aria-label') !== a) btn.setAttribute('aria-label', a);
+  wbtFit(btn, env);
+}
+function wbtUpdate(btn, st, d, calm) {
+  if (!wbtLiveSt(st)) {
+    const str = wbtHms(d.left).replace(/:/g, '');
+    btn.querySelectorAll('.dg .d').forEach((c, i) => wbtRoll(c, str[i], calm));
+  } else {
+    const l = btn.querySelector('[data-k=left]'), t = wbtMs(d.left), p = btn.querySelector('[data-k=ppl]');
+    if (l && l.textContent !== t) l.textContent = t;
+    if (p && p.textContent !== String(d.players)) p.textContent = String(d.players);
+  }
+  const a = wbtLabel(st, d, btn.classList.contains('ld'));
+  if (btn.getAttribute('aria-label') !== a) btn.setAttribute('aria-label', a);
+}
+function wbtHide(host, btn) {
+  wbtStopFlip();
+  if (!btn.classList.contains('hidden') || btn.firstChild) {
+    btn.className = 'wbt hidden'; btn.innerHTML = ''; btn.removeAttribute('style'); btn.removeAttribute('aria-label'); delete btn.dataset.lay;
+  }
+  wbt.sig = ''; wbt.st = 'hidden';
+  clearTimeout(wbt.tick); wbt.tick = 0;
+  wbtCap(host, 1, G.MOTION_OK === false);
+}
+// The clock ticks when the shown second changes (rounded up, so a little after
+// each whole second of what is left), only while home is on stage.
+function wbtTickArm(d) {
+  clearTimeout(wbt.tick); wbt.tick = 0;
+  if (!Number.isFinite(d.at)) return;
+  const rem = d.at - (Date.now() + wbtOff());
+  if (rem <= 0) return;
+  wbt.tick = setTimeout(() => { wbt.tick = 0; placeWbTimer(); }, rem - (Math.ceil(rem / 1000) - 1) * 1000 + 15);
+}
+function placeWbTimer() {
+  const host = $('bay');
+  if (!host || current !== 'home') return;
+  const slot = host.querySelector('.wbslot'), btn = slot && slot.querySelector('.wbt[data-wbt]');
+  if (!btn) return;
+  // Drawn before the bay is put on stage (showScreen draws home first): placed
+  // on the next frame, once it is.
+  if (!host.classList.contains('active')) {
+    if (!wbt.again) wbt.again = requestAnimationFrame(() => { wbt.again = 0; if (host.classList.contains('active')) placeWbTimer(); });
+    return;
+  }
+  const st = wbTimerState(), calm = G.MOTION_OK === false;
+  if (st === 'hidden') { wbtHide(host, btn); return; }
+  const env = wbtEnv(host); if (!env) return;
+  const plan = wbtPlan(env, slot), d = wbtData(st), ld = wbtLiveSt(st) && !!fn('wbJoinLoading') && wbJoinLoading() === true;
+  const lay = wbtLiveSt(st) ? wbtForm(env, slot, d.id, st === 'mega').lay : 'count';
+  const sig = [st, lay, d.id || '', ld ? 1 : 0, calm ? 1 : 0, env.key, String(d.players == null ? '' : d.players).length, (wbtLiveSt(st) ? wbtMs(d.left) : wbtHms(d.left)).length].join('|');
+  if (sig !== wbt.sig || btn.classList.contains('hidden')) {
+    const turn = !btn.classList.contains('hidden') && wbt.sig !== '' && wbt.st !== 'hidden' && wbt.st !== st;
+    const from = wbt.st;
+    wbtStopFlip();
+    const old = turn ? wbtFace(btn) : null;
+    wbtBuild(btn, st, d, lay, ld, calm, env);
+    wbt.sig = sig;
+    if (old) wbtTurn(slot, old, btn, from, st, calm, env.U);
+  } else wbtUpdate(btn, st, d, calm);
+  wbt.st = st;
+  wbtCap(host, plan.k, calm);
+  wbtTickArm(d);
+  wbtPulseRun();
+}
+// A tap: the whole panel is JOIN while the fight is up. On the countdown it
+// does nothing yet: the bell (World Boss alerts) is task C19's.
+function wbtPress() {
+  if (wbtLiveSt(wbTimerState()) && fn('wbJoin')) wbJoin('timer');
+}
+
+// ---- Bay.wbPulse(): the panel pulses once (an alert brought the player
+// here). Held for up to 10 s while the panel is not on screen.
+function wbPulse() {
+  wbt.pulse = performance.now() + 10000;
+  wbtPulseRun();
+  return true;
+}
+function wbtPulseRun() {
+  if (!wbt.pulse) return;
+  if (performance.now() > wbt.pulse) { wbt.pulse = 0; return; }
+  const host = $('bay'), b = host && current === 'home' && host.classList.contains('active') ? host.querySelector('.wbslot .wbt[data-wbt]:not(.hidden)') : null;
+  if (!b) return;
+  wbt.pulse = 0;
+  b.classList.remove('pulse'); void b.offsetWidth; b.classList.add('pulse');
+  clearTimeout(wbt.pulseT);
+  wbt.pulseT = setTimeout(() => { for (const x of document.querySelectorAll('#bay .wbslot .wbt.pulse')) x.classList.remove('pulse'); }, 1000);
+}
+
+// ---- Bay.wbJoinSheet(): "<BOSS NAME> is live. Join now?" with Join and Not
+// now, over whatever is on screen; false (and no sheet) when nothing is live.
+// The bay under it takes no tap and no focus while it is up; Escape and a tap
+// outside it are Not now, which sends nothing.
+const wbtSheetLine = (st) => { const L = window.CC_WB.live, B = WBT_BOSS[L.boss]; return (st === 'mega' ? B[1] : B[0]) + ' is live. Join now?'; };
+function wbJoinSheet() {
+  const st = wbTimerState();
+  if (!wbtLiveSt(st)) return false;
+  let el = wbt.sheet;
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'wbs'; el.hidden = true;
+    el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'wbsL');
+    el.innerHTML = '<div class="wbs-c"><p class="wbs-l" id="wbsL"></p><div class="wbs-b"><button type="button" class="wbs-go" data-k="join">Join</button><button type="button" class="wbs-no" data-k="no">Not now</button></div></div>';
+    el.addEventListener('click', (e) => {
+      const t = e.target;
+      if (t === el || (t.closest && t.closest('[data-k=no]'))) { wbsClose(); return; }
+      if (t.closest && t.closest('[data-k=join]')) { wbsClose(); if (fn('wbJoin')) wbJoin('sheet'); }
+    });
+    ($('app') || document.body).appendChild(el);
+    wbt.sheet = el;
+  }
+  el.querySelector('.wbs-l').textContent = wbtSheetLine(st);
+  if (el.hidden) { wbt.from = document.activeElement !== document.body ? document.activeElement : null; el.hidden = false; }
+  const bay = $('bay'); if (bay) bay.inert = true;
+  el.querySelector('[data-k=join]').focus();
+  return true;
+}
+function wbsClose() {
+  const el = wbt.sheet;
+  if (!el || el.hidden) return;
+  el.hidden = true;
+  const bay = $('bay'); if (bay && !wbd.open) bay.inert = false;
+  const back = wbt.from; wbt.from = null;
+  if (back && back.isConnected && typeof back.focus === 'function') back.focus();
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !wbt.sheet || wbt.sheet.hidden) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  wbsClose();
+}, true);
+window.addEventListener('resize', () => requestAnimationFrame(() => { if (current === 'home') placeWbTimer(); }));
+if (document.fonts) document.fonts.addEventListener('loadingdone', () => { wbt.gen++; wbt.plans.clear(); if (current === 'home') placeWbTimer(); });
+
 // A state frame landed (app.js, cc:wb): Bay controls shows or hides the
 // Developer button in place, and a sheet whose account stopped being a
 // developer's closes; one still open repaints its live line.
@@ -5018,6 +5566,14 @@ document.addEventListener('cc:wb', () => {
   if (wbd.open && !wbdRole()) wbdClose();
   else if (wbd.open && wbd.pane === 'spawn' && !wbd.ask) wbdPaint(false);
   if (host && host.classList.contains('active') && current === 'settings') render(current);
+  // Home's timer places itself (task C17), and a Join sheet whose fight has
+  // gone closes; one still up names the boss as it now is (a fusion).
+  if (host && host.classList.contains('active') && current === 'home') placeWbTimer();
+  if (wbt.sheet && !wbt.sheet.hidden) {
+    const st = wbTimerState();
+    if (st !== 'live' && st !== 'mega') wbsClose();
+    else wbt.sheet.querySelector('.wbs-l').textContent = wbtSheetLine(st);
+  }
 });
 // A newer copy of the World Boss record landed (app.js, cc:wbrecord): the
 // Service record redraws in place, and the badge turns over if its level rose.
@@ -5025,9 +5581,9 @@ document.addEventListener('cc:wbrecord', () => {
   const host = $('bay');
   if (host && host.classList.contains('active') && current === 'career') render(current);
 });
-if (fn('showScreen')) { const orig2 = showScreen; showScreen = function (name) { if (name === 'game') wbdClose(); return orig2.apply(this, arguments); }; }
+if (fn('showScreen')) { const orig2 = showScreen; showScreen = function (name) { if (name === 'game') { wbdClose(); wbsClose(); } return orig2.apply(this, arguments); }; }
 
-window.Bay = { show: render, go, back, state, tankURL, MODES, haptic, rankFor, applyMotion, landSquad, where, showData: dataOpen };
+window.Bay = { show: render, go, back, state, tankURL, MODES, haptic, rankFor, applyMotion, landSquad, where, showData: dataOpen, wbPulse, wbJoinSheet };
 
 // refreshAccountChip() fires this the moment a session changes; the two screens
 // that show the account (home chip, Bay controls row) redraw in place. Only

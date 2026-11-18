@@ -3622,3 +3622,121 @@ body.reduce-motion #bay .bcard::after,body.reduce-motion #bay .mbi::after,body.r
 /* the approved 38 px button takes taps over at least 44 px (the footer's padding) */
 .wbc .go::before { content: ''; position: absolute; left: 0; right: 0; top: min(-3px, calc((38 * var(--wbcu) - 44px) / 2)); bottom: min(-3px, calc((38 * var(--wbcu) - 44px) / 2)); }
 .wbc .go svg { width: calc(13 * var(--wbcu)); height: calc(13 * var(--wbcu)); fill: currentColor; }
+
+/* ---- World Boss: the home timer and the Join sheet (task C17) ----------------
+   The approved panel (the preview's section A), on tokens of its own: it hangs
+   under the Boss Fight card, exactly its width (placeWbTimer sets its left,
+   top and width from the card's layout), every word at least 12 px at 874x402
+   and larger. --gt (0 to 1u) is the gap and padding a small screen's row may
+   give up when it is over (wbtFit, ruling C10-N26 (3)). The slot is the
+   stage's own size and takes no tap; the panel does, over at least 44 px from
+   its top across its whole width (::after, ruling C10-N26 (4)). */
+#bay .wbslot{position:absolute;left:0;top:0;width:100%;height:100%;z-index:13;pointer-events:none;perspective:calc(492 * var(--u));
+  --b-pnl-a:rgba(27,36,54,.96);--b-pnl-b:rgba(10,14,23,.97);--b-edge:rgba(140,168,214,.26);--b-ink:#eef3ff;--b-or:#ffb46b;--b-lab:#7f8fb5;
+  --b-desc:#b3c0de;--b-amber:#ffc94a;--b-red:#ff5a52;--b-mg:#ffcf4a;--b-mg2:#ff4fd8;--b-dark:#05070f;--b-or-3:#ffa055;--b-or-4:#ee6a1f;
+  --b-go-ink:#2a1102;--b-cy:#54c8ff;--b-shadow:rgba(0,0,0,.9)}
+#bay .wbslot > .wbt{pointer-events:auto}
+#bay .wbslot .slab,#bay .wbslot .cshadow,#bay .wbslot .face{pointer-events:none}
+#bay .wbt{position:absolute;z-index:3;display:grid;align-content:center;row-gap:calc(2 * var(--u));white-space:nowrap;min-width:0;text-align:left;
+  padding:calc(2 * var(--u)) calc((3 - var(--gt, 0)) * var(--u));border-radius:calc(4 * var(--u));
+  background:linear-gradient(180deg,var(--b-pnl-a),var(--b-pnl-b));border:1px solid var(--b-edge);
+  box-shadow:0 calc(10 * var(--u)) calc(20 * var(--u)) calc(-10 * var(--u)) var(--b-shadow);
+  color:var(--b-ink);font-family:Rajdhani,Barlow,system-ui,sans-serif;font-weight:700;line-height:1;text-transform:uppercase;cursor:pointer;-webkit-tap-highlight-color:transparent}
+#bay .wbt::after{content:"";position:absolute;left:-1px;right:-1px;top:-1px;height:max(calc(100% + 2px), 44px)}
+#bay .wbt:focus-visible{outline:2px solid var(--b-cy);outline-offset:2px}
+#bay .wbslot .wbt.under{opacity:0}
+#bay .wbslot .wbt.face{animation:none}
+/* (Bay controls' rows are .row too: their height, padding and rule are put back) */
+#bay .wbt .row{display:flex;align-items:center;gap:calc((4 - var(--gt, 0)) * var(--u));min-width:0;height:auto;min-height:max(14px, calc(17 * var(--u)));padding:0;border:0;white-space:nowrap}
+#bay .wbt .row > *{flex:none}
+#bay .wbt .row > .grow{flex:1 1 0;min-width:0}
+#bay .wbt .lab{font-size:max(12px, calc(15 * var(--u)));letter-spacing:.02em;color:var(--b-or)}
+/* counting and the final five minutes: the label over the countdown, the bell beside both */
+#bay .wbt.s-count,#bay .wbt.s-final{grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:calc((3 - var(--gt, 0)) * var(--u));
+  padding:calc(2.5 * var(--u)) calc((4 - var(--gt, 0)) * var(--u))}
+#bay .wbt .tc{display:grid;justify-items:center;row-gap:calc(1.5 * var(--u));min-width:0}
+/* the countdown: each digit is a little drum that turns in perspective when it changes */
+#bay .wbt .dg{display:inline-flex;font-size:max(15px, calc(20 * var(--u)));letter-spacing:0;color:var(--b-ink);font-variant-numeric:tabular-nums}
+#bay .wbt .dg .d{position:relative;display:inline-block;width:.54em;height:1.04em;overflow:hidden;perspective:2.6em;font-style:normal}
+#bay .wbt .dg .d .dr{position:absolute;left:0;top:0;width:100%;height:100%;transform-style:preserve-3d;transform:translateZ(-.52em)}
+#bay .wbt .dg .d s{position:absolute;left:0;top:0;width:100%;height:100%;display:block;text-align:center;line-height:1.04em;text-decoration:none;
+  -webkit-backface-visibility:hidden;backface-visibility:hidden}
+#bay .wbt .dg .d s.f0{transform:translateZ(.52em)}
+#bay .wbt .dg .d s.f1{transform:rotateX(90deg) translateZ(.52em)}
+#bay .wbt .dg .c{display:inline-block;width:.25em;text-align:center;line-height:1.04em;font-style:normal}
+#bay .wbt .bell{position:relative;flex:none;width:max(17px, calc(22 * var(--u)));height:max(17px, calc(22 * var(--u)));color:var(--b-lab);display:grid;place-items:center}
+#bay .wbt .bell svg{width:100%;height:100%;display:block;overflow:visible}
+#bay .wbt .bell .bb,#bay .wbt .bell .mouth{fill:none}
+#bay .wbt .bell .clap{fill:currentColor}
+#bay .wbt .bell .rays{opacity:0}
+/* the final five minutes: amber, a gentle breathing glow (none under reduced motion) */
+#bay .wbt.s-final{border-color:var(--b-amber);background:linear-gradient(180deg,rgba(66,46,12,.97),rgba(24,17,6,.97))}
+#bay .wbt.s-final .lab,#bay .wbt.s-final .dg{color:var(--b-amber)}
+/* (the class is "glow"; home's floor light is .glow too, so its box, blur and
+   margin are put back here, where the panel's own rules can win) */
+#bay .wbslot .wbt.glow{height:auto;margin-top:0;transform:none;filter:none;pointer-events:auto;animation:wbtbreathe 2.4s ease-in-out infinite}
+@keyframes wbtbreathe{0%,100%{box-shadow:0 0 0 0 rgba(255,201,74,0),0 calc(10 * var(--u)) calc(20 * var(--u)) calc(-10 * var(--u)) rgba(0,0,0,.9)}
+  50%{box-shadow:0 0 calc(12 * var(--u)) calc(1 * var(--u)) rgba(255,201,74,.42),0 calc(10 * var(--u)) calc(20 * var(--u)) calc(-10 * var(--u)) rgba(0,0,0,.9)}}
+/* live and fused: LIVE, the level, the name, the time left, the players and JOIN, in every layout */
+#bay .wbt.s-live,#bay .wbt.s-mega{padding:calc(2 * var(--u)) calc((3 - var(--gt, 0)) * var(--u))}
+/* THE THREE-LINE LAYOUT SITS TIGHTER (ruling C10-N29 (1)): its rows 1u apart
+   and 1u from its top and bottom, at every size. A name too long to sit beside
+   the badge (TEMPEST STORMWING beside MEGA at 812x375 and 874x402) takes this
+   layout, and at the approved 2u the tank under it would have to be drawn
+   under 0.60 of its size; at 1u it keeps at least that everywhere (c17). */
+#bay .wbt.s-live.l-tall,#bay .wbt.s-mega.l-tall{row-gap:calc(1 * var(--u));padding-top:calc(1 * var(--u));padding-bottom:calc(1 * var(--u))}
+#bay .wbt.s-live{border-color:var(--b-red);background:linear-gradient(180deg,rgba(64,16,18,.97),rgba(22,8,10,.97))}
+#bay .wbt.s-mega{border-color:var(--b-mg);background:linear-gradient(180deg,rgba(66,30,58,.97),rgba(26,10,24,.97))}
+#bay .wbt .live{display:inline-flex;align-items:center;gap:calc((3 - var(--gt, 0)) * var(--u));font-size:max(12px, calc(14 * var(--u)));letter-spacing:.04em;color:var(--b-red)}
+#bay .wbt.s-mega .live{color:var(--b-mg)}
+#bay .wbt .live i{width:calc(7 * var(--u));height:calc(7 * var(--u));border-radius:50%;background:var(--b-red);box-shadow:0 0 calc(5 * var(--u)) var(--b-red)}
+#bay .wbt.s-mega .live i{background:var(--b-mg2);box-shadow:0 0 calc(5 * var(--u)) var(--b-mg2)}
+#bay .wbt:not(.calm):not(.face) .live i{animation:wbtbeat 1.6s ease-in-out infinite}
+@keyframes wbtbeat{0%,100%{opacity:1}50%{opacity:.45}}
+#bay .wbt .bn{font-size:max(12px, calc(17 * var(--u)));letter-spacing:.02em;color:var(--b-ink)}
+#bay .wbt.l-tall .bn{font-size:max(14px, calc(19 * var(--u)))}
+#bay .wbt .tm,#bay .wbt .pp{display:inline-flex;align-items:center;gap:calc((2.5 - var(--gt, 0)) * var(--u));font-size:max(12px, calc(14 * var(--u)));color:var(--b-ink);font-variant-numeric:tabular-nums}
+#bay .wbt .tm svg,#bay .wbt .pp svg{width:max(11px, calc(12 * var(--u)));height:max(11px, calc(12 * var(--u)));flex:none;color:var(--b-desc)}
+#bay .wbt .tm b,#bay .wbt .pp b{font-weight:700}
+#bay .wbt.ld .pp{display:none}
+#bay .wbt .lvb{display:inline-flex;align-items:center;height:max(13px, calc(16 * var(--u)));padding:0 calc((3 - var(--gt, 0)) * var(--u));border-radius:calc(3 * var(--u));
+  background:var(--lc);color:var(--b-dark);font-size:max(12px, calc(14 * var(--u)));letter-spacing:.04em;font-weight:700;line-height:1}
+#bay .wbt .lvb.mega{background:linear-gradient(90deg,var(--b-mg),var(--b-mg2))}
+/* JOIN: a lit pill; its light stays inside the panel (nothing spills onto the tank below) */
+#bay .wbt .join{flex:none;display:grid;place-items:center;height:max(13px, calc(16 * var(--u)));line-height:1;padding:0 calc((4 - var(--gt, 0)) * var(--u));border-radius:calc(3 * var(--u));
+  background:linear-gradient(180deg,var(--b-or-3),var(--b-or-4));color:var(--b-go-ink);font-size:max(12px, calc(14 * var(--u)));letter-spacing:.06em;
+  box-shadow:inset 0 1px 0 rgba(255,236,210,.45),inset 0 -1px 0 rgba(90,30,0,.35)}
+/* the 3D turn between two states: a slab with thickness, the old state on its front, the new on its back */
+#bay .wbslot .slab{position:absolute;transform-style:preserve-3d}
+#bay .wbslot .slab > *{position:absolute;-webkit-backface-visibility:hidden;backface-visibility:hidden}
+#bay .wbslot .slab > .wbt{box-shadow:none!important;animation:none!important}
+#bay .wbslot .slab .sh,#bay .wbslot .slab .sp{position:absolute;inset:-1px;border-radius:inherit}
+#bay .wbslot .slab .sh{background:#000;opacity:0}
+#bay .wbslot .slab .sp{opacity:0;mix-blend-mode:screen;background:linear-gradient(100deg,rgba(255,236,200,0) 30%,rgba(255,236,200,.5) 50%,rgba(255,236,200,0) 70%) no-repeat;background-size:220% 100%}
+#bay .wbslot .slab .eg{border-radius:1px}
+#bay .wbslot .cshadow{position:absolute;border-radius:50%;background:radial-gradient(ellipse at 50% 50%,rgba(0,0,0,.55),rgba(0,0,0,0) 70%)}
+/* Bay.wbPulse(): one ring of light, once */
+#bay .wbslot .wbt.pulse{animation:wbtpulse .9s ease-out 1}
+@keyframes wbtpulse{0%{box-shadow:0 0 0 0 rgba(255,180,107,.7),0 calc(10 * var(--u)) calc(20 * var(--u)) calc(-10 * var(--u)) rgba(0,0,0,.9)}
+  100%{box-shadow:0 0 0 calc(10 * var(--u)) rgba(255,180,107,0),0 calc(10 * var(--u)) calc(20 * var(--u)) calc(-10 * var(--u)) rgba(0,0,0,.9)}}
+/* THE TANK DRAWN SMALLER UNDER THE TIMER (ruling C10-N26 (1)): --tks is the size
+   (1 with the timer hidden), set on #bay by placeWbTimer; --tko, --rtx and --rty
+   come with the stage (stage(), cap). A uniform scale over 0.4 s; at once under
+   reduced motion (--tkd, and the reduced-motion blocks above). */
+#bay[data-scr=home] .tankw img{scale:var(--tks,1);transform-origin:var(--tko,50% 50%);transition:opacity .35s ease,scale var(--tkd,.4s) ease}
+#bay[data-scr=home] .refl img{scale:var(--tks,1);translate:calc((1 - var(--tks,1)) * var(--rtx,0px)) calc((1 - var(--tks,1)) * var(--rty,0px));
+  transition:opacity .35s ease,scale var(--tkd,.4s) ease,translate var(--tkd,.4s) ease}
+/* the Join sheet (Bay.wbJoinSheet) */
+.wbs{position:fixed;inset:0;z-index:84;display:grid;place-items:center;padding:calc(10 * var(--u));background:rgba(3,5,10,.66);
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);font-family:Barlow,system-ui,sans-serif;color:#eef3ff;-webkit-font-smoothing:antialiased}
+.wbs[hidden]{display:none}
+.wbs *{margin:0;padding:0;box-sizing:border-box}
+.wbs-c{width:min(100%,calc(420 * var(--u)));display:grid;gap:calc(16 * var(--u));padding:calc(18 * var(--u)) calc(18 * var(--u)) calc(16 * var(--u));border-radius:calc(9 * var(--u));
+  border:1px solid rgba(255,90,82,.55);background:linear-gradient(180deg,#171f33,#0e1422);box-shadow:0 calc(30 * var(--u)) calc(60 * var(--u)) calc(-16 * var(--u)) rgba(0,0,0,.7)}
+.wbs-l{font:700 max(15px, calc(20 * var(--u)))/1.2 Rajdhani,system-ui,sans-serif;letter-spacing:.02em;text-align:center}
+.wbs-b{display:flex;gap:calc(10 * var(--u))}
+.wbs-b button{appearance:none;-webkit-appearance:none;flex:1;min-height:max(44px, calc(40 * var(--u)));padding:0 calc(14 * var(--u));border-radius:calc(5 * var(--u));cursor:pointer;
+  font:700 max(13px, calc(16 * var(--u)))/1 Rajdhani,system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase}
+.wbs-go{border:0;background:linear-gradient(180deg,#ffa055,#ee6a1f);color:#2a1102}
+.wbs-no{border:1px solid rgba(140,168,214,.3);background:#161d2e;color:#eef3ff}
+.wbs-b button:focus-visible{outline:2px solid #54c8ff;outline-offset:2px}
