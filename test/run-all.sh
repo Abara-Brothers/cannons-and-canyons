@@ -595,6 +595,15 @@ else
   # refresh rate is measured at home once per launch. Self-hosted on its own
   # free port (test/fixtures/wb-page.mjs). Skips without Chrome.
   run wb_ui node test/wb_ui.mjs
+  # The World Boss Arena detail in a real fight (Plan C task C22; spec 6.10):
+  # with requestAnimationFrame shimmed to scripted frame times, Low Power
+  # Mode's steady 30 fps never steps down, a jittery 28-40 fps or a heavy
+  # draw does within 3 s, the quality, particles and trails change at once
+  # and the canvas resolution only at a re-bake point, leaving puts the
+  # game's cap of 3 back, Auto remembers its pick and tries one level up, a
+  # manual level stays. Self-hosted on its own free ports
+  # (test/fixtures/wb-page.mjs). Skips without Chrome.
+  run detail node test/detail.mjs
   # The World Boss art against the owner-approved hand-off (Plan C task C8,
   # block c8): the game's arenas draw the frozen hand-off's pixels, its ground
   # is the art's ground column for column, its camera and edge markers are the

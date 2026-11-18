@@ -61,7 +61,11 @@
 //   shells   createShells(...) (wb-shells.js); camera the Cam (wb-camera.js),
 //            stepped by the caller before each draw
 //   detail   the Arena detail level (2 High, 1 Medium, 0 Low), or an object
-//            {level}, or a function answering it
+//            {level}, or a function answering it; read every frame, so a
+//            level the fight steps down to (wb.js, task C22) sets the arena's
+//            and the boss's quality, the particle cap and the cinema fraction
+//            from the next frame drawn (the others' shells follow
+//            shells.setDetail, which wb.js calls)
 //   sprites  createSprites(host) (wb-sprites.js)
 //   hud      optional () -> the HUD's rectangles in canvas CSS px, each
 //            {l, t, r, b} or {x0, y0, x1, y1} (C14's hud.rects)
@@ -85,8 +89,10 @@
 // __wbBoss {core, h, k, plane, mega} (or {anim, k} in a cinema), __wbSparks,
 // __wbMarks (the edge markers drawn, and __wbMarksT their clock), __wbCine
 // (the cinema as drawn: {kind, t, k, tf, still, label, shell, mix, bars,
-// fade, back, flashAt, puffs}), and window.__wbOnly (a list of section
-// names: the canvas is cleared and only those are drawn).
+// fade, back, flashAt, puffs}), __wbDetail (the Arena detail the frame drew
+// at: {quality, particles, cine, dpr}), and window.__wbOnly (a list of section
+// names: the canvas is cleared and only those are drawn). window.__wbDrawPadMs
+// (test/detail.mjs) is read whether or not __wbPerf is on: see draw().
 import { WB_H, WB_FX, WB_FW, BOSS_X, MERGE_MS, PLAYBACK_HZ, LEVELS as BOSS_LEVELS, MINIONS } from './wb-const.js';
 import { arenaO, arenaT, tanksAt, minionsAt, hazardsAt } from './wb-state.js';
 import { toSurface, surfaceY } from './wb-world.js';
@@ -163,9 +169,9 @@ const CRATE_BODY = '#b07a24', CRATE_BAND = '#ffd23f', CRATE_RIM = 'rgba(20,14,4,
 const YOU_W = 34;
 
 // ---- The cinema (task C15) ------------------------------------------------------------------
-// s.cine for the Arena detail level (spec 6.10: finale and fusion particles
-// 35% / 60% / 100%), which the modules map to their own thinning (C10-N5).
-const CINE = Object.freeze([0.35, 0.6, 1]);
+// s.cine is the Arena detail level's cinema fraction (wb-detail.js LEVELS
+// .cine, spec 6.10: finale and fusion particles 100% / 60% / 35%), which the
+// modules map to their own thinning (C10-N5).
 // the finale's blast: its boom at full size and volume, and the shake cap
 const FINALE_BOOM_R = 1400, FINALE_SHAKE = 14;
 // a fizzle's puff: grey, small, gone in 0.45 s (no blast, no crater, no sound)
@@ -323,6 +329,7 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
     refreshHud(false, now);
     dpr = canvas.width / vw;
     level = levelNow();
+    if (G.__wbPerf === true) G.__wbDetail = { quality: level, particles: DETAIL[level].particles, cine: DETAIL[level].cine, dpr };
     motion = typeof host.motionOk === 'function' ? !!host.motionOk() : true;
     reduced = !motion;
     // the camera pre-clamped for the view (ruling P3-M3): the arena, the boss and the tanks are all drawn from it
@@ -427,7 +434,7 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
       animO.fn = mk === 'card' ? endFn() : mk;
       if (typeof B[animO.fn] !== 'function') return;
     }
-    animS.pose = a; animS.u = F.U; animS.reduced = reduced; animS.cine = CINE[level];
+    animS.pose = a; animS.u = F.U; animS.reduced = reduced; animS.cine = DETAIL[level].cine;
     animS.hp = animO.fn === 'finale' ? 0 : bs.hp;
     animO.k = mk === 'card' ? 1 : clamp01(CI.k);
     // the module keeps its own size and form: no size ease in a cinema
@@ -529,7 +536,7 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
       cam: (info && info.cam) || null, dark: (info && info.dark) || 0, lights: (info && info.lights) || null, behind: (info && info.behind) || null,
     });
     const o = {
-      game: true, reduced, cine: CINE[level], ground: A.ground, darkByBackdrop: true, arenaCam: true,
+      game: true, reduced, cine: DETAIL[level].cine, ground: A.ground, darkByBackdrop: true, arenaCam: true,
       backdrop: (c2, w, h, t, info) => A.draw(c2, w, h, t0 + t, oA(info)),
       front: typeof A.drawFront === 'function' ? (c2, w, h, t, info) => A.drawFront(c2, w, h, t0 + t, oA(info)) : null,
       drawPlay,
@@ -1277,6 +1284,12 @@ export function createRenderer({ host, art = {}, fight, world, shells, camera, d
     // a canvas with no size yet (the screen not laid out) has nothing to draw into
     if (!(canvas.width > 0 && canvas.height > 0 && camera.vw > 0 && camera.vh > 0)) return;
     const perf = G.__wbPerf === true;
+    // TEST ONLY (test/detail.mjs): window.__wbDrawPadMs, read once a frame,
+    // busy-waits that many ms (at most 100) inside the draw, so a suite can
+    // give the Arena detail meter (wb.js) a heavy draw on any machine. The
+    // game never sets it, and unset it does nothing.
+    const pad = G.__wbDrawPadMs;
+    if (typeof pad === 'number' && pad > 0) { const until = performance.now() + Math.min(pad, 100); while (performance.now() < until) { /* the suite's draw time */ } }
     const only = perf && Array.isArray(G.__wbOnly) ? G.__wbOnly : null;
     const order = perf ? (G.__wbOrder = []) : null;
     const ms = perf ? (G.__wbMs = {}) : null;

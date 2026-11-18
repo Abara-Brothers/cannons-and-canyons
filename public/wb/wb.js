@@ -51,6 +51,11 @@
 //   * The fight's HUD (wb-hud.js, task C14): mounted with the fight, fed
 //     every frame at that frame's server time, handed the pops the frames
 //     bring, and asked where it lies so the arena and the markers keep clear.
+//   * The Arena detail (task C22, spec 6.10): the level the fight opens at,
+//     the frame-rate meter fed every frame, Auto's step down on a slow 3 s
+//     (remembered for the next fight), and the canvas resolution held back to
+//     the next re-bake point. wb-detail.js decides; this file measures,
+//     stores and applies.
 //
 // What it must never do: read or write `S` or anything else of app.js except
 // through the bridge; draw a tank except through the renderer (which uses
@@ -69,7 +74,7 @@ import { createSprites } from './wb-sprites.js';
 import { createCamera, resize as resizeCamera, stepCamera, framing, pinch, pan, toScreen, bossTrip, K as CAMK } from './wb-camera.js';
 import { createHud } from './wb-hud.js';
 import { ClockSync, fightClock, cooldownAt } from './wb-clock.js';
-import { LEVELS as DETAIL, startLevel } from './wb-detail.js';
+import { LEVELS as DETAIL, startLevel, createMeter, afterVerdict } from './wb-detail.js';
 import { surfaceY } from './wb-world.js';
 import { reach, artPoseAt } from './boss-script.js';
 import { band } from './arena-ground.js';
@@ -167,13 +172,40 @@ function artReady(arenaId, bossId) {
   return !!files && files.every((x) => artDone.has(x)) && !!(G.WB_GEOM && G.WB_ARENA_CAM && G.WB_ARENAS && G.WB_ARENAS[arenaId] && G.WB_BOSSES && G.WB_BOSSES[bossId]);
 }
 
-// ---- the storage the detail level starts from (wb-detail.js startLevel) --------------------
+// ---- the Arena detail (spec 6.10, 2.17; task C22) ------------------------------------------
+// cc_wb_detail is the player's choice ('auto', or nothing, is Auto; Bay
+// controls writes it); cc_wb_detail_auto is what Auto last settled on,
+// {level, p90, R}, which only a fight under Auto writes: a manual fight's
+// frame rate says nothing about the level Auto should pick, and Bay controls
+// shows that level as "Auto: picked for this phone (now ...)".
+const DETAIL_KEY = 'cc_wb_detail', DETAIL_AUTO_KEY = 'cc_wb_detail_auto';
+// Once the meter has its 3 s of frames, a verdict at most every 250 ms of
+// frames after the first: each one sorts the window (about 180 samples), and
+// a step down then comes at most a quarter of a second after its 3 s.
+const VERDICT_GAP_MS = 250;
+// requestAnimationFrame's time never goes back, and a gap of more than a
+// second between two frames is a pause (an alert, a debugger, a web view
+// frozen without a visibility change), not a frame rate however slow the
+// phone: after either the meter's 3 s start again, as after a return from
+// the background. (A phone drawing a fight at 1 to 4 frames a second is still
+// measured, and steps down.)
+const PAUSE_MS = 1000;
+// {level, probing}: a manual level fixed, or Auto (probing) from its history.
 function detailStart() {
   let choice = null, auto = null;
-  try { choice = localStorage.getItem('cc_wb_detail'); } catch { /* private mode: Auto */ }
-  try { auto = JSON.parse(localStorage.getItem('cc_wb_detail_auto') || 'null'); } catch { /* none kept */ }
-  return startLevel({ choice, auto }).level;
+  try { choice = localStorage.getItem(DETAIL_KEY); } catch { /* private mode: Auto */ }
+  try { auto = JSON.parse(localStorage.getItem(DETAIL_AUTO_KEY) || 'null'); } catch { /* none kept */ }
+  return startLevel({ choice, auto });
 }
+// What Auto settled on, for the next fight's start. A p90 or an R that is
+// not a number is kept as null, which never tries one level up.
+function keepAuto(level, p90, R) {
+  const o = { level, p90: finite(p90) ? p90 : null, R: finite(R) ? R : null };
+  try { localStorage.setItem(DETAIL_AUTO_KEY, JSON.stringify(o)); } catch { /* private mode: nothing kept */ }
+}
+// The canvas cap a level draws at: its own (High 3, Medium 2, Low 1.5), and
+// never above the art's (ART_DPR_MAX).
+const capOf = (level) => Math.min(DETAIL[level].dprCap, ART_DPR_MAX);
 
 // ---- your tank, predicted ----------------------------------------------------------------
 // The server's drive (fight.js setDrive, driveTick, settleFuel) run at once
@@ -357,6 +389,10 @@ export function mount(host) {
     if (!F) return;
     const D = F;
     F = null;
+    // What Auto settled on, with this fight's 90th percentile interval at that
+    // level (read once, here): the next fight tries one level up when it was
+    // within 1.1 R.
+    if (D.det.auto) keepAuto(D.level, D.det.meter.p90(), D.det.R);
     for (const fn of [() => { if (D.card) D.card.close(); }, () => D.renderer.release(), () => D.shells.clear(), () => D.hud.unmount(), () => host.dock.leave()]) {
       try { fn(); } catch (e) { report('wb teardown', e); }
     }
@@ -379,9 +415,11 @@ export function mount(host) {
   function open(f, m, at) {
     teardown();
     host.screen.enterFight();
-    const level = detailStart();
+    // The next fight is a re-bake point: it opens at its level's canvas cap.
+    const start = detailStart(), level = start.level, cap = capOf(level);
+    const R = typeof host.refreshMs === 'function' ? Number(host.refreshMs()) : NaN;
     // sizes the canvas too (app.js resize), so the camera below is made for the view it draws in
-    host.setDprCap(Math.min(DETAIL[level].dprCap, ART_DPR_MAX));
+    host.setDprCap(cap);
     const view = host.view;
     const cam = createCamera(view.cssW, view.cssH);
     const shells = createShells({ world: f.world, fight: f, sim: simulateShot, shotState, youH: f.you.h, onFault: (e) => report('wb shell flight', e) });
@@ -401,6 +439,10 @@ export function mount(host) {
       fireWait: null, fire: null, fireShown: { label: null, disabled: null },
       first: true, reframe: null, notice: null, resumeAt: null, drawnAt: null, cine: newCine(),
       card: null, moved: false, endSeen: false,
+      // the Arena detail's meter: auto (the level may step down), R, the
+      // last frame's rAF time, when the next verdict may be asked, the cap
+      // the canvas has, and whether it takes a new one on the next frame
+      det: { auto: start.probing, R, meter: createMeter(R), lastAt: null, askAt: -Infinity, cap, rebake: false },
     };
     D.renderer = createRenderer({
       host, fight: f, world: f.world, shells, camera: cam, detail: () => D.level, sprites,
@@ -531,7 +573,7 @@ export function mount(host) {
         if (Array.isArray(m.m)) for (const row of m.m) if (Array.isArray(row) && row[0] === f.you.h) D.pred.reconcile(m.t, row[1]);
         break;
       case 'respawn':
-        if (m.h === f.you.h) { D.pred.reset(m.x, at); D.reframe = 'respawn'; }
+        if (m.h === f.you.h) { D.pred.reset(m.x, at); D.reframe = 'respawn'; rebakePoint(D); }
         break;
       case 'you':
         D.fireWait = null;
@@ -549,6 +591,52 @@ export function mount(host) {
     if (b.mega !== was.mega) D.reframe = 'form';
     else if (b.phase !== was.phase) D.reframe = 'phase';
     else if (b.size !== was.size) D.reframe = 'size';
+    if (b.mega !== was.mega || b.phase !== was.phase) rebakePoint(D);
+  }
+
+  // ---- the Arena detail in the fight (task C22; spec 6.10) ---------------------------------------
+  // One frame for the meter (wb-detail.js createMeter): its interval since the
+  // last frame (none for the fight's first, nor for the first after a return
+  // from the background, nor across a pause or a clock that went back), its
+  // draw time and its rAF time. Under Auto a 'slow' verdict steps the level
+  // down one for the rest of the fight; 'capped' (Low Power Mode or a thermal
+  // cap: a steady 30 fps with a light draw) and 'ok' keep it. A manual level
+  // is never measured, so never moved.
+  function judge(D, c, drawMs) {
+    const M = D.det;
+    if (!M.auto) return;
+    const iv = M.lastAt === null ? NaN : c - M.lastAt;
+    M.lastAt = c;
+    if (iv <= 0 || iv > PAUSE_MS) { M.meter.reset(); M.askAt = -Infinity; return; }
+    M.meter.push(iv, drawMs, c);
+    if (D.level === 0 || c < M.askAt) return;
+    const v = M.meter.verdict(c);
+    if (v === 'filling') return;
+    M.askAt = c + VERDICT_GAP_MS;
+    const to = afterVerdict(D.level, v);
+    if (to !== D.level) stepTo(D, to);
+  }
+  // A step down: the arena's and the boss's quality, the particle cap and the
+  // cinema fraction follow from the next frame drawn (the renderer reads
+  // D.level every frame) and the others' shells from now (setDetail); the
+  // canvas cap waits for the next re-bake point. The meter starts its 3 s
+  // again, because the frames before were drawn at the old level, and the
+  // level is kept at once, so a fight cut short still teaches the next one.
+  function stepTo(D, to) {
+    D.level = to;
+    try { D.shells.setDetail(to); } catch (e) { report('wb detail', e); }
+    D.det.meter.reset();
+    D.det.askAt = -Infinity;
+    keepAuto(to, NaN, D.det.R);
+  }
+  // A re-bake point (a phase, the merge, your own respawn; the next fight is
+  // open's): the canvas takes the level's cap, if it changed, at the start of
+  // the next animation frame, before anything is drawn at it, so the canvas is
+  // reallocated and the arena re-baked between two frames, never in the middle
+  // of the action, and never shown cleared (spec 6.10).
+  function rebakePoint(D) {
+    const cap = capOf(D.level);
+    if (cap !== D.det.cap) { D.det.cap = cap; D.det.rebake = true; }
   }
 
   function route(m, at) {
@@ -705,6 +793,8 @@ export function mount(host) {
     const h = finite(dt) && dt > 0 ? dt : 0;
     const sNow = toServer(c);
     const f = D.f, cam = D.cam, view = host.view;
+    // a level's canvas cap held back to this re-bake point (rebakePoint), before anything is drawn
+    if (D.det.rebake) { D.det.rebake = false; host.setDprCap(D.det.cap); }
     // the view follows the canvas (a dock toggled, a rotation, the safe areas) on this frame
     if (view.cssW !== cam.vw || view.cssH !== cam.vh) { resizeCamera(cam, view.cssW, view.cssH); D.renderer.resize(view.cssW, view.cssH); }
     D.pred.step(c, h, f.me.alive !== false && !f.end, finite(f.me.stun) ? f.me.stun : 0);
@@ -742,8 +832,11 @@ export function mount(host) {
     const yx = D.pred.x + D.pred.disp, gy = surfaceY(f.world, yx);
     D.hud.update({ f, fuel: D.pred.fuelAtNow(c), you: finite(gy) ? toScreen(cam, null, yx, gy - TANK_R * 0.6) : null, cine: C.card ? 'card' : C.kind }, sNow);
     D.hud.notice(D.notice ? 'restart' : null, { text: D.notice, secs: D.resumeAt === null ? null : Math.max(0, (D.resumeAt - c) / 1000) });
+    const d0 = clientNow();
     D.renderer.draw(sNow, h);
+    const drawMs = clientNow() - d0;
     D.drawnAt = sNow;
+    judge(D, c, drawMs);
   }
 
   // ---- back from the background -----------------------------------------------------------------
@@ -754,6 +847,9 @@ export function mount(host) {
   // closes it: connect() then resumes the fight (wb resume).
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !F) return;
+    // the time away was a pause, not a frame rate: the meter's 3 s start again
+    // from the first frame back, with no interval across the gap
+    F.det.meter.reset(); F.det.lastAt = null; F.det.askAt = -Infinity;
     const sent = clientNow();
     ping();
     clearTimeout(backTimer);

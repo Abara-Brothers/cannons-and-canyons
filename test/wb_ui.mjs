@@ -1523,6 +1523,11 @@ if (want('c13')) {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: 874, height: 402, deviceScaleFactor: 3, mobile: false });
       if (!(await cdp.until('devicePixelRatio === 3', 5000))) throw new Error('the DPR-3 emulation never took');
       await cdp.ev(`(setDockCollapsed(true, false), true)`);
+      // High, set as a player sets it: the art's worst case. Under Auto this
+      // pan's frames (a bake each, back to back) read as slow, and Arena
+      // detail (task C22) would step the fight down to Low mid-pan and
+      // measure Low's art instead.
+      await cdp.ev(`(localStorage.setItem('cc_wb_detail', 'high'), true)`);
       await cdp.ev(`(handle(${JSON.stringify(snapOf({ ev: 12, arenaId: 'skyline', bossId: 'hydra' }))}), true)`);
       if (!(await cdp.until(`wbActive() && WB.peek().f.arenaId === 'skyline' && WB.peek().drawnAt !== null`, 30000, 200))) throw new Error('the Skyline fight never drew');
       // The whole arena and back, a frame each 1/60 s, each frame the fight's
@@ -1551,7 +1556,9 @@ if (want('c13')) {
           if (frames > 8000) throw new Error('the pan never reached the end of the arena');
         }
       }
-      const r = await cdp.ev(`({ dpr: canvas.width / view.cssW, vw: view.cssW, vh: view.cssH, bytes: WB_ARENAS.skyline.cacheBytes() })`);
+      const r = await cdp.ev(`({ dpr: canvas.width / view.cssW, vw: view.cssW, vh: view.cssH, bytes: WB_ARENAS.skyline.cacheBytes(), level: WB.peek().level })`);
+      await cdp.ev(`(localStorage.removeItem('cc_wb_detail'), true)`);
+      assert.equal(r.level, 2, 'the art was measured at Arena detail level ' + r.level);
       max = Math.max(max, r.bytes);
       console.log(`  note -- skyline ${r.vw}x${r.vh} on a DPR-3 screen: the canvas at DPR ${r.dpr}, the arena art held ${(max / 1048576).toFixed(1)} MB at most over ${frames} frames (${Date.now() - t0} ms)`);
       assert.ok(r.dpr <= 2, 'the fight canvas is at DPR ' + r.dpr);
