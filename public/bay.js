@@ -2980,6 +2980,10 @@ const SOC_ERR = {
   // member_offline or member_busy when the server points at one.
   'squad.ready.no_squad':        'Your squad has ended.',
   'squad.ready.no_rack':         'Your rack does not suit this mode. Check your weapons and try again.',
+  // A member in a World Boss fight is not ready until they leave it (spec
+  // 9.6; build-10 ruling RL-12: the server sends 'in_fight', and the plan
+  // pins this sentence, as the spec gives none).
+  'squad.ready.in_fight':        'You are in a World Boss fight. Leave it to get ready.',
   // The server holds this player's row as DROPPED (squads.js setReady): the
   // socket that asks is not yet the one on the row, and its resume will be.
   'squad.ready.dropped':         'You are reconnecting to the squad. Try again in a moment.',

@@ -37,6 +37,7 @@ import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { snapFrame } from './fixtures/wb-frames.mjs';
 
 const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 if (!existsSync(CHROME)) { console.log(`SKIP  deeplink tests — no Chrome at ${CHROME}`); process.exit(3); }
@@ -156,6 +157,33 @@ const nav = async (q) => {
 const tx = () => ev('JSON.stringify(window.__tx)').then(JSON.parse);
 const squadJoins = (f) => f.filter((m) => m.type === 'squad' && m.op === 'join');
 const roomJoins = (f) => f.filter((m) => m.type === 'join');
+// A LIVE WORLD BOSS, as the server's state frame says it (spec 5.9). This
+// suite's server sends no wb frame yet (Plan S wires the World Boss in), so
+// the page is handed one through its own handle(), as the socket would. Before
+// it lands, __pulses starts counting each time home's timer is given its
+// pulse (Bay.wbPulse, task C17), so a pulse that came and went in a second is
+// still seen. SHEET reads the Join sheet's question, or null when none is up.
+const WB_LIVE = `(() => {
+  if (!window.__pulseSeen) {
+    window.__pulseSeen = true; window.__pulses = 0;
+    // a record's class list after it is the next record's oldValue for the same element, or its own for the last
+    new MutationObserver((ms) => { ms.forEach((m, i) => {
+      if (!m.target.classList.contains('wbt')) return;
+      const later = ms.slice(i + 1).find((x) => x.target === m.target);
+      const was = String(m.oldValue || '').split(/\\s+/), now = String(later ? later.oldValue : m.target.getAttribute('class')).split(/\\s+/);
+      if (now.includes('pulse') && !was.includes('pulse')) window.__pulses++;
+    }); })
+      .observe(document.getElementById('bay'), { attributes: true, attributeFilter: ['class'], attributeOldValue: true, subtree: true });
+  }
+  const n = Date.now();
+  handle({ type: 'wb', op: 'state', on: true, dev: null, now: n, next: null, live: { lv: 3, boss: 'hydra', arena: 'skyline', mega: false, ends: n + 400000, players: 3, full: false } });
+  return true; })()`;
+const SHEET = `(() => { const s = document.querySelector('.wbs'); return s && !s.hidden ? s.querySelector('.wbs-l').textContent.trim() : null; })()`;
+const SHEET_LINE = 'NEON HYDRA is live. Join now?';
+// How long an alert's tap has waited for the first state frame (0: not waiting).
+const WAIT = "typeof wbTapWait === 'number' ? wbTapWait : 'missing'";
+const WAITING = "typeof wbTapWait === 'number' && wbTapWait > 0";
+const wbJoins = (f) => f.filter((m) => m.type === 'wb' && m.op === 'join');
 const seed = async (resume) => {
   await nav('');
   await ev(`(() => { localStorage.setItem('pt_name', 'Deep Linker');
@@ -174,6 +202,16 @@ const CASES = [
   ['/?squad=abcd',           { kind: 'squad', code: 'ABCD' }],
   ['/?squad=ABCD&room=WXYZ', { kind: 'room',  code: 'WXYZ' }],
   ['/?room=WXYZ&squad=ABCD', { kind: 'room',  code: 'WXYZ' }],
+  // A WORLD BOSS ALERT'S LINK (task C18; spec 8.2, 8.6): /?wb=1, read after
+  // room and squad, so a link naming a room or a squad as well is that link.
+  ['/?wb=1',                 { kind: 'wb' }],
+  ['/?room=ABCD&wb=1',       { kind: 'room',  code: 'ABCD' }],
+  ['/?squad=ABCD&wb=1',      { kind: 'squad', code: 'ABCD' }],
+  ['/?wb=1&squad=ABCD',      { kind: 'squad', code: 'ABCD' }],
+  ['/?wb=0',                 null],
+  ['/?wb=',                  null],
+  ['/?wb=true',              null],
+  ['/?xwb=1',                null],
   ['/?xroom=ABCD',           null],
   ['/?notaroom=ABCD',        null],
   ['/?xsquad=ABCD',          null],
@@ -201,7 +239,7 @@ const CASES = [
     if (JSON.stringify(got[i]) !== JSON.stringify(want)) wrong.push(`${typeof u === 'string' ? (u || '<empty>') : String(u)} -> ${JSON.stringify(got[i])}, expected ${JSON.stringify(want)}`);
   });
   if (wrong.length) fail(`A: deepLink disagrees on ${wrong.length} of ${CASES.length} links: ${wrong.join(' | ')}`);
-  else ok(`A: deepLink reads ?room= and ?squad= off ${CASES.length} links, room before squad, and refuses xroom, notaroom, the wrong length and the five characters the code alphabet does not have`);
+  else ok(`A: deepLink reads ?room=, ?squad= and ?wb=1 off ${CASES.length} links, room before squad before wb, and refuses xroom, notaroom, xwb, a wb that is not 1, the wrong length and the five characters the code alphabet does not have`);
 }
 
 // ---- A2. THE SQUAD LINK: ONE BUILDER, ONE READER (owner, 2026-10-10) --------
@@ -354,6 +392,36 @@ const PUB = 'https://tanks.abarabrothers.com';
   if (!squadJoins(f).length) ok('B7: a first-ever visit, with no saved name, follows no link — hadName gates a squad the same way it gates a room');
   else fail(`B7: a nameless first visit followed the link — ${JSON.stringify(squadJoins(f))}`);
 }
+// ?wb=1, THE FOURTH CLAIMANT (task C18; spec 8.6): a World Boss alert's link.
+// It is the least perishable of the four (a boss is up for ten minutes and
+// the link only opens home), so a held seat beats it like the others, and the
+// loser is dropped: no pulse, no Join sheet, nothing left waiting for the
+// first state frame. It needs no saved name, because it joins nothing: it
+// opens home, pulses the timer and, with a boss live, asks (B9).
+{
+  await seed(true);
+  await nav('?wb=1');
+  const claim = await ev('BOOT_CLAIM'), waiting = await ev(WAIT);
+  const resumes = (await tx()).filter((m) => m.type === 'resume' && m.code === 'WXYZ');
+  await ev(WB_LIVE);
+  await sleep(400);
+  const pulses = await ev('window.__pulses'), sheet = await ev(SHEET), j = wbJoins(await tx());
+  if (claim === 'resume' && resumes.length === 1 && waiting === 0 && pulses === 0 && sheet === null && !j.length) {
+    ok('B8: a held seat beats a ?wb=1 link: the resume goes, and once a boss is live nothing pulses and no Join sheet asks');
+  } else fail(`B8: held seat + ?wb=1 — claim ${JSON.stringify(claim)}, resumes ${JSON.stringify(resumes)}, waiting ${waiting}, pulses ${pulses}, sheet ${JSON.stringify(sheet)}, joins ${JSON.stringify(j)}`);
+}
+{
+  await nav('');
+  await ev('localStorage.clear(); true');
+  await nav('?wb=1');
+  const claim = await ev('BOOT_CLAIM'), waiting = await ev(WAITING);
+  await ev(WB_LIVE);
+  await sleep(400);
+  const pulses = await ev('window.__pulses'), sheet = await ev(SHEET), j = wbJoins(await tx()), after = await ev(WAIT);
+  if (claim === 'wb' && waiting && pulses === 1 && sheet === SHEET_LINE && !j.length && after === 0) {
+    ok('B9: ?wb=1 on a first-ever visit, with no saved name, is the claim: home waits for the first state, then the timer pulses once and the Join sheet asks, and nothing joins');
+  } else fail(`B9: nameless ?wb=1 — claim ${JSON.stringify(claim)}, waiting ${waiting}, pulses ${pulses}, sheet ${JSON.stringify(sheet)}, joins ${JSON.stringify(j)}, waiting after ${after}`);
+}
 
 // ---- C. THE NATIVE NOTIFICATION TAP ----------------------------------------
 // Capacitor's pushNotificationActionPerformed does NOT navigate: it hands the
@@ -444,6 +512,64 @@ const PUB = 'https://tanks.abarabrothers.com';
   if (!stale.length && still === 'ABCD' && s.length === 1 && s[0].code === 'ABCD') {
     ok('C7: a hello settling for a replaced socket leaves the code parked; the live socket\'s own flush sends it once');
   } else fail(`C7: stale-socket flush — sent ${JSON.stringify(stale)}, parked=${JSON.stringify(still)}, then the live flush sent ${JSON.stringify(s)}`);
+}
+// A WORLD BOSS TAP IN THE LIVE PAGE (task C18; spec 8.6). A World Boss link
+// carries no code, so it is decided before the code comparison and before
+// 'Finish this match first': in a match with people it says when to come; in
+// a match against the computer it is the in-match banner; in a fight it is
+// nothing at all. None of them sends a frame.
+const WB_SAID = 'World Boss: join when this match ends';
+const toastShown = async (text) => {
+  for (let i = 0; i < 30; i++) {
+    if (await ev(`[...document.querySelectorAll('.toast-item')].some((t) => t.textContent === ${JSON.stringify(text)} && t.getClientRects().length > 0)`)) return true;
+    await sleep(120);
+  }
+  return false;
+};
+const sentAny = (f) => f.filter((m) => m.type === 'wb' || m.type === 'join' || m.type === 'squad' || m.type === 'leave' || m.type === 'resume');
+{
+  await seed(false);
+  await nav('');
+  await ev(`(() => { S.playing = true; S.code = 'WXYZ'; handle({ type: 'squad', op: 'start', ok: true, code: 'WXYZ' }); window.__tx = []; onPushTap('/?wb=1'); return true; })()`);
+  const shown = await toastShown(WB_SAID);
+  const f = sentAny(await tx()), finish = await ev(`[...document.querySelectorAll('.toast-item')].some((t) => t.textContent === 'Finish this match first')`);
+  if (shown && !f.length && !finish) ok(`C8: a World Boss tap in a squad match sends nothing and says "${WB_SAID}"`);
+  else fail(`C8: World Boss tap in a squad match — toast ${shown}, 'Finish this match first' ${finish}, sent ${JSON.stringify(f)}`);
+  await ev('(S.playing = false, S.code = null, S.wbPeople = false, true)');
+}
+{
+  // A MATCH AGAINST THE COMPUTER, ONLINE: the tap is the banner flow (Join now
+  // holds the match), shown again for this tap even though the boss went live
+  // before the match did; nothing is sent until the player taps Join now.
+  await seed(false);
+  await nav('');
+  await ev(WB_LIVE);
+  await ev(`(() => { S.playing = true; S.code = 'WXYZ'; S.wbPeople = false; window.__tx = []; onPushTap('/?wb=1'); return true; })()`);
+  await sleep(400);
+  const b = await ev(`(() => { const el = document.getElementById('wbBanner'); return el ? { hidden: el.classList.contains('hidden'), text: el.textContent, button: !!el.querySelector('button') } : null; })()`);
+  const f = sentAny(await tx());
+  if (b && !b.hidden && b.text === 'WORLD BOSS LIVE · NEON HYDRA LVL 3 · Join now' && b.button && !f.length) ok('C9: a World Boss tap in a match against the computer shows the Join now banner and sends nothing');
+  else fail(`C9: World Boss tap in a vs-computer match — banner ${JSON.stringify(b)}, sent ${JSON.stringify(f)}`);
+  await ev('(S.playing = false, S.code = null, true)');
+}
+{
+  // IN A FIGHT, A WORLD BOSS TAP IS IGNORED: no join, squad, leave or resume
+  // frame and no wb frame but the fight's own pings; no toast; no banner; no
+  // Join sheet over the fight.
+  await seed(false);
+  await nav('');
+  await ev(`(handle(${JSON.stringify(snapFrame({ arenaId: 'skyline', bossId: 'hydra', lv: 3 }))}), true)`);
+  let open = false;
+  for (let i = 0; i < 150 && !open; i++) { open = await ev('wbActive()'); if (!open) await sleep(100); }
+  await ev(WB_LIVE);                             // the boss is live, so a tap that reached home would ask
+  await ev(`(() => { window.__toasts = []; new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList && n.classList.contains('toast-item')) window.__toasts.push(n.textContent); }).observe(document.getElementById('toast'), { childList: true });
+    window.__tx = []; onPushTap('/?wb=1'); return true; })()`);
+  await sleep(600);
+  const f = sentAny(await tx()).filter((m) => !(m.type === 'wb' && m.op === 'ping')), said = await ev('window.__toasts');
+  const banner = await ev(`(() => { const el = document.getElementById('wbBanner'); return !!el && !el.classList.contains('hidden'); })()`);
+  const sheet = await ev(SHEET);
+  if (open && !f.length && !said.length && !banner && sheet === null) ok('C10: a World Boss tap in a World Boss fight sends nothing, says nothing, and shows no banner and no Join sheet');
+  else fail(`C10: World Boss tap in a fight — fight open ${open}, sent ${JSON.stringify(f)}, toasts ${JSON.stringify(said)}, banner ${banner}, sheet ${JSON.stringify(sheet)}`);
 }
 
 // ---- D. THE TAP THAT LAUNCHED THE APP, THROUGH A FAKE CAPACITOR BRIDGE -------
@@ -947,6 +1073,44 @@ const appCalls = () => ev('JSON.stringify(window.__cap.appCalls)').then(JSON.par
   const l = await ev(`JSON.stringify({ native: IS_NATIVE, link: squadLink('abcd') })`).then(JSON.parse);
   if (l.native === true && l.link === SQ_URL) ok(`D17: in the native page squadLink builds ${SQ_URL}, never the app's own origin`);
   else fail(`D17: native squadLink ${JSON.stringify(l)}`);
+}
+{
+  // A WORLD BOSS ALERT THAT LAUNCHED THE APP (task C18; spec 8.6). It lands
+  // before this boot's socket opens and waits for the socket's hello, quietly,
+  // as D1's room tap does; then home waits for the first state frame, and once
+  // it says a boss is live the timer pulses once and the Join sheet asks. No
+  // automatic join.
+  await seed(false);
+  await plant('/?wb=1');
+  await nav('');
+  const t = await taps(), parked = await ev('pendingPushTap'), waiting = await ev(WAITING);
+  await ev(WB_LIVE);
+  await sleep(400);
+  const pulses = await ev('window.__pulses'), sheet = await ev(SHEET), j = wbJoins(await tx()), heard = await said();
+  if (t.length === 1 && t[0].connected === false && parked === '' && waiting && pulses === 1 && sheet === SHEET_LINE && !j.length
+      && !heard.toasts.some((x) => /Reconnecting|No connection/.test(x)) && !heard.homeError.length) {
+    ok('D18: a World Boss alert that launched the app waits for the socket, quietly, then home pulses the timer once the first state says a boss is live, and the Join sheet asks');
+  } else fail(`D18: launch tap on /?wb=1 — taps ${JSON.stringify(t)}, parked ${JSON.stringify(parked)}, waiting ${waiting}, pulses ${pulses}, sheet ${JSON.stringify(sheet)}, joins ${JSON.stringify(j)}, said ${JSON.stringify(heard)}`);
+}
+{
+  // AND ONE THAT LANDS WHILE THE INTRO PLAYS waits for the doors as well: a
+  // pulse and a sheet drawn under them would be gone, unseen, before they
+  // opened. The state frame lands with the doors still up; the timer pulses
+  // and the sheet asks the moment they go (cc:doorsgone).
+  await seed(false);
+  await plant('/?wb=1', true);
+  await nav('');
+  const during = await introState();
+  await ev(WB_LIVE);
+  await sleep(300);
+  const early = { pulses: await ev('window.__pulses'), sheet: await ev(SHEET) };
+  const st = await introEnded();
+  await sleep(300);
+  const pulses = await ev('window.__pulses'), sheet = await ev(SHEET), j = wbJoins(await tx()), t = await taps();
+  if (t.length === 1 && t[0].intro === 'running' && during && during.state === 'running' && early.pulses === 0 && early.sheet === null
+      && st && st.state === 'ended' && pulses === 1 && sheet === SHEET_LINE && !j.length) {
+    ok('D19: a World Boss alert tapped while the intro plays waits for the doors: nothing pulses or asks under them, and once they go the timer pulses once and the Join sheet asks');
+  } else fail(`D19: launch tap on /?wb=1 during the intro — taps ${JSON.stringify(t)}, intro then ${JSON.stringify(during)}, under the doors ${JSON.stringify(early)}, intro ${JSON.stringify(st)}, pulses ${pulses}, sheet ${JSON.stringify(sheet)}, joins ${JSON.stringify(j)}`);
 }
 
 console.log(errors.length ? `\n${errors.length} FAILED` : '\nall deeplink checks passed');

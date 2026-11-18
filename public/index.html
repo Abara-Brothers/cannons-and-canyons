@@ -182,6 +182,10 @@
       <div id="holeScore" aria-live="polite"></div>
       <!-- Golf: a ball that leaves the course. Same panel and slot as the hole card. -->
       <div id="obBanner" role="status" aria-live="polite"></div>
+      <!-- World Boss: live while you play (task C18; spec 2.2). Under the top
+           HUD for 8 s, once per live event per match; only its Join now is a
+           button, so the rest of it never takes a tap from the battlefield. -->
+      <div id="wbBanner" class="wb-banner hidden" role="status" aria-live="polite"></div>
       <!-- FIRST BATTLE EVER: three coach marks, one per thing you must do on
            your first turn. Deliberately NOT in HUD_OVERLAYS — that array
            switches the canvas aim demo OFF, and this card exists to point AT
@@ -527,6 +531,7 @@
         </button>
       </div>
       <button id="rematchBtn" class="btn big primary">Rematch</button>
+      <button id="wbJoinBtn" class="btn big primary hidden">Join the World Boss</button>
       <button id="exitBtn" class="btn ghost">Back to menu</button>
     </div>
   </div>

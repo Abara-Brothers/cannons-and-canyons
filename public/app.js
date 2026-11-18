@@ -39,6 +39,7 @@ const S = {
   aimMin: -60, aimMax: 240,            // overwritten by the server snapshot (aimRange)
   code: null, quick: false,
   playing: false,
+  wbPeople: false,                     // this match has other people in it, for the World Boss (wbMatchKind)
   anim: null, queue: [], pendingOver: null, terrainAnim: null,
   killcam: null,                       // final-blow slow-motion (see stepKillcam)
   follow: null, followTo: null,        // the shot-follow camera's state and its last target (see stepFollow)
@@ -3029,6 +3030,9 @@ function deepLink(u) {
   if (room) return { kind: 'room', code: room };
   const squad = deepLinkCode(p.get('squad'));
   if (squad) return { kind: 'squad', code: squad };
+  // A World Boss alert's link (task C18; spec 8.2, 8.6): it names no room and
+  // no squad, so it is read last, and only as the server writes it.
+  if (p.get('wb') === '1') return { kind: 'wb' };
   return null;
 }
 // THE SQUAD LINK A PLAYER SHARES, and the one function that builds it (owner,
@@ -3175,6 +3179,11 @@ function onPushTap(url) {
   const link = deepLink(url);
   if (!link) return;
   pendingPushTap = '';                           // the newest tap wins: one parked before it is spent
+  // A WORLD BOSS LINK CARRIES NO CODE, so it must be decided before the code
+  // comparison below, and before 'Finish this match first': in a match it is
+  // the banner or a toast, not a refusal (task C18; spec 8.6). wbTap holds the
+  // whole of its arbitration, in the same order as this function's.
+  if (link.kind === 'wb') { wbTapWait = 0; wbTap(url); return; }
   if (link.code === S.code) return;              // already where the tap points
   if (S.playing) { showToast('Finish this match first'); return; }
   if (!S.code && loadResume()) { pendingPushTap = url; return; }   // a held seat's resume is in flight, and it wins if it lands
@@ -3369,6 +3378,9 @@ function endLocal() {
 // the lobby in a pending state and OFFERS Play solo. Nothing that carries a
 // code or an invite is ever converted into a solo game by a timer.
 function intent(m) {
+  // A new match of this player's own making has nobody in it yet as far as
+  // the World Boss is concerned (wbMatchKind; task C18).
+  if (m && (m.type === 'create' || m.type === 'ai')) S.wbPeople = false;
   // A connected client never reaches the rest. The one wait: a real socket
   // whose hello has not gone out yet parks the frame for sendHello to send
   // behind it, so the server knows whose seat it is (see sendHello). The
@@ -3460,6 +3472,12 @@ function wbFrame(m) {
       window.CC_WB = { on: m.on, next: m.next, live: m.live, dev: m.dev, offset: m.now - Date.now(), at: Date.now() };
       document.dispatchEvent(new Event('cc:wb'));
       wbPreload();
+      // In a match: the banner, once a live event (task C18). On the game-over
+      // overlay: its Join button. An alert's tap that waited for this frame
+      // goes now, after cc:wb has drawn home's timer for its pulse.
+      wbBannerCheck();
+      wbOverBtn();
+      wbTapAgain();
       break;
     case 'dev': case 'record': case 'carry':
       if (typeof wbReplyTo[m.op] === 'function') wbReplyTo[m.op](m);
@@ -3477,6 +3495,9 @@ function wbFrame(m) {
       // A join the server turned away (full, or busy) ends Loading; the fight's
       // router says why, as it always has.
       if (wbJoining && (m.op === 'full' || m.op === 'busy')) wbJoinEnd();
+      // ...except a match with people in it (spec 9.6), which is this page's
+      // to word, in the match (wbBusyMatch; task C18). wb.js passes it by.
+      if (m.op === 'busy' && m.why === 'match') wbBusyMatch();
       if (WB) { WB.handle(m, performance.now()); break; }
       wbQueuePush(m);
       loadWB();
@@ -3589,6 +3610,201 @@ function wbPreload() {
   const ms = w.next - (Date.now() + w.offset) - 300000;
   if (ms <= 0) loadWB();
   else if (ms < 2147483647) wbPreloadTimer = setTimeout(() => { wbPreloadTimer = 0; loadWB(); }, ms);
+}
+
+// ---- IN A MATCH WHEN IT GOES LIVE, AND AN ALERT'S TAP (task C18; spec 2.2,
+// 8.6, 9.6) ---------------------------------------------------------------
+// What the player is in, as the World Boss sees it:
+//   'fight'   the fight is open;
+//   'offline' a match on the in-page engine (startLocal), which no server can
+//             hold, so it has to be finished first;
+//   'people'  a match with other people in it, which the server will not hold
+//             (9.6): a squad's (S.wbPeople, set by its start), or one the
+//             server turned a join away from (busy {why: 'match'});
+//   'solo'    any other match: online, against the computer or played alone,
+//             which the server holds for the fight (holdForWorldBoss);
+//   'none'    no match.
+function wbMatchKind() {
+  if (wbActive()) return 'fight';
+  if (!S.playing) return 'none';
+  if (S.local) return 'offline';
+  if (S.wbPeople) return 'people';
+  return 'solo';
+}
+// TWINS of public/wb/wb-const.js BOSSES (name, mega name, level), as bay.js's
+// WBT_BOSS is: a classic script cannot import the module, and test/wb_ui.mjs
+// c18 holds every row equal to the module's.
+const WB_BANNER_BOSS = {
+  cratermaw: ['CRATERMAW', 'CRATERMAW PRIME', 1],
+  scorpion: ['CRYSTAL SCORPION', 'TWINSTING', 2],
+  hydra: ['NEON HYDRA', 'HYDRA OVERLORD', 3],
+  stormwing: ['STORMWING', 'TEMPEST STORMWING', 4],
+  warden: ['ECLIPSE WARDEN', 'ECLIPSE TITAN', 5],
+};
+// The live fight the last state frame described, or null: a World Boss that is
+// on, with a boss this build knows.
+function wbLiveNow() {
+  const w = window.CC_WB, L = w && w.on === true ? w.live : null;
+  return L && typeof L === 'object' && Object.prototype.hasOwnProperty.call(WB_BANNER_BOSS, L.boss) ? L : null;
+}
+
+// THE BANNER, under the top HUD for 8 s, ONCE PER LIVE EVENT PER MATCH. A
+// state frame carries no event id, and the server sends one at the spawn, at a
+// fusion, at the end and as the player count moves, so an event is counted
+// here: wbLiveSeq goes up each time a state frame is live after one that was
+// not. A fusion is the same event, and so is every player count. The key is
+// that count, the boss and the match (S.code), so the next match in the same
+// event shows it again, and so does the next event in the same match. Only the
+// solo wording is a button; the others take no tap, so the battlefield under
+// them still does.
+const WB_BANNER_MS = 8000, WB_BANNER_FADE_MS = 250;
+let wbLiveSeq = 0, wbLiveWas = false, wbBannerKey = '', wbBannerTimer = 0;
+function wbBannerCheck() {
+  const L = wbLiveNow();
+  if (L && !wbLiveWas) wbLiveSeq++;
+  wbLiveWas = !!L;
+  if (!L) { wbBannerHide(false); return; }   // a boss that has gone is not offered
+  wbBanner(false);
+}
+// `again`: an alert's tap shows it for this match once more (onPushTap).
+function wbBanner(again) {
+  const L = wbLiveNow(), kind = wbMatchKind();
+  if (!L || (kind !== 'solo' && kind !== 'people' && kind !== 'offline')) return false;
+  const key = wbLiveSeq + '|' + L.boss + '|' + S.code;
+  if (!again && key === wbBannerKey) return false;
+  wbBannerKey = key;
+  wbBannerShow(kind, L);
+  return true;
+}
+function wbBannerShow(kind, L) {
+  const el = $('wbBanner');
+  if (!el) return;
+  clearTimeout(wbBannerTimer);
+  const head = document.createElement('span');
+  head.className = 'wbn-h'; head.textContent = 'WORLD BOSS LIVE';
+  let row;
+  if (kind === 'solo') {
+    const B = WB_BANNER_BOSS[L.boss];
+    row = document.createElement('button');
+    row.type = 'button';
+    row.append(head, ' · ' + (L.mega === true ? B[1] : B[0]) + ' LVL ' + B[2] + ' · Join now');
+    row.onclick = wbJoinFromMatch;
+  } else {
+    row = document.createElement('span');
+    row.append(head, kind === 'people' ? ' · Join when this match ends' : ' · Finish this match to join');
+  }
+  row.className = 'wbn';
+  el.textContent = ''; el.appendChild(row);
+  // Reduced motion keeps the beat and fades it in place (spec 2.2).
+  el.classList.toggle('calm', !MOTION_OK);
+  if (el.classList.contains('hidden')) { el.classList.remove('hidden'); void el.offsetWidth; }   // the fade starts from the hidden look
+  el.classList.add('show');
+  wbBannerTimer = setTimeout(() => wbBannerHide(false), WB_BANNER_MS);
+}
+// `now`: gone at once (the match ended, the fight opened); else it fades out.
+function wbBannerHide(now) {
+  const el = $('wbBanner');
+  if (!el) return;
+  clearTimeout(wbBannerTimer); wbBannerTimer = 0;
+  const gone = () => { el.classList.add('hidden'); el.textContent = ''; };
+  if (now === true || el.classList.contains('hidden') || !el.classList.contains('show')) { el.classList.remove('show'); gone(); return; }
+  el.classList.remove('show');
+  wbBannerTimer = setTimeout(() => { wbBannerTimer = 0; gone(); }, WB_BANNER_FADE_MS);
+}
+
+// JOIN NOW, FROM A MATCH (spec 2.2). The match is not left: no leave goes and
+// cc_resume is kept, because the server holds an online match with no other
+// human in it the moment this join reaches it (holdForWorldBoss), for 24 hours
+// as a match a player leaves is held, and Leave fight takes the player back to
+// it through that record (wbScreen.leaveFight). THE PAGE'S MATCH STATE IS
+// CLEARED WHEN THE FIGHT OPENS (wbScreen.enterFight: S.playing, S.anim,
+// S.terrain, the killcam), NOT HERE. Until the server answers, the match is
+// still being played: a refused join (busy, there are people in it; full; no
+// answer at all) leaves the player in a match that is still running, a frame
+// of it already on the way (the computer's shot) still lands on a live
+// terrain, and a socket that drops while the fight loads still resumes it.
+function wbJoinFromMatch() {
+  if (wbMatchKind() !== 'solo') return false;
+  wbBannerHide(false);
+  return wbJoin('banner');
+}
+// A JOIN THE SERVER WOULD NOT TAKE FROM THIS MATCH (busy {why: 'match'}; spec
+// 9.6): there are other people in it, which the page cannot always know (a
+// room joined by code). From then on it is a match with people: the banner
+// says to join when it ends, and its game-over overlay offers the fight
+// (wbOverBtn). Out of a match there is no banner to turn, so it is said.
+const WB_TAP_PEOPLE = 'World Boss: join when this match ends';
+function wbBusyMatch() {
+  if (S.playing && !S.local) {
+    S.wbPeople = true;
+    const L = wbLiveNow();
+    if (L) { wbBannerKey = wbLiveSeq + '|' + L.boss + '|' + S.code; wbBannerShow('people', L); }
+    return;
+  }
+  showToast(WB_TAP_PEOPLE, true);
+}
+// THE GAME-OVER OVERLAY'S `Join the World Boss`, while a boss is live (spec
+// 2.2, 9.6). Not after an offline match: the in-page engine is not a server,
+// and a join sent into it would go nowhere.
+function wbOverBtn() {
+  const b = $('wbJoinBtn');
+  if (!b) return;
+  const over = !$('overlay').classList.contains('hidden');
+  b.classList.toggle('hidden', !(over && !S.local && !!wbLiveNow() && !wbActive()));
+}
+
+// A WORLD BOSS ALERT'S TAP (spec 8.6), onPushTap's wb branch, in its order: in
+// a fight, nothing; in a match, the banner (with people: a toast, as there is
+// no button to give); a held seat's resume in flight, parked as any tap is
+// (pendingPushTap); before the first socket opens, parked for its hello;
+// otherwise home (wbTapHome).
+function wbTap(url) {
+  const kind = wbMatchKind();
+  if (kind === 'fight') { wbTapWait = 0; return; }
+  if (kind === 'people') { wbTapWait = 0; showToast(WB_TAP_PEOPLE); return; }
+  if (kind === 'solo' || kind === 'offline') { wbTapWait = 0; wbBanner(true); return; }
+  if (!S.code && loadResume()) { wbTapWait = 0; pendingPushTap = url; return; }
+  if (!wsOpened) { wbTapWait = 0; pendingPushTap = url; connect(); return; }
+  wbTapHome();
+}
+// HOME, THE TIMER PULSING ONCE, AND THE JOIN SHEET IF A BOSS IS LIVE (no
+// automatic join). Both need the server's state, and both must be seen, so a
+// tap that comes before the first state frame, or while the intro's doors are
+// still up, waits for whichever is last (wbTapAgain), for WB_TAP_WAIT_MS at
+// most: a tap that old is no longer the thing the player just did. Home is
+// Bay.landSquad's: home with Back's path cleared, and only while the bay is on
+// stage, so never out of a room's lobby or over a match. The sheet is not
+// offered with a room open (a lobby, or a game-over overlay with its own
+// button): joining from there would leave a seat in a room that can still
+// start.
+const WB_TAP_WAIT_MS = 15000, WB_TAP_URL = '/?wb=1';
+let wbTapWait = 0, wbTapDoors = false;
+function wbTapHome() {
+  if (!window.CC_WB || window.CC_DOORS_UP === true) {
+    if (!wbTapWait) wbTapWait = performance.now();
+    wbTapDoorsHook();
+    return;
+  }
+  wbTapWait = 0;
+  const B = window.Bay;
+  if (!B) return;
+  if (typeof B.landSquad === 'function') B.landSquad();
+  if (typeof B.wbPulse === 'function') B.wbPulse();
+  if (wbLiveNow() && !S.code && typeof B.wbJoinSheet === 'function') B.wbJoinSheet();
+}
+function wbTapDoorsHook() {
+  if (window.CC_DOORS_UP !== true || wbTapDoors) return;
+  wbTapDoors = true;
+  document.addEventListener('cc:doorsgone', () => { wbTapDoors = false; wbTapAgain(); }, { once: true });
+}
+// A waiting tap, again, on each state frame and when the doors go. Through
+// wbTap, not onPushTap: it is arbitrated against what the page is now (a match
+// may have started meanwhile), and a newer tap parked since is not wiped.
+function wbTapAgain() {
+  if (!wbTapWait) return;
+  if (performance.now() - wbTapWait > WB_TAP_WAIT_MS) { wbTapWait = 0; return; }
+  if (window.CC_DOORS_UP === true) { wbTapDoorsHook(); return; }
+  wbTap(WB_TAP_URL);
 }
 
 // THE DEVELOPER MENU'S ASK (task C20; spec 5.11). bay.js's Developer sheet
@@ -3894,6 +4110,11 @@ function handle(m) {
     case 'squad': case 'code': case 'name':
     case 'presence': case 'social':
       socialReply(m);
+      // A squad's match has other people in it, for the World Boss (task C18;
+      // spec 9.6): its start comes right after the engine's own. After the
+      // reply, so the case labels still end in socialReply (test/squad.mjs's
+      // mirror reads them there).
+      if (m.type === 'squad' && m.op === 'start' && !m.error) S.wbPeople = true;
       break;
   }
 }
@@ -6735,6 +6956,10 @@ function showToast(text, long) {
 // ---------------------------------------------------------------------------
 function onGameOver(m) {
   S.playing = false;
+  // The next match says who is in it again (wbMatchKind; task C18). Here, with
+  // S.playing, not on the frame: while the last shot still plays, the match is
+  // the one it was, with people in it or not.
+  S.wbPeople = false;
   // The end of a match is a change of view too, kept at once and with its
   // time (noteLastView); handle()'s 'opponentLeft' does the same.
   noteLastView(true);
@@ -6767,6 +6992,7 @@ function onGameOver(m) {
     }
     $('rematchBtn').style.display = '';
     $('overlay').classList.remove('hidden');
+    wbBannerHide(true); wbOverBtn();         // the match is over: no banner, and the fight's button while it is live
     return;
   }
   if (m.team) {                                  // team-mode verdicts (boss / horde)
@@ -6841,6 +7067,7 @@ function showOverlay(title, hp, cls, hideRematch) {
   const clipBtn = $('shareClipBtn');
   if (clipBtn) clipBtn.classList.toggle('hidden', !lastClip);
   $('overlay').classList.remove('hidden');
+  wbBannerHide(true); wbOverBtn();           // the match is over: no banner, and the fight's button while it is live
 }
 $('shareCardBtn').onclick = () => {
   buildResultCard().toBlob((b) => { if (b) shareBlob(b, 'cannons-result.png'); }, 'image/png');
@@ -6851,6 +7078,18 @@ $('shareClipBtn').onclick = () => {
   shareBlob(lastClip, `cannons-replay.${ext}`);
 };
 $('rematchBtn').onclick = () => sendMsg({ type: 'rematch' });
+// JOIN THE WORLD BOSS, from the game-over overlay (task C18; spec 2.2, 9.6).
+// The match is over but its room is not: a rematch any player asks for would
+// start it again under the fight, and its teardown would put 'Opponent left'
+// over it. So the room is left first, as Back to menu leaves it (without the
+// reload), and Rematch goes with it.
+// A page whose index.html predates the button (a cached copy) has none to hook.
+if ($('wbJoinBtn')) $('wbJoinBtn').onclick = () => {
+  if (S.local || !wbLiveNow() || wbJoinLoading() || wbActive()) return;
+  if (S.code) { sendMsg({ type: 'leave' }); S.code = null; }
+  $('rematchBtn').style.display = 'none';
+  wbJoin('gameover');
+};
 $('exitBtn').onclick = () => { clearResume(); sendMsg({ type: 'leave' }); location.href = location.origin; };
 
 // Leave mid-game — always behind an "are you sure?" so a stray tap can't quit.
@@ -10129,6 +10368,12 @@ const wbScreen = {
   },
   enterFight() {
     wbJoinEnd();                           // the fight is open: the timer's Loading is over (task C17)
+    // Nothing of the match it was joined from is left over it (task C18): the
+    // banner, the game-over overlay, and the match's own Leave confirm, whose
+    // Leave would end the held match.
+    wbBannerHide(true);
+    $('overlay').classList.add('hidden');
+    if (!wbAsk) $('confirmLeave').classList.add('hidden');
     showScreen('game');
     $('game').classList.add('wbf');
     S.playing = false; S.anim = null; S.terrain = null;
@@ -10178,8 +10423,9 @@ window.WB_HOST = Object.freeze({
 // somewhere: such a launch gets the quick doors, never the full intro. Set
 // from the SAME expression boot routes on below, so the two can never
 // disagree: 'resume' for a held seat, 'room' or 'squad' for a link boot is
-// acting on, null for a launch that lands on home. A link without a saved
-// name is only prefilled, so it is null too.
+// acting on, 'wb' for a World Boss alert's link (task C18), null for a launch
+// that lands on home. A room or squad link without a saved name is only
+// prefilled, so it is null too; a World Boss link needs no name (boot()).
 let BOOT_CLAIM = null;
 // THE LAST VIEW, FOR A QUICK REOPEN (owner, 2026-10-07: "the doors open fast
 // but when the doors open they open into whatever the player was viewing
@@ -10259,9 +10505,10 @@ function boot() {
   cloudBoot();
   requestAnimationFrame(frame);
   measureRefresh();          // the display's refresh, measured at home once a launch (WB_HOST.refreshMs)
-  // THREE CLAIMANTS ON BOOT, ONE WINNER, AND THE RULE IS WRITTEN DOWN.
-  // deepLink() has already chosen between ?room= and ?squad=; a held seat beats
-  // both. One principle decides all three -- THE MOST PERISHABLE CLAIM WINS:
+  // FOUR CLAIMANTS ON BOOT, ONE WINNER, AND THE RULE IS WRITTEN DOWN.
+  // deepLink() has already chosen between ?room=, ?squad= and ?wb=; a held
+  // seat beats them all. One principle decides all four -- THE MOST
+  // PERISHABLE CLAIM WINS:
   //   1. cc_resume: a seat a server is holding RIGHT NOW, for RESUME_GRACE_MS
   //      (120 s; ASYNC_GRACE_MS, 24 h, for an async duel; SOLO_HOLD_MS, 24 h,
   //      for a match with no other human). Miss it and the player forfeits a
@@ -10270,24 +10517,29 @@ function boot() {
   //      lobby is filling as the link is being read.
   //   3. ?squad=: a squad persists until its last member leaves or the server
   //      restarts. It is still there in a minute.
+  //   4. ?wb=1: a World Boss alert's link (task C18; spec 8.6). It only opens
+  //      home, pulses the timer and, with a boss live, asks (wbTapHome): no
+  //      automatic join, so it needs no saved name, and it waits for the
+  //      first state frame to know what is up.
   // THE LOSER IS DROPPED, NOT QUEUED. The link is still in the address bar, so
   // reloading once the match is over makes it the winner on the next boot; a
   // queue that fired later would drag a player out of a screen they chose.
-  // hadName is unchanged and gates both kinds, for the reason it was captured
-  // above: a name the player has never seen is not a name to enter someone's
-  // squad under.
-  BOOT_CLAIM = loadResume() ? 'resume' : (link && hadName ? link.kind : null);
+  // hadName is unchanged and gates a room and a squad, for the reason it was
+  // captured above: a name the player has never seen is not a name to enter
+  // someone's squad under.
+  BOOT_CLAIM = loadResume() ? 'resume' : (link && (hadName || link.kind === 'wb') ? link.kind : null);
   REOPEN = lastView();
   if (link && hadName && !loadResume()) {
     if (link.kind === 'room') {
       setTimeout(() => intent({ type: 'join', code: link.code, name: savedName(), skin: mySkin() }), 300);
-    } else {
+    } else if (link.kind === 'squad') {
       joinSquadByCode(link.code);   // no timer: it parks until the socket's hello settles
     }
   }
-  // THE FOURTH CLAIMANT: the notification tap that launched the app. The plugin
+  if (link && link.kind === 'wb' && !loadResume()) wbTapHome();
+  // THE FIFTH CLAIMANT: the notification tap that launched the app. The plugin
   // holds it until this listener exists (listenForPushTaps) and delivers it a
-  // moment later, so it goes on LAST, once the three claims above are settled:
+  // moment later, so it goes on LAST, once the four claims above are settled:
   // BOOT_CLAIM is published and a held seat's resume is already promised by
   // connect()'s onopen. onPushTap arbitrates against exactly that state.
   if (IS_NATIVE) {

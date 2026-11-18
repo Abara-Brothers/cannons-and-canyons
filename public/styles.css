@@ -3803,3 +3803,25 @@ body.reduce-motion #bay .bcard::after,body.reduce-motion #bay .mbi::after,body.r
 #bay.hsqgo .hsqe{transition:left .45s ease,top .45s ease,width .45s ease,height .45s ease,color .2s ease,border-color .2s ease}
 /* THE SEATS AND NAMES COME IN AS YOUR PLATFORM DOES: a fade, nothing that turns. */
 #bay.enter .hsq,#bay.enter .hsqnl{animation:fin .7s ease both}
+/* ---- World Boss: the in-match banner (task C18; spec 2.2) --------------------
+   Under the top HUD for 8 s, once per live event per match, between the camera button on the left
+   and the menu and golf's scorecard buttons on the right (106px clears both, either side, so it stays
+   centred). Centred without a transform, so reduced motion (.calm) drops the slide and keeps the fade,
+   in place. Only the solo wording is a button (Join now, 44px tall at least); the rest takes no tap,
+   so the battlefield under it still does. Its words step onto a second line on a narrow screen. */
+#wbBanner.wb-banner {
+  position: absolute; top: 10px; left: 106px; right: 106px; margin: 0 auto; z-index: 6;
+  width: max-content; max-width: calc(100% - 212px); box-sizing: border-box;
+  pointer-events: none; text-align: center;
+  opacity: 0; transform: translateY(-6px); transition: opacity .25s ease, transform .25s ease;
+}
+#wbBanner.wb-banner.show { opacity: 1; transform: none; }
+#wbBanner.wb-banner.calm { transform: none; transition: opacity .25s ease; }
+.wb-banner .wbn {
+  display: block; min-height: 44px; box-sizing: border-box; margin: 0; padding: 12px 16px;
+  border-radius: 14px; border: 1px solid #782229; background: rgba(8, 12, 26, .92);
+  color: #eef3ff; font: inherit; font-size: 14px; font-weight: 800; line-height: 20px; letter-spacing: .02em; text-align: center;
+}
+.wb-banner .wbn-h { color: #ffd23f; letter-spacing: .08em; white-space: nowrap; }
+.wb-banner.show button.wbn { pointer-events: auto; cursor: pointer; }
+.wb-banner button.wbn:focus-visible { outline: 2px solid #54c8ff; outline-offset: 2px; }

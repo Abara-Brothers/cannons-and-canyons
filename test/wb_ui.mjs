@@ -3202,5 +3202,227 @@ if (want('c17')) {
   }
 }
 
+// ---- c18: matches, deep links and alert taps -----------------------------------
+// In a match when a World Boss goes live (spec 2.2, 9.6): a banner under the
+// top HUD for 8 s, once per live event per match, in three wordings. An online
+// match with no other human in it gets `Join now` (a button), which holds the
+// match (no leave goes, cc_resume is kept) and joins the fight; leaving the
+// fight takes the player back to it through that record. A match with people
+// gets `Join when this match ends`, and its game-over overlay the `Join the
+// World Boss` button while the boss is live; the server's busy {why: 'match'}
+// is how a match the page took for one without people turns out to have them.
+// An offline match gets `Finish this match to join`. Under reduced motion the
+// banner fades in place. The duel is a real one against the computer on this
+// suite's own server, so the seat held for it is the server's.
+if (want('c18')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  const SEEN = `try { localStorage.setItem('cc_wb_seen', '1'); } catch {}`;
+  const liveOf = (id, mega, players = 7) => ({ lv: BOSSES[id].level, boss: id, arena: BOSSES[id].arena, mega, ends: 400000, players, full: false });
+  // __wbs(live) hands the page a state frame (live null: nothing up, the next
+  // spawn in an hour); __shows counts each time the banner is shown and keeps
+  // when it was shown and hidden; __toasts records every toast.
+  const INSTALL = `(() => {
+    window.__wbs = (live) => { const n = Date.now(); handle({ type: 'wb', op: 'state', on: true, dev: null, now: n, next: live ? null : n + 3600000, live: live ? Object.assign({}, live, { ends: n + live.ends }) : null }); return true; };
+    window.__shows = 0; window.__shownAt = 0; window.__hiddenAt = 0;
+    // each record's class list after it is the next record's oldValue, or the element's own for the last
+    new MutationObserver((ms) => { ms.forEach((m, i) => {
+      const was = String(m.oldValue || '').split(/\\s+/), now = String(i + 1 < ms.length ? ms[i + 1].oldValue : m.target.getAttribute('class')).split(/\\s+/);
+      if (now.includes('show') && !was.includes('show')) { window.__shows++; window.__shownAt = performance.now(); }
+      if (now.includes('hidden') && !was.includes('hidden')) window.__hiddenAt = performance.now();
+    }); }).observe($('wbBanner') || document.createElement('i'), { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
+    window.__toasts = [];
+    new MutationObserver((ms) => { for (const m of ms) for (const nd of m.addedNodes) if (nd.classList && nd.classList.contains('toast-item')) window.__toasts.push(nd.textContent); }).observe($('toast'), { childList: true });
+    return true; })()`;
+  const BANNER = `(() => { const el = $('wbBanner'); if (!el) return {}; const b = el.querySelector('.wbn'), cs = getComputedStyle(el);
+    return { hidden: el.classList.contains('hidden'), show: el.classList.contains('show'), text: el.textContent, button: !!el.querySelector('button'),
+      tag: b ? b.tagName : null, transform: cs.transform, transition: cs.transitionProperty, calm: el.classList.contains('calm') }; })()`;
+  const banner = () => cdp.ev(BANNER);
+  const wbs = (live) => cdp.ev(`__wbs(${JSON.stringify(live)})`);
+  const event = async (live) => { await wbs(null); await wbs(live); };
+  const shows = () => cdp.ev('window.__shows');
+  const sent = () => cdp.ev('JSON.parse(JSON.stringify(window.__tx))');
+  const solo = (id, mega) => `WORLD BOSS LIVE · ${mega ? BOSSES[id].mega : BOSSES[id].name} LVL ${BOSSES[id].level} · Join now`;
+  const PEOPLE = 'WORLD BOSS LIVE · Join when this match ends', OFFLINE = 'WORLD BOSS LIVE · Finish this match to join';
+  const GAMEOVER = { type: 'gameover', winner: 0, hp: [100, 0] };
+  const OVER = `(() => { const b = $('wbJoinBtn'); return { overlay: !$('overlay').classList.contains('hidden'), shown: !!b && !b.classList.contains('hidden') && b.getClientRects().length > 0, text: b ? b.textContent.trim() : null }; })()`;
+  let held = null, terr = 0;
+  try {
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: TAP_SOCKET + '\n' + SEEN });
+    await cdp.ev(INSTALL);
+    await launchDuel(cdp);
+    held = await cdp.ev(`localStorage.getItem('cc_resume')`);
+
+    await t('c18 the banner, three ways', async () => {
+      assert.ok(held && JSON.parse(held).code, 'the duel left no cc_resume: ' + held);
+      assert.deepEqual(await cdp.ev(`({ local: S.local, kind: wbMatchKind() })`), { local: false, kind: 'solo' });
+      // the twin of wb-const.js BOSSES the banner names the boss from
+      assert.deepEqual(await cdp.ev('JSON.parse(JSON.stringify(WB_BANNER_BOSS))'),
+        Object.fromEntries(Object.entries(BOSSES).map(([id, b]) => [id, [b.name, b.mega, b.level]])));
+      let n = await shows();
+      for (const id of Object.keys(BOSSES)) for (const mega of [false, true]) {
+        await event(liveOf(id, mega));
+        const b = await banner();
+        assert.equal(b.text, solo(id, mega));
+        assert.equal(b.button, true, 'the solo banner is not a button'); assert.equal(b.tag, 'BUTTON');
+        assert.equal(b.hidden, false); assert.equal(b.show, true);
+        assert.equal(await shows(), ++n, 'a new event showed no banner');
+      }
+      // under the top HUD, clear of the camera button and the menu either side
+      // of it, inside the stage, a 44 px tap target, its words 12 px at least,
+      // with the longest name at 874 x 402 and at 568 x 320
+      await event(liveOf('stormwing', true)); n++;
+      try {
+        for (const [w, h] of [[874, 402], [568, 320]]) {
+          await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: false });
+          await sleep(150);
+          const g = await cdp.ev(`(() => { const R = (e) => e.getBoundingClientRect(), el = $('wbBanner').querySelector('.wbn'), b = R(el), st = R($('stage'));
+            const hit = ['camBtn', 'metaBtn'].filter((id) => { const r = R($(id)); return r.width > 0 && !(r.right <= b.left || r.left >= b.right || r.bottom <= b.top || r.top >= b.bottom); });
+            return { hit, h: b.height, inside: b.left >= st.left && b.right <= st.right && b.top >= st.top, font: parseFloat(getComputedStyle(el).fontSize) }; })()`);
+          assert.deepEqual(g.hit, [], w + ' x ' + h + ': the banner covers ' + g.hit.join(', '));
+          assert.ok(g.h >= 44 && g.inside && g.font >= 12, w + ' x ' + h + ': ' + JSON.stringify(g));
+        }
+      } finally {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 874, height: 402, deviceScaleFactor: 2, mobile: false });
+      }
+      // with motion: it slides as it fades
+      const m = await banner();
+      assert.equal(m.calm, false);
+      assert.ok(/transform/.test(m.transition) && /opacity/.test(m.transition), m.transition);
+      // 8 s, then gone; and once gone it stays gone for the rest of that
+      // event: the player count moving, a fusion, a repeat
+      await event(liveOf('cratermaw', false)); n++;
+      if (!(await cdp.until(`window.__hiddenAt > window.__shownAt`, 12000, 50))) throw new Error('the banner never went');
+      const dt = await cdp.ev('window.__hiddenAt - window.__shownAt');
+      assert.ok(dt >= 8000 && dt <= 9000, 'the banner was up ' + dt.toFixed(0) + ' ms');
+      await wbs(liveOf('cratermaw', false, 8)); await wbs(liveOf('cratermaw', true, 9)); await wbs(liveOf('cratermaw', true, 9));
+      assert.equal(await shows(), n, 'the same event showed its banner twice');
+      assert.equal((await banner()).hidden, true);
+      // a match with people (a squad's start): not a button
+      await cdp.ev(`(handle({ type: 'squad', op: 'start', ok: true, code: S.code }), true)`);
+      assert.equal(await cdp.ev('wbMatchKind()'), 'people');
+      await event(liveOf('stormwing', false)); n++;
+      const p = await banner();
+      assert.equal(p.text, PEOPLE); assert.equal(p.button, false); assert.equal(p.hidden, false);
+      assert.equal(await shows(), n);
+      assert.deepEqual((await sent()).filter((f) => f.type === 'wb' || f.type === 'leave'), [], 'a banner sent something');
+      await cdp.ev('(S.wbPeople = false, true)');
+    });
+
+    await t('c18 Join now holds the match', async () => {
+      await stubSocket(cdp);
+      await cdp.ev('(window.__terr = S.terrain, true)');
+      await event(liveOf('hydra', false));
+      assert.equal((await banner()).text, solo('hydra', false));
+      await cdp.ev(`($('wbBanner').querySelector('button').click(), true)`);
+      if (!(await cdp.until(`window.__tx.some((f) => f.type === 'wb' && f.op === 'join')`, 20000, 100))) throw new Error('Join now sent no join');
+      const k = await cdp.ev(`({ playing: S.playing, same: S.terrain === window.__terr, resume: localStorage.getItem('cc_resume') })`);
+      assert.deepEqual(k, { playing: true, same: true, resume: held }, 'the match was not kept until the fight opened');
+      await cdp.ev(`(handle(${JSON.stringify(snapFrame({ arenaId: 'skyline', bossId: 'hydra', lv: 3 }))}), true)`);
+      if (!(await cdp.until('wbActive()', 20000))) throw new Error('the fight never opened');
+      const f = await sent();
+      assert.equal(f.filter((x) => x.type === 'wb' && x.op === 'join').length, 1);
+      assert.equal(f.filter((x) => x.type === 'leave').length, 0, 'a leave was sent');
+      const r = await cdp.ev(`({ playing: S.playing, anim: S.anim, terrain: S.terrain, resume: localStorage.getItem('cc_resume'), wbf: $('game').classList.contains('wbf'),
+        overlay: !$('overlay').classList.contains('hidden'), banner: !$('wbBanner').classList.contains('hidden'), kind: wbMatchKind() })`);
+      assert.deepEqual(r, { playing: false, anim: null, terrain: null, resume: held, wbf: true, overlay: false, banner: false, kind: 'fight' });
+    });
+
+    await t('c18 back to the held match after the fight', async () => {
+      const h = JSON.parse(held);
+      // the real socket back, as after a drop: it resumes the fight, not the match
+      await cdp.ev(`(window.connect = window.__connect, window.__tx = [], S.ws = null, S.connected = false, connect(), true)`);
+      if (!(await cdp.until(`S.connected === true && window.__tx.some((f) => f.type === 'wb' && f.op === 'resume')`, 15000, 100))) throw new Error('the new socket never resumed the fight');
+      assert.equal((await sent()).filter((f) => f.type === 'resume').length, 0, 'the held match was resumed from inside the fight');
+      await cdp.ev(`(WB.leave(), $('leaveYesBtn').click(), true)`);
+      const f = await sent();
+      assert.equal(f.filter((x) => x.type === 'wb' && x.op === 'leave').length, 1);
+      assert.deepEqual(f.filter((x) => x.type === 'resume'), [{ type: 'resume', code: h.code, token: h.token }]);
+      if (!(await cdp.until(`S.playing === true && S.code === ${JSON.stringify(h.code)} && !!S.terrain && !wbActive() && $('game').classList.contains('active') && !$('game').classList.contains('wbf')`, 15000, 100)))
+        throw new Error('the held match never came back: ' + JSON.stringify(await cdp.ev(`({ playing: S.playing, code: S.code, active: wbActive() })`)));
+    });
+
+    await t('c18 a refused join turns the banner', async () => {
+      await stubSocket(cdp);
+      await cdp.ev('(window.__terr = S.terrain, true)');
+      await event(liveOf('scorpion', false));
+      assert.equal((await banner()).text, solo('scorpion', false));
+      await cdp.ev(`($('wbBanner').querySelector('button').click(), true)`);
+      if (!(await cdp.until(`window.__tx.some((f) => f.type === 'wb' && f.op === 'join')`, 20000, 100))) throw new Error('Join now sent no join');
+      const n = await shows();
+      await cdp.ev(`(handle({ type: 'wb', op: 'busy', why: 'match' }), true)`);
+      const b = await banner();
+      assert.equal(b.text, PEOPLE); assert.equal(b.button, false); assert.equal(b.hidden, false);
+      assert.equal(await shows(), n + 1);
+      assert.deepEqual(await cdp.ev(`({ playing: S.playing, same: S.terrain === window.__terr, loading: wbJoinLoading(), kind: wbMatchKind() })`),
+        { playing: true, same: true, loading: false, kind: 'people' });
+      await cdp.ev(`(handle(${JSON.stringify(GAMEOVER)}), true)`);
+      if (!(await cdp.until(`!$('overlay').classList.contains('hidden')`, 10000))) throw new Error('no game-over overlay');
+      assert.deepEqual(await cdp.ev(OVER), { overlay: true, shown: true, text: 'Join the World Boss' });
+      assert.deepEqual(await cdp.ev(`({ people: S.wbPeople, banner: !$('wbBanner').classList.contains('hidden') })`), { people: false, banner: false });
+    });
+
+    await t('c18 the game-over button only while live', async () => {
+      await wbs(null);
+      assert.equal((await cdp.ev(OVER)).shown, false, 'the button stayed with nothing live');
+      await wbs(liveOf('scorpion', true));
+      assert.equal((await cdp.ev(OVER)).shown, true, 'the button did not come back with the boss live');
+      await cdp.ev('(window.__tx = [], true)');
+      await cdp.ev(`($('wbJoinBtn').click(), true)`);
+      if (!(await cdp.until(`window.__tx.some((f) => f.type === 'wb' && f.op === 'join')`, 20000, 100))) throw new Error('the button sent no join');
+      const f = (await sent()).map((x) => x.type + (x.op ? ':' + x.op : ''));
+      assert.ok(f.indexOf('leave') >= 0 && f.indexOf('leave') < f.indexOf('wb:join'), 'the room was not left before the join: ' + f.join(', '));
+      // the fight opens over the overlay, and takes it away
+      await cdp.ev(`(handle(${JSON.stringify(snapFrame({ arenaId: 'geode', bossId: 'scorpion', lv: 2 }))}), true)`);
+      if (!(await cdp.until('wbActive()', 20000))) throw new Error('the fight never opened');
+      assert.deepEqual(await cdp.ev(`({ over: !$('overlay').classList.contains('hidden'), code: S.code, rematch: $('rematchBtn').style.display })`), { over: false, code: null, rematch: 'none' });
+      // a new create is a match the page knows nothing of yet
+      await cdp.ev(`(S.wbPeople = true, intent({ type: 'create', mode: 'duel', max: 2, name: myName(), skin: mySkin() }), true)`);
+      assert.equal(await cdp.ev('S.wbPeople'), false);
+    });
+
+    await t('c18 a squad Ready refused in a fight', () => {
+      // RL-12: the server's 'in_fight' for a Ready (spec 9.6) has its own sentence
+      const src = readFileSync(join(ROOT, 'public/bay.js'), 'utf8');
+      const a = src.indexOf('const SOC_ERR = {'), b = src.indexOf('\n};', a), c = src.indexOf('function socErr('), d = src.indexOf('\n}', c);
+      const none = src.match(/^const SQ_NONE = .*;$/m);          // the one constant SOC_ERR reads
+      assert.ok(a >= 0 && b > a && c >= 0 && d > c && none, 'SOC_ERR, socErr or SQ_NONE moved');
+      const socErr = new Function(none[0] + '\n' + src.slice(a, b + 3) + '\n' + src.slice(c, d + 2) + '\nreturn socErr;')();
+      assert.equal(socErr('squad.ready', 'no_rack'), 'Your rack does not suit this mode. Check your weapons and try again.', 'the extract does not read SOC_ERR');
+      assert.equal(socErr('squad.ready', 'in_fight'), 'You are in a World Boss fight. Leave it to get ready.');
+    });
+
+    // reduced motion, and an offline match
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, reduced: true, init: SEEN });
+    await cdp.ev(INSTALL);
+    await stubSocket(cdp);
+    await cdp.ev(`(S.connected = false, S.ws = null, startLocal({ type: 'ai', difficulty: cpuDifficulty, name: myName(), skin: mySkin() }), true)`);
+    if (!(await cdp.until(`S.local === true && S.playing === true && !!S.terrain`, 15000))) throw new Error('no offline match');
+
+    await t('c18 offline, and under reduced motion', async () => {
+      assert.equal(await cdp.ev('wbMatchKind()'), 'offline');
+      await event(liveOf('hydra', false));
+      const b = await banner();
+      assert.equal(b.text, OFFLINE); assert.equal(b.button, false); assert.equal(b.hidden, false);
+      assert.equal(b.calm, true); assert.equal(b.transform, 'none'); assert.equal(b.transition, 'opacity');
+      // an alert's tap in an offline match is the banner again, though this event's was shown
+      await cdp.ev('(wbBannerHide(true), true)');
+      const n = await shows();
+      await cdp.ev(`(onPushTap('/?wb=1'), true)`);
+      await sleep(50);
+      assert.equal(await shows(), n + 1, 'the tap showed no banner');
+      assert.equal((await banner()).text, OFFLINE);
+      await cdp.ev(`(handle(${JSON.stringify(GAMEOVER)}), true)`);
+      if (!(await cdp.until(`!$('overlay').classList.contains('hidden')`, 10000))) throw new Error('no game-over overlay');
+      assert.deepEqual(await cdp.ev(OVER), { overlay: true, shown: false, text: 'Join the World Boss' }, 'an offline match offered the fight');
+      assert.deepEqual(await cdp.ev('window.__toasts.filter((x) => /World Boss/.test(x))'), []);
+    });
+
+    await t('c18 no page errors', () => { assert.deepEqual(cdp.errors, []); });
+  } finally {
+    cdp.close(); srv.stop();
+  }
+}
+
 clearTimeout(watchdog);
 process.exit(failed ? 1 : 0);
