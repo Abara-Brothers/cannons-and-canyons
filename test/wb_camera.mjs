@@ -39,7 +39,7 @@
 // server's ends. WB_CAMERA_ONLY=<keys> runs some cases (scale, stage, still,
 // pan, ends, gap, lane25, lob, trips).
 import assert from 'node:assert/strict';
-import { CHROME, hasChrome, startServer, openChrome, openGame, stubSocket, sleep } from './fixtures/wb-page.mjs';
+import { CHROME, hasChrome, startServer, openChrome, openGame, stubSocket, sleep, RAF_SHIM } from './fixtures/wb-page.mjs';
 import { SERVER0, snapFrame, shotFrame, phaseFrame, megaFrame, endFrame } from './fixtures/wb-frames.mjs';
 import { createFight, minionsAt } from '../public/wb/wb-state.js';
 import { surfaceY } from '../public/wb/wb-world.js';
@@ -102,19 +102,7 @@ function ownShot(snap, o) {
 const lastAt = (t0, P) => t0 + ((P.delay || 0) + P.endIndex) * 1000 / PLAYBACK_HZ;
 
 // ---- the page ----
-// The requestAnimationFrame shim (test/detail.mjs's): free, it calls the page's
-// callbacks on every real frame; held, never (each case steps the fight itself).
-const RAF_SHIM = `(() => {
-  const real = window.requestAnimationFrame.bind(window);
-  const q = new Map();
-  let id = 0, t = null, held = false;
-  const fire = () => { const cbs = [...q.values()]; q.clear(); for (const cb of cbs) { try { cb(t); } catch (e) { setTimeout(() => { throw e; }, 0); } } };
-  const pump = () => { if (!held) { t = t === null ? performance.now() : t + 1000 / 60; fire(); } real(pump); };
-  window.requestAnimationFrame = (cb) => { q.set(++id, cb); return id; };
-  window.cancelAnimationFrame = (i) => { q.delete(i); };
-  window.__raf = { hold() { held = true; }, free() { held = false; } };
-  real(pump);
-})();`;
+// The requestAnimationFrame shim (test/fixtures/wb-page.mjs's RAF_SHIM): held, each case steps the fight itself.
 // The first-time card seen; High fixed (Auto would judge these scripted
 // frames' real draw time and could step the canvas's resolution mid-case).
 const STORE = `try { localStorage.setItem('cc_wb_seen', '1'); localStorage.setItem('cc_wb_detail', 'high'); } catch {}`;

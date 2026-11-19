@@ -156,6 +156,20 @@ export const TAP_SOCKET = `(() => {
   window.WebSocket = Tap;
 })();`;
 
+// The requestAnimationFrame shim (test/detail.mjs's): free, it calls the page's callbacks on every real
+// frame; held (window.__raf.hold()), never: the suite steps the fight itself. One copy for wb_camera and wb_perf (C23f).
+export const RAF_SHIM = `(() => {
+  const real = window.requestAnimationFrame.bind(window);
+  const q = new Map();
+  let id = 0, t = null, held = false;
+  const fire = () => { const cbs = [...q.values()]; q.clear(); for (const cb of cbs) { try { cb(t); } catch (e) { setTimeout(() => { throw e; }, 0); } } };
+  const pump = () => { if (!held) { t = t === null ? performance.now() : t + 1000 / 60; fire(); } real(pump); };
+  window.requestAnimationFrame = (cb) => { q.set(++id, cb); return id; };
+  window.cancelAnimationFrame = (i) => { q.delete(i); };
+  window.__raf = { hold() { held = true; }, free() { held = false; } };
+  real(pump);
+})();`;
+
 // The game page (index.html) at w x h CSS px and dpr, with the cold-start
 // intro off (window.__ccNoIntro) and, when `reduced`, prefers-reduced-motion
 // emulated. `init` is more script to run before any page script on this load

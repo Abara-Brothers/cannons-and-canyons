@@ -42,7 +42,10 @@
 //   total average <= 4.0 ms, 95th percentile <= 6 ms (the fight at High, at
 //     Medium, the pan, the mega fight; at 874 x 402: the 750 x 238 fights
 //     print their timing for the record)
-//   merge (with the pan back) and finale 95th percentile <= 7 ms
+//   all five section averages above hold in every part timed at 874 x 402 High: the fight, the pan, the merge (with
+//     its pan back), the mega fight, the finale and the escape (C23f; the boss's is 1.5 ms in the parts the mega
+//     boss is drawn in: the merge, the mega fight and the finale)
+//   merge (with the pan back), finale and escape 95th percentile <= 7 ms
 //   the event storm 95th percentile <= 6.5 ms
 //   memory: arena bitmaps (A.cacheBytes()) <= 64 MB at 874 x 402 and <= 48 MB
 //   at 750 x 238, at every read of every fight, but for one window (ruling
@@ -51,7 +54,8 @@
 //   camera's taller frame, a second cache entry, so that window's peak is
 //   printed and held to <= 120 MB (a drift guard), and every read after it is
 //   <= 64 MB again (the controller lets the cinema's entry go); boss caches
-//   <= 16 MB; tank sprites <= 8 MB; after leaving the arena's cacheBytes() is
+//   <= 16 MB and tank sprites <= 8 MB at both views (C23f); off the Eclipse no arena-size canvas is made from the
+//   merge to the finale's end (the fight's own entry is never let go, C10-N31 (2)); after leaving the arena's cacheBytes() is
 //   0 and the sprites' bytes are 0.
 // The boss and sprite bytes are the canvases those modules made, read in the
 // page (every canvas the page makes is recorded with the module that made it,
@@ -74,7 +78,7 @@ import { execSync } from 'node:child_process';
   console.log('pmset -g batt: ' + b.replace(/\s*\n\s*/g, ' | '));
 }
 
-const { CHROME, hasChrome, startServer, openChrome, openGame, stubSocket, sleep } = await import('./fixtures/wb-page.mjs');
+const { CHROME, hasChrome, startServer, openChrome, openGame, stubSocket, sleep, RAF_SHIM } = await import('./fixtures/wb-page.mjs');
 const { SERVER0, handle: handleOf, storm, megaFrame, endFrame, volleyFrame, hitFrame, minionFrame, atkFrame } = await import('./fixtures/wb-frames.mjs');
 const { baseTerrain, laneX, inGap } = await import('../public/wb/arena-ground.js');
 const { reach } = await import('../public/wb/boss-script.js');
@@ -110,27 +114,25 @@ const DRIVE_UPS = 60 / 0.045;   // driving speed: 60 units a 45 ms tick
 // requestAnimationFrame held (test/detail.mjs's shim); High chosen (Auto
 // would judge these frames' draw time and could step mid-part); every canvas
 // the page makes recorded with the module that made it.
-const RAF_SHIM = `(() => {
-  const real = window.requestAnimationFrame.bind(window);
-  const q = new Map();
-  let id = 0, t = null, held = false;
-  const fire = () => { const cbs = [...q.values()]; q.clear(); for (const cb of cbs) { try { cb(t); } catch (e) { setTimeout(() => { throw e; }, 0); } } };
-  const pump = () => { if (!held) { t = t === null ? performance.now() : t + 1000 / 60; fire(); } real(pump); };
-  window.requestAnimationFrame = (cb) => { q.set(++id, cb); return id; };
-  window.cancelAnimationFrame = (i) => { q.delete(i); };
-  window.__raf = { hold() { held = true; }, free() { held = false; } };
-  real(pump);
-})();`;
 const CANVASES = `(() => {
+  // WeakRefs (C23f): the record keeps no canvas alive, so a released bitmap is freed as it would be without
+  // this hook and a collected one is skipped; [ref, module, serial]
   const list = [];
+  let serial = 0;
   const who = () => { const m = (new Error().stack || '').match(/\\/wb\\/(?:art\\/)?([\\w-]+)\\.js/); return m ? m[1] : 'other'; };
+  const add = (el) => { list.push([new WeakRef(el), who(), ++serial]); };
   const ce = Document.prototype.createElement;
-  Document.prototype.createElement = function (n, o) { const el = ce.call(this, n, o); if (String(n).toLowerCase() === 'canvas') list.push([el, who()]); return el; };
+  Document.prototype.createElement = function (n, o) { const el = ce.call(this, n, o); if (String(n).toLowerCase() === 'canvas') add(el); return el; };
   if (typeof OffscreenCanvas === 'function') {
     const OC = OffscreenCanvas;
-    window.OffscreenCanvas = class extends OC { constructor(w, h) { super(w, h); list.push([this, who()]); } };
+    window.OffscreenCanvas = class extends OC { constructor(w, h) { super(w, h); add(this); } };
   }
-  window.__cvBytes = () => { const o = {}; for (const [c, k] of list) o[k] = (o[k] || 0) + c.width * c.height * 4; return o; };
+  const live = function* () { for (const [r, k, n] of list) { const c = r.deref(); if (c) yield [c, k, n]; } };
+  window.__cvBytes = () => { const o = {}; for (const [c, k] of live()) o[k] = (o[k] || 0) + c.width * c.height * 4; return o; };
+  // the serial of the newest canvas made so far, and the live canvases of a module made after one
+  window.__cvMark = () => serial;
+  window.__cvSince = (kind, mark) => { const o = []; for (const [c, k, n] of live()) if (k === kind && n > mark) o.push([c.width, c.height, n]); return o; };
+  window.__cvSizes = (kind) => { const o = []; for (const [c, k] of live()) if (k === kind) o.push([c.width, c.height]); return o; };
 })();`;
 const store = (level) => `try { localStorage.setItem('cc_wb_seen', '1'); localStorage.setItem('cc_wb_detail', '${level}'); } catch {}`;
 // A body run on the scripted clock. performance.now() is window.__T plus
@@ -292,6 +294,18 @@ const line = (s) => { console.log('    ' + s); report.push(s); };
 const within = (what, v, max) => assert.ok(v <= max, `${what} ${f2(v)} ms, over its ${max} ms`);
 const memMax = (mems) => mems.reduce((m, x) => { for (const k in x) if (k !== 'S') m[k] = Math.max(m[k] || 0, x[k]); return m; }, {});
 
+// All five section averages of a part's rows (spec 6.13): the arena, the boss (boss: its budget, 1.0 ms, and 1.5 ms
+// once the boss is the mega one), the 50 tanks, the shells and particles, the edge markers; printed, then held.
+const sections = (what, rows, boss = 1.0) => {
+  const v = { arena: avg(sum(rows, 'arena', 'front')), boss: avg(col(rows, 'boss')), tanks: avg(sum(rows, 'tanks', 'you')), shells: avg(sum(rows, 'projectiles', 'shells', 'fx')), edges: avg(col(rows, 'edges')) };
+  line(`${what} sections (${rows.length} frames): arena ${f2(v.arena)}, boss ${f2(v.boss)}, tanks ${f2(v.tanks)}, shells+particles ${f2(v.shells)}, edges ${f2(v.edges)} avg`);
+  within(`${what} arena average`, v.arena, 1.1);
+  within(`${what} boss average`, v.boss, boss);
+  within(`${what} 50 tanks average`, v.tanks, 0.8);
+  within(`${what} shells and particles average`, v.shells, 0.8);
+  within(`${what} edge markers average`, v.edges, 0.1);
+};
+
 // Slowest single frame of rows in [a, b): [ms, server time in s from the fight's start]
 const slowest = (rows, a, b) => {
   let w = null;
@@ -318,7 +332,7 @@ async function fullFight(A, V, level, cap) {
   const ev = reactions(A, F, B0, C0);
   const all = [...F.frames, ...ev].sort((p, q) => p.at - q.at);
   const mems = [], partMem = {}, parts = {};
-  let mega = null, M0 = null, win = null;
+  let mega = null, M0 = null, win = null, entry = null;
   const take = (k, r) => { parts[k] = r.rows; mems.push(...r.mems); partMem[k] = memMax(r.mems).arena; };
   await setLevel(level);
   await t(`wb_perf ${name} ${at}: the fight (the first frame, 50 tanks, 9 shots a second)`, async () => {
@@ -335,11 +349,7 @@ async function fullFight(A, V, level, cap) {
       assert.ok(!short.length, `the others in view in ${short.length} frames short of 49 (your own tank the 50th): ${J(short.slice(0, 8).map(([i, x]) => [i, x, rows[i][COL.cx], rows[i][COL.zr], rows[i][COL.players]]))}`);
       const yx = laneX(A.arenaId, -1, 3), c = await cdp.ev(RUN(`return cam();`));
       assert.ok(c.l <= yx - TANK_HW && yx + TANK_HW <= c.r, 'your own tank out of the view');
-      within('arena average', avg(sum(rows, 'arena', 'front')), 1.1);
-      within('boss average', avg(col(rows, 'boss')), 1.0);
-      within('50 tanks average', avg(sum(rows, 'tanks', 'you')), 0.8);
-      within('shells and particles average', avg(sum(rows, 'projectiles', 'shells', 'fx')), 0.8);
-      within('edge markers average', avg(col(rows, 'edges')), 0.1);
+      sections('fight', rows);
     }
     if (timed) {
       within(`${high ? '' : 'Medium '}total average`, avg(T), 4.0);
@@ -365,7 +375,7 @@ async function fullFight(A, V, level, cap) {
     const st = await cdp.ev(RUN(`return WB_ARENAS[WB.peek().f.arenaId].tileStats();`));
     line(`${name} ${at} pan (${rows.length} frames, ${(rows.length / FPS).toFixed(1)} s): arena ${f2(avg(sum(rows, 'arena', 'front')))} avg, ${f2(p95(sum(rows, 'arena', 'front')))} p95; total ${f2(avg(T))} avg, ${f2(p95(T))} p95, ${f2(Math.max(...T))} max; tiles: pool ${st.pool}, ${st.baked} bakes, ${st.cuts} cut steps, the longest ${f2(st.maxBakeMs)} ms`);
     if (all3) {
-      within('pan arena average', avg(sum(rows, 'arena', 'front')), 1.1);
+      sections('pan', rows);
       within('pan total average', avg(T), 4.0);
       within('pan total 95th percentile', p95(T), 6);
     }
@@ -375,6 +385,8 @@ async function fullFight(A, V, level, cap) {
   const later = all.filter((d) => d.at >= M0 && d.m.op === 'tick');
   await t(`wb_perf ${name} ${at}: the merge and the pan back`, async () => {
     const m = megaFrame({ at: M0, xm: 0.4, max: 30000 });
+    // (C23f, ruling C10-N31 (2)) the arena canvases there are before the merge, for the check after the finale
+    entry = { mark: await cdp.ev('__cvMark()'), sizes: await cdp.ev(`__cvSizes('arenas')`) };
     const r = await run(M0, MERGE_MS + 2500, [{ at: M0, m }, ...later], { until: `S > ${M0 + MERGE_MS} && !WB.peek().cam.boss && !!WB.peek().cine.back && S >= WB.peek().cine.back.at + WB.peek().cine.back.ms + 100` });
     take('merge', r);
     const back = await cdp.ev(RUN(`return WB.peek().cine.back;`));
@@ -385,7 +397,7 @@ async function fullFight(A, V, level, cap) {
     if (A.arenaId === 'eclipse' && V === V874) win = [M0, back.at + back.ms + 1000];
     // ruling C10-N30 (b): the slowest single frame in the merge (o.fusion 0-6 s) and in the pan back
     line(`${name} ${at} merge + ${back.kind} back (${rows.length} frames, ${f2((mega - M0) / 1000)} s): total ${f2(avg(T))} avg, ${f2(p95(T))} p95, ${f2(Math.max(...T))} max; slowest frame in the merge ${slowest(rows, M0, M0 + MERGE_MS)}, in the pan back ${slowest(rows, M0 + MERGE_MS, Infinity)}`);
-    if (all3) within('merge 95th percentile', p95(T), 7);
+    if (all3) { sections('merge', rows, 1.5); within('merge 95th percentile', p95(T), 7); }
   });
   const E0 = (mega || M0 + MERGE_MS + 1000) + DT;
   await t(`wb_perf ${name} ${at}: the mega fight`, async () => {
@@ -394,8 +406,7 @@ async function fullFight(A, V, level, cap) {
     const rows = r.rows, T = col(rows, 'total');
     line(`${name} ${at} mega fight (${rows.length} frames): arena ${f2(avg(sum(rows, 'arena', 'front')))}, boss ${f2(avg(col(rows, 'boss')))}, tanks ${f2(avg(sum(rows, 'tanks', 'you')))}, edges ${f2(avg(col(rows, 'edges')))} avg; total ${f2(avg(T))} avg, ${f2(p95(T))} p95`);
     if (all3) {
-      within('mega arena average', avg(sum(rows, 'arena', 'front')), 1.1);
-      within('mega boss average', avg(col(rows, 'boss')), 1.5);
+      sections('mega', rows, 1.5);
       within('mega total average', avg(T), 4.0);
       within('mega total 95th percentile', p95(T), 6);
     }
@@ -407,7 +418,17 @@ async function fullFight(A, V, level, cap) {
     const rows = r.rows, T = col(rows, 'total');
     assert.ok(rows.some((x) => x[COL.cine] === 'finale'), 'no finale was drawn');
     line(`${name} ${at} finale (${rows.length} frames): total ${f2(avg(T))} avg, ${f2(p95(T))} p95, ${f2(Math.max(...T))} max; slowest frame ${slowest(rows, -Infinity, Infinity)}`);
-    if (all3) within('finale 95th percentile', p95(T), 7);
+    if (all3) { sections('finale', rows, 1.5); within('finale 95th percentile', p95(T), 7); }
+  });
+  // ruling C10-N31 (2), C10-N32 (4): the controller lets go of the cinema's arena entry, never of the fight's own. Off the
+  // Eclipse the merge draws the arena at the fight's own size, so no arena-size canvas may be made from just before the
+  // merge to the finale's end (a let-go entry would be rebuilt at the next frame, its layers the same size).
+  if (A.arenaId !== 'eclipse') await t(`wb_perf ${name} ${at}: the fight's own arena entry is never let go (no arena-size canvas made from the merge to the finale's end)`, async () => {
+    const big = Math.max(...entry.sizes.map(([w, h]) => w * h));
+    const made = (await cdp.ev(`__cvSince('arenas', ${entry.mark})`)).filter(([w, h]) => w * h >= big / 4);
+    line(`${name} ${at} arena canvases before the merge ${entry.sizes.length} (the largest ${big} px), arena-size canvases made from the merge to the finale's end: ${made.length}${made.length ? ' ' + J(made) : ''}`);
+    assert.ok(entry.sizes.length > 0 && big > 0, 'no arena canvas was recorded before the merge');
+    assert.equal(made.length, 0, `${made.length} arena-size canvases were made from the merge to the finale's end (the fight's own entry was let go and rebuilt): ${J(made)}`);
   });
   await t(`wb_perf ${name} ${at}: the memory through the fight`, async () => {
     const inW = (x) => !!win && x.S >= win[0] && x.S <= win[1], s = (S) => ((S - SERVER0) / 1000).toFixed(2);
@@ -421,7 +442,7 @@ async function fullFight(A, V, level, cap) {
     line(`${name} ${at}${V.loose ? ` (the view ${V.view[0]} x ${V.view[1]})` : ''} memory (most at once, ${mems.length} reads${win ? ', the arena outside the Eclipse window' : ''}): arena ${mb(m.arena)} MB, boss ${mb(mAll.boss)} MB, sprites ${mb(mAll.sprites)} MB (kit ${mb(mAll.kit)}, renderer ${mb(mAll.draw)}, other ${mb(mAll.other)}); the arena's most per part: ${Object.entries(partMem).map(([k, v]) => `${k} ${mb(v)}`).join(', ')} MB`);
     assert.ok(mems.length > 100, `only ${mems.length} memory reads`);
     if (cap != null) assert.ok(m.arena <= cap * MB, `arena bitmaps ${(m.arena / MB).toFixed(2)} MB${win ? ' outside the Eclipse window' : ''}, over ${cap} MB (the most per part: ${Object.entries(partMem).map(([k, v]) => `${k} ${mb(v)}`).join(', ')})`);
-    if (timed) {
+    if (cap != null) {
       assert.ok(mAll.boss <= 16 * MB, `boss caches ${(mAll.boss / MB).toFixed(2)} MB, over 16 MB`);
       assert.ok(mAll.sprites <= 8 * MB, `tank sprites ${(mAll.sprites / MB).toFixed(2)} MB, over 8 MB`);
     }
@@ -439,10 +460,37 @@ async function fullFight(A, V, level, cap) {
   });
 }
 
+// The escape (C23f): the fight's other way out, timed like the finale (874 x 402 High, the same budgets). A second,
+// shorter fight of the same arena: 10 s of the storm's shots with the 50 tanks, then the end frame 'escape'.
+async function escapePart(A, V, level) {
+  const name = `${A.arenaId} (${A.bossId})`, at = `${V.w} x ${V.h} ${level === 'high' ? 'High' : 'Medium'}`;
+  const F = fightOf(A, V, { seconds: 40 });
+  const S0 = SERVER0, E0 = S0 + 10000;
+  const all = F.frames;
+  await t(`wb_perf ${name} ${at}: the escape`, async () => {
+    await open(F, V);
+    await run(S0, 10000, all);
+    const ticks = all.filter((d) => d.at >= E0 && d.at < E0 + 3500 && d.m.op === 'tick');
+    const r = await run(E0, 3500, [{ at: E0, m: endFrame({ kind: 'escape', at: E0 }) }, ...ticks]);
+    const rows = r.rows, T = col(rows, 'total');
+    assert.ok(rows.some((x) => x[COL.cine] === 'escape'), 'no escape was drawn');
+    line(`${name} ${at} escape (${rows.length} frames): total ${f2(avg(T))} avg, ${f2(p95(T))} p95, ${f2(Math.max(...T))} max; slowest frame ${slowest(rows, -Infinity, Infinity)}`);
+    sections('escape', rows);
+    within('escape 95th percentile', p95(T), 7);
+  });
+  // leave it (the score card's button), so the next fight opens on a clean page
+  await run(E0 + 3500, 4000, [], { until: `!!document.querySelector('.wbc .go')` });
+  if (await cdp.until(`!!document.querySelector('.wbc .go')`, 2000, 50)) { await cdp.ev(`(document.querySelector('.wbc .go').click(), true)`); await cdp.until(`!wbActive()`, 5000, 50); }
+}
+
 try {
   // ======== 874 x 402, DPR 2: each arena's whole fight at High and at Medium ========
   await page(V874, 'high');
-  for (const A of RUNS) for (const level of ['high', 'medium']) await fullFight(A, V874, level, 64);
+  for (const A of RUNS) {
+    for (const level of ['high', 'medium']) await fullFight(A, V874, level, 64);
+    await setLevel('high');
+    await escapePart(A, V874, 'high');
+  }
   // ======== 750 x 238 (the dock open): the same fights, the memory within 48 MB ========
   if (process.env.WB_PERF_SKIP750 !== '1') {
     await page(V750, 'high');
