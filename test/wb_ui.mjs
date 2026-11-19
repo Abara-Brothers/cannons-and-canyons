@@ -2731,6 +2731,42 @@ if (want('c16')) {
       }
     });
 
+    await t('c16 the card fits the visible page when the large viewport is taller', async () => {
+      // Safari's vh and vw are its large viewport, the page with its bars put
+      // away, so while the bars show they run past the page a player can see:
+      // C24's simulator run found an upright iPhone 17 under the rotation shim
+      // with 754 px of vh against 714 visible, and a card sized from them came
+      // out about 738 px wide in that 714 px page, CONTINUE and the share column
+      // cut off. Headless Chrome has no bars, so its large and visible viewports
+      // are one. Here the large-viewport units (--vhu, --vwu) are given that
+      // ratio by hand, the visible-page ones (--dvhu, --dvwu) stay true, and the
+      // card must still sit inside the page.
+      const R = 754 / 714;
+      const root = (on) => cdp.ev(`(() => { const s = document.documentElement.style;
+        if (${on}) { s.setProperty('--vhu', 'calc(1vh * ${R})'); s.setProperty('--vwu', 'calc(1vw * ${R})'); } else { s.removeProperty('--vhu'); s.removeProperty('--vwu'); }
+        return true; })()`);
+      await root(true);
+      try {
+        await cardUp({ end: defeat(), you: endYouFrame({ rank: 7, of: 23, dmg: 3164, shareBp: 140, credit: true, secs: 398, streak: 5, bestStreak: 9 }) });
+        const r = await cdp.ev(`(async () => { ${TXT}
+          await Promise.all(q('.sc').getAnimations().map((a) => a.finished));
+          const box = (e) => { const k = e.getBoundingClientRect(); return [k.left, k.top, k.right, k.bottom].map(Math.round); };
+          // the stand-in is live: 100 large-viewport units are taller and wider than the page
+          const p = document.createElement('div'); p.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;width:calc(100 * var(--vwu));height:calc(100 * var(--vhu))';
+          document.body.appendChild(p); const lv = [p.getBoundingClientRect().width, p.getBoundingClientRect().height].map(Math.round); p.remove();
+          return { view: [innerWidth, innerHeight], rotated: getComputedStyle(document.documentElement).getPropertyValue('--rotated').trim(), lv, card: box(q('.sc')), go: box(q('.go')), list: box(q('.list')) }; })()`);
+        console.log(`    c16 large viewport ${J(r.lv)} over a ${J(r.view)} page: card ${J(r.card)}, Continue ${J(r.go)}, list ${J(r.list)}`);
+        assert.deepEqual([r.view, r.rotated], [[874, 402], '0']);
+        assert.deepEqual(r.lv, [Math.round(874 * R), Math.round(402 * R)], 'the large-viewport stand-in is not live');
+        const inside = (b) => b[0] >= 0 && b[1] >= 0 && b[2] <= 874 && b[3] <= 402;
+        assert.ok(inside(r.card), 'the card leaves the visible page: ' + r.card);
+        assert.ok(inside(r.go), 'Continue leaves the visible page: ' + r.go);
+        assert.ok(inside(r.list), 'the share column leaves the visible page: ' + r.list);
+      } finally {
+        await root(false);
+      }
+    });
+
     await t('c16 no page errors', () => { assert.deepEqual(cdp.errors, []); });
   } finally {
     cdp.close(); srv.stop();

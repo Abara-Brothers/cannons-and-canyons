@@ -3505,10 +3505,14 @@ body.reduce-motion #bay .bcard::after,body.reduce-motion #bay .mbi::after,body.r
    inside the safe area of an 874 x 402 phone, and every size below is that
    approved px times --wbcu: the scale that fits those 734 x 365 inside the
    safe area with an 8 px gutter (1 on that phone; above 1 on a larger
-   screen). The scene behind it is the cinema's last framing of the boss,
-   blurred and darkened as approved. Hairline borders stay 1 px. */
+   screen). --wbcu is measured on the visible page (--dvwu, --dvhu), never
+   on the large viewport (--vwu, --vhu): Safari's vh is the page with its
+   bars put away, 754 px on an upright iPhone 17 against 714 visible, and a
+   card sized from it ran past the page with CONTINUE cut off (C24's
+   simulator run). The scene behind it is the cinema's last framing of the
+   boss, blurred and darkened as approved. Hairline borders stay 1 px. */
 .wbc {
-  --wbcu: min(calc((100 * var(--vwu) - var(--sa-l) - var(--sa-r) - 16px) / 734), calc((100 * var(--vhu) - var(--sa-t) - var(--sa-b) - 16px) / 365));
+  --wbcu: min(calc((100 * var(--dvwu) - var(--sa-l) - var(--sa-r) - 16px) / 734), calc((100 * var(--dvhu) - var(--sa-t) - var(--sa-b) - 16px) / 365));
   --b-ink: #eef3ff; --b-desc: #b3c0de; --b-lab: #7f8fb5; --b-or: #ffb46b; --b-or-3: #ffa055; --b-or-4: #ee6a1f; --b-amber: #ffc94a; --b-green: #3ce88f; --b-cy: #54c8ff;
   --b-edge: rgba(140,168,214,.26); --b-hair: rgba(140,168,214,.15); --g-well: #0e142b; --sc-a: #161e30; --sc-b: #090c15; --tile-a: #1c2539; --tile-b: #0f1422;
   --pin-bg: #2a1a10; --bar-a: #3a6fb0; --b-go-ink: #2a1102; --line-2: #3a4680; --shadow: rgba(0,0,0,.9); --ink: #05070f; --mega: #ffcf4a; --mega-2: #ff4fd8;
