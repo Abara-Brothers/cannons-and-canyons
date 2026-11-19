@@ -19,7 +19,7 @@
 // and you are handle(0), 'AA', unless a test says otherwise.
 
 import { laneX, baseTerrain } from '../../public/wb/arena-ground.js';
-import { BOSS_X, WB_H, WB_W, PLAYBACK_HZ, CLOCK_MS, ENTRANCE_MS, MERGE_MS, FUEL_MAX, TANK_HP, LANES } from '../../public/wb/wb-const.js';
+import { BOSS_X, WB_H, WB_W, PLAYBACK_HZ, CLOCK_MS, ENTRANCE_MS, MERGE_MS, MERGE_FILL_TO_MS, COOLDOWN_MS, FUEL_MAX, TANK_HP, LANES } from '../../public/wb/wb-const.js';
 
 export const SERVER0 = 1700000000000;
 
@@ -284,4 +284,153 @@ export function storm({ n = 50, seconds = 10, seed = 1, arenaId = 'lunar', bossI
   }
   frames.sort((p, q) => p.at - q.at || p.seq - q.seq);
   return { snap, frames: frames.map(({ at, m }) => ({ at, m })) };
+}
+
+// ---- fullFight: one whole fight, JOIN to the card (task C24) ---------------------------
+// The scripted fight tools/worldboss/stand.mjs --script answers a join with,
+// for the simulator run of spec 12.5 and for any page that must be shown a
+// fight from the JOIN to the score card without the real server: a snap of
+// n players at SERVER0 (the moment of the join), every player firing a Cannon
+// every 5.5 s as storm() fires them, a merge at FULL.MERGE_AT (the mega frame,
+// RL-9), and the boss defeated at FULL.END_AT by your own shot, with the end
+// frame (kind 'defeat', its card) and endYou at that moment. What the server
+// does around the merge and the end is kept (fight.js): nothing is fired
+// while the merge lasts and no shell is in flight across it, the bar is the
+// old one until the fill at 4.6 s and the mega maximum after it, the ticks
+// stop at the end, and nothing lands after it. As in storm(), the ends are
+// the fixture's own, not a simulation. Seeded: one seed, the same frames.
+// -> {snap, frames: [{at, m}]} in arrival order, times around SERVER0.
+export const FULL = Object.freeze({ N: 20, MERGE_AT: 20000, END_AT: 60000, MAX: 10000, MEGA_MAX: 30000, LAST_MS: 3000 });
+
+export function fullFight({ seed = 1, n = FULL.N, arenaId = 'lunar', bossId = 'cratermaw', lv = 1 } = {}) {
+  const { MERGE_AT, END_AT, MAX, MEGA_MAX, LAST_MS } = FULL;
+  const snap = snapFrame({ n, arenaId, bossId, lv, max: MAX, hpFrac: 0.85 });
+  const r = rng(seed);
+  const ground = baseTerrain(arenaId).terrain;
+  const you = snap.you.h;
+  const flightMax = Math.ceil((460 * 1000) / PLAYBACK_HZ);    // the longest flight storm() draws
+  const mergeEnd = SERVER0 + MERGE_AT + MERGE_MS;
+  const shots = [];
+  let id = 0;
+  for (const row of snap.players) {
+    const [h, , , side, , x] = row;
+    for (let t0 = SERVER0 + Math.floor(r() * 5500); t0 < SERVER0 + END_AT; t0 += 5500) {
+      // Three draws a shot, whether or not it is kept, so a skipped shot
+      // never moves the next one's ends.
+      const hitR = r(), idxR = r(), xR = r();
+      const rel = t0 - SERVER0;
+      if (rel >= MERGE_AT - flightMax && rel < MERGE_AT + MERGE_MS) continue;
+      // Your last regular shot leaves the reload free for the final blow.
+      if (h === you && t0 > SERVER0 + END_AT - LAST_MS - COOLDOWN_MS) continue;
+      const hit = hitR < 0.7;
+      const endIndex = 230 + Math.floor(idxR * 231);
+      const arrive = t0 + Math.round((endIndex * 1000) / PLAYBACK_HZ);
+      if (arrive >= SERVER0 + END_AT) continue;
+      const endX = hit ? BOSS_X - 600 + Math.floor(xR * 1201) : BOSS_X - side * (1500 + Math.floor(xR * 2500));
+      const endY = hit ? Math.round(0.6 * WB_H) : ground[Math.min(WB_W, Math.max(0, endX))];
+      shots.push({ id: ++id, h, side, x, t0, endIndex, endX, endY, hit, arrive });
+    }
+  }
+  // The final blow: yours, landing on the boss at END_AT exactly.
+  {
+    const row = snap.players[0];
+    const endIndex = Math.round((LAST_MS * PLAYBACK_HZ) / 1000);
+    const t0 = SERVER0 + END_AT - Math.round((endIndex * 1000) / PLAYBACK_HZ);
+    shots.push({ id: ++id, h: you, side: row[3], x: row[5], t0, endIndex, endX: BOSS_X, endY: Math.round(0.6 * WB_H), hit: true, arrive: SERVER0 + END_AT, last: true });
+  }
+  const frames = [];
+  let seq = 0;
+  const add = (at, m) => frames.push({ at, m, seq: seq++ });
+  for (const s of shots) {
+    add(s.t0, shotFrame({ id: s.id, h: s.h, a: 450, p: 70, f: -s.side, x: s.x, y: ground[Math.round(s.x)], t0: s.t0, gen: 0, ends: [[s.endX, s.endY, s.endIndex, s.hit ? 'burst' : 'ground']] }));
+  }
+  // The damage: 25 a hit on the normal bar; after the merge, the mega bar
+  // shared out so that the final blow takes what is left, to 0.
+  const arrivals = shots.slice().sort((p, q) => p.arrive - q.arrive || p.id - q.id);
+  const megaHits = arrivals.filter((s) => s.hit && !s.last && s.arrive >= mergeEnd).length;
+  const megaDmg = Math.floor(MEGA_MAX / (megaHits + 1));
+  let hp = snap.boss.hp, filled = false;
+  const hpAt = [];
+  for (const s of arrivals) {
+    const mega = s.arrive >= mergeEnd;
+    // The bar filled to the mega maximum at 4.6 s into the merge (fight.js
+    // fillMerge): every hp from then on is the mega bar's.
+    if (mega && !filled) { filled = true; hp = MEGA_MAX; }
+    const max = mega ? MEGA_MAX : MAX;
+    const dmg = !s.hit ? 0 : s.last ? hp : mega ? megaDmg : 25;
+    hp = Math.max(0, hp - dmg);
+    if (s.last && hp !== 0) throw new Error('fullFight: the final blow left the boss ' + hp);
+    hpAt.push([s.arrive, hp]);
+    add(s.arrive, impactFrame({ id: s.id, k: 0, by: s.h, dmg, hp, max, burst: s.hit ? [s.endX, s.endY, 750] : null, crater: s.hit ? null : [s.endX, s.endY, 750, 'crater'] }));
+  }
+  add(SERVER0 + MERGE_AT, megaFrame({ at: SERVER0 + MERGE_AT, endsAt: snap.clock.endsAt + MERGE_MS, xm: 0.3, max: MEGA_MAX }));
+  // The ticks: one every 200 ms (a full one every 2 s) until the end, with
+  // the boss's health as the server holds it and the clock's end, 6 s later
+  // from the merge on.
+  let hpNow = snap.boss.hp, full = false;
+  let i = 0;
+  const fillAt = SERVER0 + MERGE_AT + MERGE_FILL_TO_MS;
+  for (let t = SERVER0 + 200; t < SERVER0 + END_AT; t += 200) {
+    if (t >= fillAt && !full) { full = true; hpNow = MEGA_MAX; }
+    while (i < hpAt.length && hpAt[i][0] <= t) hpNow = hpAt[i++][1];
+    const all = (t - SERVER0) % 2000 === 0;
+    const endsAt = t >= SERVER0 + MERGE_AT ? snap.clock.endsAt + MERGE_MS : snap.clock.endsAt;
+    add(t, tickFrame({ t, m: all ? snap.players.map((p) => [p[0], p[5], p[6], p[7]]) : [], all, hp: hpNow, endsAt }));
+  }
+  // The end: the card ranks everyone by damage (the fixture's own numbers).
+  const dealt = new Map(snap.players.map((p) => [p[0], 0]));
+  for (const s of arrivals) if (s.hit) dealt.set(s.h, dealt.get(s.h) + 1);
+  const total = [...dealt.values()].reduce((a, b) => a + b, 0) || 1;
+  const order = snap.players.slice().sort((p, q) => dealt.get(q[0]) - dealt.get(p[0]) || (p[0] < q[0] ? -1 : 1));
+  const rows = order.map((p, k) => [p[0], p[1], dealt.get(p[0]) * 25, Math.round((dealt.get(p[0]) / total) * 10000), k + 1, 0]);
+  const rank = rows.findIndex((row) => row[0] === you) + 1;
+  const endAt = SERVER0 + END_AT;
+  add(endAt, endFrame({ kind: 'defeat', at: endAt, rows, players: rows.length, bossPct: 0, secs: Math.round((endAt - snap.clock.startAt - MERGE_MS) / 1000), nextAt: null }));
+  const mine = rows[rank - 1];
+  add(endAt, endYouFrame({ rank, of: rows.length, dmg: mine[2], shareBp: mine[3], secs: Math.round((endAt - snap.clock.startAt - MERGE_MS) / 1000), shots: shots.filter((s) => s.h === you).length, hits: dealt.get(you) }));
+  frames.sort((p, q) => p.at - q.at || p.seq - q.seq);
+  return { snap, frames: frames.map(({ at, m }) => ({ at, m })) };
+}
+
+// ---- rebase(frame, ms): the same frame, every time in it moved by ms ------------------------
+// For a fixture's frames sent as if they were happening now (stand.mjs
+// --script moves a whole fight to the moment of the join). Every time field
+// of the frames this file builds is named here, frame by frame; a frame of
+// any other kind is refused rather than half moved, so a new time field can
+// never be sent unmoved by mistake. Returns a new frame; the one given is
+// left as it was.
+const REBASE_OK = new Set(['state', 'snap', 'tick', 'shot', 'impact', 'mega', 'phase', 'volley', 'end', 'endYou', 'reend', 'hit', 'left', 'join', 'respawn', 'grow']);
+export function rebase(frame, ms) {
+  if (!frame || frame.type !== 'wb' || !REBASE_OK.has(frame.op)) throw new TypeError('rebase: no time fields are known for ' + JSON.stringify(frame && [frame.type, frame.op]));
+  if (!Number.isFinite(ms)) throw new RangeError('rebase: ms is a number, not ' + String(ms));
+  const m = JSON.parse(JSON.stringify(frame));
+  const mv = (o, k) => { if (o && Number.isFinite(o[k])) o[k] += ms; };
+  switch (m.op) {
+    case 'state':
+      mv(m, 'now'); mv(m, 'next');
+      if (m.live) mv(m.live, 'ends');
+      break;
+    case 'snap': {
+      mv(m, 'now');
+      mv(m.clock, 'startAt'); mv(m.clock, 'endsAt');
+      if (m.clock.pause) mv(m.clock.pause, 'at');
+      mv(m.boss, 'phaseAt'); mv(m.boss, 'megaAt');
+      const sc = m.boss.script;
+      mv(sc, 'openAt'); mv(sc, 'startAt'); mv(sc, 'megaAt');
+      for (const p of sc.phases) mv(p, 'at');
+      for (const z of sc.size) mv(z, 'at');
+      if (sc.end) mv(sc.end, 'at');
+      if (sc.attacks.length || m.shells.length || m.events.length || m.crates.length) throw new TypeError('rebase: a snap with attacks, shells, events or crates is not moved here');
+      if (m.me.cdUntil > 0) mv(m.me, 'cdUntil');
+      mv(m.me, 'respawnAt');
+      break;
+    }
+    case 'tick': mv(m, 't'); mv(m, 'endsAt'); break;
+    case 'shot': mv(m, 't0'); break;
+    case 'mega': mv(m, 'at'); mv(m, 'endsAt'); break;
+    case 'phase': case 'volley': mv(m, 'at'); break;
+    case 'end': mv(m, 'at'); if (m.card) mv(m.card, 'nextAt'); break;
+    default: break;   // impact, endYou, reend, hit, left, join, respawn, grow: no times
+  }
+  return m;
 }

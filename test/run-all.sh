@@ -644,6 +644,14 @@ else
   # log's first line is pmset -g batt. Self-hosted on its own free ports.
   # Skips without Chrome.
   run wb_perf node test/wb_perf.mjs
+  # The World Boss end to end (Plan C task C24; spec 12.3, 12.5): the REAL
+  # server.js (tools/worldboss/stand.mjs --real: WORLD_BOSS=on, a synthetic
+  # developer id, the mock Supabase) and the game page in headless Chrome. A
+  # developer starts a test boss from Bay controls, a shot lands and the
+  # FIRE ring runs to the server's reload, a test crowd merges the boss, and
+  # Leave goes home to the countdown. Self-hosted on its own free ports, all
+  # on 127.0.0.1. Skips without Chrome.
+  run wb_e2e node test/wb_e2e.mjs
 
   # Expected chatter: the listen banner, the readiness line (8.58 — locally it
   # always reads supabase=unconfigured, which is correct with no env), and the
