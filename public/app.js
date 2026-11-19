@@ -380,6 +380,10 @@ const ctx = canvas.getContext('2d');
 // retina screens. All draw code works in CSS pixels (view.cssW/cssH).
 let view = { cssW: 0, cssH: 0, dispW: 0, dispH: 0, pix: 1 };
 const cam = { zoom: 0.05, cx: 9000, cy: 6000 };
+// True from the moment resize() clears the canvas until draw() next paints it
+// (draw() reads it at the screen shake). Kept apart from `view`, whose fields
+// are the canvas's size and nothing else.
+let canvasBlank = true;
 
 // The canvas's resolution cap, in device pixels per CSS pixel. 3 everywhere
 // but a World Boss fight, whose Arena detail (spec 6.10) lowers it to 2 or 1.5
@@ -400,8 +404,9 @@ function resize() {
   view.cssW = Math.max(2, dw);
   view.cssH = Math.max(2, dh);
   view.dispW = dw; view.dispH = dh;
-  canvas.width = Math.round(dw * dpr);
+  canvas.width = Math.round(dw * dpr);    // a new size clears every pixel to transparent
   canvas.height = Math.round(dh * dpr);
+  canvasBlank = true;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = true;
 }
@@ -7721,7 +7726,14 @@ function draw() {
   const { cssW, cssH } = view;
   ctx.save();
   // Gated here, at the one place shake is APPLIED, so all six writers are covered.
-  if (MOTION_OK && S.shake > 0.15) ctx.translate((Math.random() - 0.5) * S.shake, (Math.random() - 0.5) * S.shake);
+  // The shake moves the whole picture, the sky too, so the strip along the edge it
+  // moves away from is left unpainted and keeps the last frame's pixels. A canvas
+  // resize() has just cleared has none: that strip would stay transparent, and the
+  // page would show through it (the dock changing height as a blast lands, with
+  // the camera looking above the world's top edge). So a cleared canvas is drawn
+  // once unshaken, whole, and the shake goes on from the next frame.
+  if (MOTION_OK && S.shake > 0.15 && !canvasBlank) ctx.translate((Math.random() - 0.5) * S.shake, (Math.random() - 0.5) * S.shake);
+  canvasBlank = false;
 
   drawSky(cssW, cssH);
   if (S.terrain) {

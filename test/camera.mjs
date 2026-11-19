@@ -149,8 +149,17 @@ const SHOT_OVER = `!S.anim && !(typeof followEngaged === 'function' && followEng
 // `sid` numbers the playback's own shot object (S.anim), so the log splits into shots even when
 // one starts the frame another ends; `fz` is the follow's own zoom; `ltz` is the zoom of the
 // player's own framing with the killcam's blend, the camera as it was before the follow existed.
+// `us` is the frame's own timestamp in whole microseconds: the time requestAnimationFrame hands
+// every callback of that frame, which is the clock the page's frame loop steps the camera by
+// (frame(now)). `t`, the clock when this row is written, runs late by however long the frame's own
+// work took, from about 1 ms to over 20 ms and different every frame, so a duration read on `t` is
+// off by the change in that lag; durations are read on `us` (span below). `fid` numbers the field
+// (S.terrain, which only a snapshot replaces), so a shot whose field was replaced (the next golf
+// hole) is seen as such. `pl` and `sent` complete BACK_TURN, so the log shows the frame your turn
+// came back on.
 const LOG_ON = `(() => { window.__cam = []; window.__camOn = true; window.__sids = new WeakMap(); window.__sidN = 0;
-  const tick = () => { if (!window.__camOn) return;
+  window.__fids = new WeakMap(); window.__fidN = 0;
+  const tick = (now) => { if (!window.__camOn) return;
     const A = S.anim; let box = null, done = false;
     if (A && Array.isArray(A.projectiles)) { done = A.projectiles.every((p) => p.done);
       for (const p of A.projectiles) { if (p.done || A.elapsed - p.delay < p.from) continue; const q = projPos(p); if (!q) continue;
@@ -159,7 +168,8 @@ const LOG_ON = `(() => { window.__cam = []; window.__camOn = true; window.__sids
     if (top < 0) { const d = ctx.getImageData(0, 0, canvas.width, 2).data; sky = 255; for (let i = 3; i < d.length; i += 4) sky = Math.min(sky, d[i]); }
     const F = S.followTo, T = cameraTarget();
     const sid = A ? (__sids.get(A) || (__sids.set(A, ++window.__sidN), window.__sidN)) : null;
-    __cam.push({ t: performance.now() / 1000, x: cam.cx, y: cam.cy, z: cam.zoom, w: view.cssW, h: view.cssH, W: WW(),
+    const fid = S.terrain ? (__fids.get(S.terrain) || (__fids.set(S.terrain, ++window.__fidN), window.__fidN)) : null;
+    __cam.push({ t: performance.now() / 1000, us: Math.round(now * 1000), fid, pl: !!S.playing, sent: !!S.shotSent, x: cam.cx, y: cam.cy, z: cam.zoom, w: view.cssW, h: view.cssH, W: WW(), WH: WH(),
       ph: S.follow ? S.follow.phase : null, mix: F ? F.mix : null, cut: !!(F && F.cut), fz: F ? F.z : null, tz: T.tz, tx: T.tx, ty: T.ty,
       ltz: framingTarget(S.userZoom, S.panX || 0, S.panY || 0, aimFocusActive(), S.killcam).tz, box, done, sid, by: A && A.m ? A.m.by : null, kc: S.killcam ? S.killcam.phase : null, f: aimFocusActive(),
       uz: S.userZoom, me: S.you, turn: S.turn, sky, golf: S.mode === 'golf' });
@@ -216,7 +226,10 @@ function zoomOutOnLeave(log) {
 }
 // Once following, the shell stays on screen: the box centre is inside the
 // view that frame drew, except where the view rests on the horizontal world
-// clamp (which is never lifted, so a shell past the side may leave it).
+// clamp (which is never lifted, so a shell past the side may leave it), and
+// a shell below the world's floor while the view rests on it: the camera
+// never looks below the ground, and a shell's last step can reach a few
+// units past the floor (seen with the Boss Fight's spear: 5 units below it).
 function keptInView(log) {
   const bad = [];
   for (const s of shots(log)) {
@@ -226,6 +239,7 @@ function keptInView(log) {
       if (r.ph !== 'follow' || !r.box) continue;
       const e = edges(r), c = centre(r.box), pad = r.golf ? 40 / r.z : 0;
       if (Math.abs(e.l - (0 - pad)) < 1e-6 || Math.abs(e.r - (r.W + pad)) < 1e-6) continue;
+      if (Math.abs(e.b - r.WH) < 1e-6 && c.y > r.WH && c.x >= e.l && c.x <= e.r) continue;
       if (c.x < e.l || c.x > e.r || c.y < e.t || c.y > e.b) bad.push({ sid: s.sid, t: r.t, c, e });
     }
   }
@@ -234,12 +248,15 @@ function keptInView(log) {
 // No ceiling: the highest point the shot reached while followed is inside
 // the view of that frame, and wherever the camera looks above the world's top
 // edge the canvas is still fully painted (the sky is drawn, nothing shows
-// through).
+// through). Followed means the follow phase: before it, the camera eases over
+// 0.45 s toward the zoomed-out view the shell is still inside (a shell that
+// leaves that view starts the follow), so a short shot can end inside it
+// before the ease has shown it (a computer's gas shell, three frames long).
 function apex(log) {
   const bad = [];
   for (const s of shots(log)) {
     let hi = null;
-    for (const r of s.rows) if (engaged(r) && r.box && (!hi || r.box.y0 < hi.box.y0)) hi = r;
+    for (const r of s.rows) if (r.ph === 'follow' && r.box && (!hi || r.box.y0 < hi.box.y0)) hi = r;
     if (hi) { const e = edges(hi); if (!(e.t <= hi.box.y0 && hi.box.y0 <= e.b)) bad.push({ sid: s.sid, t: hi.t, y0: hi.box.y0, top: e.t, bottom: e.b }); }
   }
   for (const r of log) if (r.sky !== null && r.sky !== 255) bad.push({ t: r.t, sky: r.sky });
@@ -247,37 +264,73 @@ function apex(log) {
 }
 // The time from row a to row b, against `want` seconds, to within one frame:
 // [-m, m + s], where m is the largest frame interval in the span and s the
-// time the frame loop's 50 ms dt cap dropped in it.
+// time the frame loop's 50 ms dt cap dropped in it. Read on the frames' own
+// timestamps (`us`), the clock the camera is stepped by, in whole
+// microseconds so the sums are exact: the page's clock moves in steps of at
+// least 5 us, and a span the camera ended on its last allowed frame (a hold of
+// 31 frames of 16.7 ms, because the 30 before it summed to 499.9 ms) must meet
+// the bound exactly, not miss it by a rounding of seconds. `late` is the upper
+// bound alone, for a phase a new field cut short.
 function span(rows, a, b, want) {
   let m = 0, s = 0;
-  for (let k = a + 1; k <= b; k++) { const d = rows[k].t - rows[k - 1].t; m = Math.max(m, d); s += Math.max(0, d - 0.05); }
-  const T = rows[b].t - rows[a].t;
-  return { T: +T.toFixed(4), ok: T - want >= -m && T - want <= m + s, m: +m.toFixed(4), s: +s.toFixed(4) };
+  for (let k = a + 1; k <= b; k++) { const d = rows[k].us - rows[k - 1].us; m = Math.max(m, d); s += Math.max(0, d - 50000); }
+  const T = rows[b].us - rows[a].us, w = Math.round(want * 1e6);
+  return { T: +(T / 1e6).toFixed(4), ok: T - w >= -m && T - w <= m + s, late: T - w > m + s, m: +(m / 1e6).toFixed(4), s: +(s / 1e6).toFixed(4) };
 }
 // Every followed shot (engaged and never cancelled) holds on its end for
 // 0.5 s from the frame it ended, then flies back for 0.9 s and hands the
 // camera back. A new shot may start during the flight back, and then starts
-// its own follow, so that flight back is not timed.
+// its own follow, so that flight back is not timed. A snapshot that replaces
+// the field (the next golf hole, after a hole in one) ends the follow in the
+// same call (section 7 proves it on a resync): the follow must be gone on the
+// first frame of the new field, and what ran on the old field is held to the
+// same bounds, its last phase to the upper one (it was cut short).
 function holdBack(log) {
   const bad = [], all = shots(log);
   all.forEach((s, si) => {
-    const rows = s.rows;
-    if (!rows.some(engaged) || rows.some((r) => r.ph === 'off')) return;
+    if (!s.rows.some(engaged) || s.rows.some((r) => r.ph === 'off')) return;
+    const c = s.rows.findIndex((r, k) => k > 0 && r.fid !== s.rows[k - 1].fid);
+    if (c > 0 && (s.rows[c].ph !== null || s.rows[c].mix !== null)) { bad.push({ sid: s.sid, why: 'the follow outlived the field it started on', ph: s.rows[c].ph, mix: s.rows[c].mix }); return; }
+    const cut = c > 0, rows = cut ? s.rows.slice(0, c) : s.rows, last = rows.length - 1;
     const h = rows.findIndex((r) => r.ph === 'hold');
     const d = rows.findIndex((r) => r.sid === s.sid && r.done);
-    if (h < 0) { bad.push({ sid: s.sid, why: 'never held on the end' }); return; }
+    if (h < 0) { if (!cut) bad.push({ sid: s.sid, why: 'never held on the end' }); return; }
     if (h !== d) bad.push({ sid: s.sid, why: 'the hold did not start on the frame the shot ended', hold: h, done: d });
     const b = rows.findIndex((r, k) => k > h && r.ph === 'back');
-    if (b < 0) { bad.push({ sid: s.sid, why: 'never flew back' }); return; }
+    if (b < 0) {
+      if (!cut) bad.push({ sid: s.sid, why: 'never flew back' });
+      else if (span(rows, h, last, 0.5).late) bad.push({ sid: s.sid, why: 'the hold ran past 0.5 s before the new field', ...span(rows, h, last, 0.5) });
+      return;
+    }
     const hs = span(rows, h, b, 0.5);
     if (!hs.ok) bad.push({ sid: s.sid, why: 'hold is not 0.5 s', ...hs });
     const e = rows.findIndex((r, k) => k > b && r.ph !== 'back');
+    if (e < 0 && cut) { if (span(rows, b, last, 0.9).late) bad.push({ sid: s.sid, why: 'the flight back ran past 0.9 s before the new field', ...span(rows, b, last, 0.9) }); return; }
     if (e < 0) { if (si === all.length - 1) bad.push({ sid: s.sid, why: 'still flying back when the log ended' }); return; }
     if (rows[e].ph !== null) { bad.push({ sid: s.sid, why: 'left the flight back for ' + rows[e].ph }); return; }
     const bs = span(rows, b, e, 0.9);
     if (!bs.ok) bad.push({ sid: s.sid, why: 'flight back is not 0.9 s', ...bs });
   });
   return bad;
+}
+// Review Focus 4 on the camera's own clock: from the frame your turn came back
+// on (BACK_TURN, after the last shot began) to the last frame a follow was
+// engaged is under 2 s of the frames' own time, each step counted the way the
+// frame loop counts it (with its 50 ms dt cap), which is the time the hold and
+// the flight back are counted in. On a frame over 50 ms (Energy Saver, a busy
+// machine) that clock runs behind the wall clock, so 2 s of wall clock could
+// end before a correct follow did.
+function turnCalm(log) {
+  const all = shots(log);
+  if (!all.length) return { ok: false, why: 'no shot in the log' };
+  const i0 = log.indexOf(all[all.length - 1].rows[0]);
+  const k = log.findIndex((r, i) => i > i0 && r.pl && r.turn === r.me && r.sid === null && r.kc === null && !r.sent);
+  if (k < 0) return { ok: false, why: 'the log never shows your turn back' };
+  const q = log.findIndex((r, i) => i >= k && !engaged(r));
+  if (q < 0) return { ok: false, why: 'a follow was still engaged when the log ended' };
+  let p = 0;
+  for (let i = k + 1; i < q; i++) p += Math.min(50000, log[i].us - log[i - 1].us);
+  return { ok: p < 2e6, s: +(p / 1e6).toFixed(4) };
 }
 const engagedRows = (log, pred) => log.filter((r) => engaged(r) && pred(r));
 const show = (list) => JSON.stringify(list.slice(0, 3)) + (list.length > 3 ? ` (+${list.length - 3} more)` : '');
@@ -745,10 +798,13 @@ async function modeRun(R) {
   // The turn passes and comes back to you; golf is a solo round, so the stroke count rises instead.
   const passed = golf ? await until(`${strokes} > ${strokes0}`, 40000, 50) : await until(THEIR_TURN, 30000, 50);
   const back = passed && await until(BACK_TURN, 60000, 50);
-  // Review Focus 4: no follow is still engaged 2 s after your turn comes back.
-  const calm = back && await until(`!followEngaged()`, 2000, 50);
+  // Review Focus 4: no follow is still engaged 2 s after your turn comes back. The 2 s is read
+  // from the log on the camera's own clock (turnCalm); the wall clock only waits for the follow
+  // to end, so the log also holds the end of the last flight back.
+  const ended = back && await until(`!followEngaged()`, 20000, 50);
   await sleep(300);
   const log = await ev(LOG_OFF);
+  const tc = turnCalm(log), calm = ended && tc.ok;
   const st = await ev(`({ playing: S.playing, ff: frameFailAt })`);
   const zo = zoomOutOnLeave(log), kv = keptInView(log), ap = apex(log), hb = holdBack(log);
   const mine = engagedRows(log, (r) => r.by === r.me).length, theirs = engagedRows(log, (r) => r.by !== null && r.by !== r.me).length;
@@ -763,8 +819,8 @@ async function modeRun(R) {
   else fail(`11: ${tag}: holdBack: ` + show(hb));
   if (mine > 0) ok(`11: ${tag}: your shot was followed on ${mine} frames` + (R.mode === 'golf' ? '' : `, the others' on ${theirs}`));
   else fail(`11: ${tag}: your shot was never followed ` + JSON.stringify({ rows: log.length, theirs }));
-  if (passed && back && calm && st.playing) ok(`11: ${tag}: the turn passed and came back to you, no follow engaged 2 s later, the match plays on`);
-  else fail(`11: ${tag}: turn cycle ` + JSON.stringify({ passed, back, calm, playing: st.playing }));
+  if (passed && back && calm && st.playing) ok(`11: ${tag}: the turn passed and came back to you, the last follow ended ${tc.s} s after it (under 2 s of the frames' own time), the match plays on`);
+  else fail(`11: ${tag}: turn cycle ` + JSON.stringify({ passed, back, ended, calm: tc, playing: st.playing }));
   if (st.ff === 0 && pageErrors.length === errs0) ok(`11: ${tag}: no page error and no frame recovered from a throw (view ${size.w} x ${size.h})`);
   else fail(`11: ${tag}: page errors / frame recovery ` + JSON.stringify({ frameFailAt: st.ff, errors: pageErrors.slice(errs0, errs0 + 3) }));
   if (golf) {
@@ -773,12 +829,22 @@ async function modeRun(R) {
     else fail(`11: ${tag}: the view left [-40 / z, W + 40 / z] ` + show(out.map((r) => ({ t: r.t, ph: r.ph, z: r.z, ...edges(r), W: r.W }))));
   }
   if (R.mode === 'ffa') {
-    // Each shot of the four seats is watched on its own: all four fired, each was followed.
+    // Each shot of the four seats is watched on its own: all four fired, and every seat whose shell
+    // left the camera it started from (the 6% margin, read as zoomOutOnLeave reads it) was
+    // followed. A computer's shot that never leaves the view (a short lob near your tank: its aim
+    // and its weapon are its own) is never followed, rightly: the follow starts when a shot
+    // leaves the frame, so it is not asked for here.
     const by = new Set(log.filter((r) => r.by !== null).map((r) => r.by));
+    const left = new Set();
+    for (let i = 1; i < log.length; i++) {
+      const a = log[i - 1], r = log[i];
+      if (r.box && r.by !== null && !killcamOn(r) && a.ph !== 'off' && r.ph !== 'off' && outside(r.box, a, 0.06)) left.add(r.by);
+    }
     const watched = new Set(engagedRows(log, (r) => r.by !== null).map((r) => r.by));
     const dead = await ev(`S.alive.filter((a) => a === false).length`);
-    if (by.size >= 4 - dead && watched.size === by.size) ok(`11: ${tag}: the shells of ${by.size} seats flew one after another and every seat's was followed on its own`);
-    else fail(`11: ${tag}: ffa shots ` + JSON.stringify({ fired: [...by], watched: [...watched], dead }));
+    const missed = [...left].filter((x) => !watched.has(x)), stayed = [...by].filter((x) => !left.has(x));
+    if (by.size >= 4 - dead && left.has(log[0].me) && missed.length === 0) ok(`11: ${tag}: the shells of ${by.size} seats flew one after another, and each of the ${left.size} that left the view was followed on its own` + (stayed.length ? ` (seat ${stayed.join(', ')} stayed in view)` : ''));
+    else fail(`11: ${tag}: ffa shots ` + JSON.stringify({ fired: [...by], left: [...left], watched: [...watched], missed, dead }));
   }
 }
 await section(11, async () => {
@@ -950,6 +1016,40 @@ await section(14, async () => {
     else fail(`14: ${weapon}: playback ` + JSON.stringify(p));
     // The call put the field back: nothing is left playing, and your turn goes on.
     if (!(await until(MY_TURN, 5000, 50))) fail(`14: ${weapon}: the field was not put back ` + JSON.stringify(await ev(`({ anim: !!S.anim, follow: !!S.followTo, queue: S.queue.length })`)));
+  }
+});
+
+// ---- 15. a canvas cleared during a screen shake is painted whole -----------------
+// Section 11's sky check caught it: the dock changes height as a shot ends, the
+// canvas is re-sized (which clears it) while the blast still shakes the screen, and
+// the shake's offset left the strip along one edge unpainted, so with the camera
+// above the world's top edge the top rows read transparent for a few frames. Here
+// the same frame is drawn on purpose, inside one synchronous call so the frame loop
+// cannot run in between: a blast's full shake, a fixed offset each way (the shake's
+// random draw held at 0.9, then 0.1: the picture pushed down-right, then up-left),
+// resize() and then draw(). Every pixel of all four edges must be opaque. The shake
+// itself must go on: the next two frames, drawn on that canvas without a resize at
+// the centre (0.5) and then at the same offset, must differ (the picture moved) and
+// still leave every edge opaque.
+await section(15, async () => {
+  await duelTurn();
+  for (const r of [0.9, 0.1]) {
+    const p = await ev(`(() => { const rnd = Math.random, k = S.shake;
+      try {
+        const W = canvas.width, H = canvas.height, edge = (x, y, w, h) => { const d = ctx.getImageData(x, y, w, h).data; let a = 255; for (let i = 3; i < d.length; i += 4) a = Math.min(a, d[i]); return a; };
+        const edges = () => Math.min(edge(0, 0, W, 1), edge(0, H - 1, W, 1), edge(0, 0, 1, H), edge(W - 1, 0, 1, H));
+        Math.random = () => ${r}; S.shake = 8; resize(); draw();
+        const first = { top: edge(0, 0, W, 1), bottom: edge(0, H - 1, W, 1), left: edge(0, 0, 1, H), right: edge(W - 1, 0, 1, H) };
+        const row = () => Array.from(ctx.getImageData(0, H >> 1, W, 1).data).join(',');
+        Math.random = () => 0.5; draw(); const still = row();
+        Math.random = () => ${r}; draw(); const shaken = row();
+        return { W, H, first, moved: still !== shaken, after: edges(), motion: MOTION_OK };
+      } finally { Math.random = rnd; S.shake = k; } })()`);
+    const f = p.first;
+    if (p.motion && f.top === 255 && f.bottom === 255 && f.left === 255 && f.right === 255) ok(`15: the shake's draw at ${r} on a freshly cleared ${p.W} x ${p.H} canvas left all four edges opaque`);
+    else fail(`15: a cleared canvas drawn mid-shake (draw at ${r}) let the page show through its edges ` + JSON.stringify(p));
+    if (p.moved && p.after === 255) ok(`15: the shake went on from the next frame (the picture moved) and every edge stayed opaque`);
+    else fail(`15: after the cleared frame the shake ` + JSON.stringify({ moved: p.moved, edges: p.after }));
   }
 });
 
