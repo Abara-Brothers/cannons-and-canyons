@@ -396,7 +396,9 @@ if (C10_FILE || C10_RUN.length) {
     // of whole-number spheres x, y, z, r with r > 0 (z 0 on a plate); every part of every form has a bone
     // with spheres (A8); the bosses are the ported ones; a boss's volumes at most CAP_BYTES; the service
     // worker never precaches the file. After the forms, the reach bounds (ruling C10-N19 (2)): per form
-    // {all, [part]} in PARTS order, each a whole number of world units above 0
+    // {all, [part]} in PARTS order, each a whole number of world units above 0; then the shot test's bound
+    // (ruling C10-N32 (1)): per group of hitshapes.mjs BOUND_KEYS, in that order, a box [x0, x1, y0, y1] of whole
+    // world units, x0 < x1 and y0 < y1
     const HS = await import('../tools/worldboss/hitshapes.mjs');
     let HIT;
     try { ({ HIT } = await import('../public/wb/hit-volumes.js')); } catch (e) { throw new Error('public/wb/hit-volumes.js does not load: ' + e.message); }
@@ -404,7 +406,12 @@ if (C10_FILE || C10_RUN.length) {
     assert.deepEqual(Object.keys(HIT), C10_PORTED, 'hit-volumes.js: its bosses');
     for (const id of C10_RUN) {
       assert.deepEqual(Object.keys(BONES[id]), SCRIPT_PARTS[id], `${id}: BONES's parts are not the script's PARTS`);
-      assert.deepEqual(Object.keys(HIT[id]), [...HS.FORMS, 'reach'], `${id}: the forms, then the reach bounds`);
+      assert.deepEqual(Object.keys(HIT[id]), [...HS.FORMS, 'reach', 'bound'], `${id}: the forms, then the reach bounds, then the bound`);
+      assert.deepEqual(Object.keys(HIT[id].bound), HS.BOUND_KEYS, `${id}: the bound's groups`);
+      for (const k of HS.BOUND_KEYS) {
+        const b = HIT[id].bound[k];
+        assert.ok(Array.isArray(b) && b.length === 4 && b.every(Number.isInteger) && b[0] < b[1] && b[2] < b[3], `${id} bound ${k}: ${JSON.stringify(b)} is not a box of whole world units`);
+      }
       assert.deepEqual(Object.keys(HIT[id].reach), HS.FORMS, `${id}: the reach bounds' forms`);
       for (const form of HS.FORMS) {
         const R = HIT[id].reach[form];
@@ -434,6 +441,18 @@ if (C10_FILE || C10_RUN.length) {
     const bytes = HS.bossBytes(HIT);
     for (const id of C10_RUN) assert.ok(bytes[id] <= HS.CAP_BYTES, `${id}: ${bytes[id]} bytes of volumes (at most ${HS.CAP_BYTES})`);
     assert.doesNotMatch(readFileSync(join(ROOT, 'public/sw.js'), 'utf8'), /hit-volumes/, 'public/sw.js names hit-volumes.js (never precached)');
+  });
+
+  if (C10_RUN.length) await t('c10 the shot test\'s bound holds every sample', async () => {
+    // ruling C10-N32 (1): the bound as written holds every circle, at every damage stage, and the weak spot of
+    // every pose hitshapes.mjs samples (the probe views at each size, the fuzz fights and the weak-spot checks),
+    // each in the group boss-script.js boundKey names for it (hitshapes.mjs boundCheck, the generator's own proof)
+    const HS = await import('../tools/worldboss/hitshapes.mjs');
+    const { HIT } = await import('../public/wb/hit-volumes.js');
+    for (const id of C10_RUN) {
+      const { out, weak } = HS.samples(id), bad = HS.boundCheck(id, HIT, [...out, ...weak]);
+      assert.deepEqual(bad, [], `${id}: the bound misses moments:\n  ${bad.join('\n  ')}`);
+    }
   });
 
   if (C10_RUN.length) await t('c10 the reach bounds and the lazy frames change no answer', async () => {

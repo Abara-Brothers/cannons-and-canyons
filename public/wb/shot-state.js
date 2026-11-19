@@ -289,7 +289,30 @@ function clipOf(script, pose, who) {
 // gate (R16). A burrowed boss (hidden) cannot be hit at all, and a sinking
 // one only above the line it is drawn cut at (pose.clip): a point under it
 // touches neither a part nor the weak spot.
+//
+// First the bound (ruling C10-N32 (1)): HIT[bossId].bound[group] is a box
+// [x0, x1, y0, y1] in whole world units round every circle and the weak spot
+// of every pose the group can be in, the group the script's own boundKey
+// (boss-script.js createScript) names from the records alone (the fight's
+// size and phase, or the mega form). tools/worldboss/hitshapes.mjs measures
+// it with a margin and proves it on every moment it draws, and
+// test/wb_shells.mjs proves on a fuzz of other fights that the answers do
+// not change. A point outside the box
+// touches nothing, so it is answered before any pose is built: the re-test
+// of every shell in flight on each new pose generation (5.8) passes over
+// most of a far lane's points that way. Volumes with no bound (a suite's
+// own), a script createScript did not make (one with no boundKey: a stub),
+// and a group the bound lacks are tested in full.
+function outsideBound(script, x, y, tMs) {
+  const forms = script.HIT && script.HIT[script.bossId], s = script.s;
+  if (!forms || !own(forms, 'bound') || !s || typeof s.boundKey !== 'function') return false;
+  const key = s.boundKey(tMs);
+  if (typeof key !== 'string' || !own(forms.bound, key)) return false;
+  const b = forms.bound[key];
+  return x < b[0] || x > b[1] || y < b[2] || y > b[3];
+}
 export function hitBoss(script, x, y, tMs) {
+  if (outsideBound(script, x, y, tMs)) return null;
   const pose = script.poseAt(script.s, tMs);
   if (pose.hidden) return null;
   const clipY = clipOf(script, pose, 'hitBoss');

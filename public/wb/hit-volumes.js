@@ -10,12 +10,16 @@
 // day this file is stale or edited. HIT[bossId].reach[form] = {all, [part]}: how far, in whole world
 // units, any circle of the whole boss reaches from the pose's body point and any circle of each part
 // from that part's joint (pose.parts), with a margin (ruling C10-N19 (2)): placeSpheres passes over
-// what a point is outside of. Per boss: the sha1 of the tool's inputs, of its volumes and of its reach.
-// cratermaw inputs ed80d266460953100e34f2687cc84298c7c36903 volumes 46cbef3c876495438831069b8db875b48bf62201 reach a6104c397222a6ccd5629d0095e2ade01dad6fb4
-// scorpion inputs 7103258aed2e5be6e1122effdad40784eca9f4e0 volumes 4b666d653ea15f87532b0a5f1c5815ee99199c8f reach 0021ac03302a7c99215c845ded3a32c83d32ce2c
-// hydra inputs 4bbaecede171e8ddf621a0f9dd755b52140df870 volumes 5cbd0203caf3e55b195b707990cf10b563dfa924 reach 177b417e663df99eeede6cabfb89140757baf955
-// stormwing inputs e69f47e6aa6553a312ec7c02aa248919f2e4a47c volumes f92739574858c3a544bdf5b0fe1320fb82d856cf reach 930cccc7b3f6937138017891cf6d0f4edba99154
-// warden inputs 3c75f96fd926ef52c48091ce271cdc9d89bce424 volumes 89ea2494a5f6d968d644b2cd7d6727fd2bde2a97 reach bd666a3a761d39b647829f91207746e9d7fe7678
+// what a point is outside of. HIT[bossId].bound[group] = [x0, x1, y0, y1]: a box in whole world
+// units round every circle and the weak spot of every pose the group can be in (boss-script.js
+// boundKey: the fight's size and phase, or mega), with a margin (ruling C10-N32 (1)): hitBoss
+// answers a point outside it before it builds a pose. Per boss: the sha1 of the tool's inputs, of
+// its volumes, of its reach and of its bound.
+// cratermaw inputs 231260d8097951e24da00033c388a41588fdbb88 volumes 46cbef3c876495438831069b8db875b48bf62201 reach a6104c397222a6ccd5629d0095e2ade01dad6fb4 bound b7eef9fe2507aaac1f913d276b94db93dd74a93a
+// scorpion inputs 0dc241c3df20ae203f1ec35eb7e46d46b827970f volumes 4b666d653ea15f87532b0a5f1c5815ee99199c8f reach 0021ac03302a7c99215c845ded3a32c83d32ce2c bound 8a42f95a91adfd41a4914b6634239124f4b36a30
+// hydra inputs f05c643c5cfb87b0f7cffa9893199baebb57d03d volumes 5cbd0203caf3e55b195b707990cf10b563dfa924 reach 177b417e663df99eeede6cabfb89140757baf955 bound 00a9224a8332621f17fa988d9af48370e287bd51
+// stormwing inputs 944ec09eef2df5e1c10945adfcc1aa1f6c260e9e volumes f92739574858c3a544bdf5b0fe1320fb82d856cf reach 930cccc7b3f6937138017891cf6d0f4edba99154 bound c31860aab507e88bfb8873d230ecdb43203c2251
+// warden inputs 54b4a5f3e7d4684a7c3bb0eefac19c2ad71c5091 volumes 89ea2494a5f6d968d644b2cd7d6727fd2bde2a97 reach bd666a3a761d39b647829f91207746e9d7fe7678 bound f2f8f229c12f294a650096ea4abff9c472d6cd4b
 export const HIT = {
   cratermaw: {
     S: {
@@ -127,6 +131,18 @@ export const HIT = {
       M: { all: 3912, body: 2471, armR: 3277, armL: 3377 },
       L: { all: 4400, body: 2801, armR: 3737, armL: 3751 },
       mega: { all: 7086, body: 5470, armR: 5256, armL: 5259 },
+    },
+    bound: {
+      S1: [19943, 29870, 83, 5596],
+      S2: [19943, 29870, -819, 6176],
+      S3: [17439, 32452, -1200, 8589],
+      M1: [19643, 30183, -350, 5680],
+      M2: [19643, 30183, -1293, 6335],
+      M3: [17208, 32691, -1691, 9074],
+      L1: [19326, 30487, -771, 5742],
+      L2: [19326, 30487, -1748, 6466],
+      L3: [16947, 32890, -2191, 9659],
+      mega: [17075, 32737, -3080, 5922],
     },
   },
   scorpion: {
@@ -264,6 +280,18 @@ export const HIT = {
       M: { all: 2494, body: 1398, tail: 2287, clawL: 1625, clawR: 1828 },
       L: { all: 3268, body: 1784, tail: 2817, clawL: 2248, clawR: 2235 },
       mega: { all: 4853, body: 2302, tail: 5165, clawL: 3360, clawR: 3368 },
+    },
+    bound: {
+      S1: [22341, 27456, 1035, 4841],
+      S2: [18289, 30829, -391, 5501],
+      S3: [16736, 32941, -830, 5501],
+      M1: [22048, 27749, 729, 4896],
+      M2: [18102, 30889, -506, 5728],
+      M3: [16369, 33295, -1178, 5728],
+      L1: [21789, 28022, 445, 4913],
+      L2: [17937, 30983, -614, 5967],
+      L3: [15938, 33746, -1501, 5967],
+      mega: [20108, 29692, -1576, 5183],
     },
   },
   hydra: {
@@ -597,6 +625,18 @@ export const HIT = {
       L: { all: 6635, body: 4025, headL: 5328, headM: 2316, headR: 5214 },
       mega: { all: 3306, body: 3306, headL: 1498, headM: 1203, headR: 1499 },
     },
+    bound: {
+      S1: [22483, 27300, 1208, 4749],
+      S2: [22483, 31045, 448, 4749],
+      S3: [20554, 31047, 196, 4749],
+      M1: [22260, 27533, 957, 4760],
+      M2: [22260, 31842, 85, 4760],
+      M3: [20025, 31845, -206, 4760],
+      L1: [22015, 27779, 705, 4767],
+      L2: [22015, 32659, -277, 4767],
+      L3: [19484, 32663, -605, 4767],
+      mega: [21513, 28288, -826, 4731],
+    },
   },
   stormwing: {
     S: {
@@ -824,6 +864,18 @@ export const HIT = {
       M: { all: 3178, body: 2616, wingL: 2619, wingR: 2649 },
       L: { all: 3510, body: 3045, wingL: 2935, wingR: 2964 },
       mega: { all: 8140, body: 4757, wingL: 7371, wingR: 7356 },
+    },
+    bound: {
+      S1: [22103, 27723, -472, 3988],
+      S2: [18301, 31679, -1111, 4150],
+      S3: [18301, 31679, -1111, 4682],
+      M1: [21818, 27979, -872, 4036],
+      M2: [18127, 31852, -1461, 4182],
+      M3: [18127, 31852, -1461, 4799],
+      L1: [21569, 28237, -1272, 4063],
+      L2: [17956, 32043, -1813, 4203],
+      L3: [17956, 32043, -1813, 4816],
+      mega: [18530, 31258, -4807, 4494],
     },
   },
   warden: {
@@ -1085,6 +1137,18 @@ export const HIT = {
       M: { all: 2693, body: 2456, arm1: 2072, arm2: 2080, arm3: 1336, arm4: 1311 },
       L: { all: 3066, body: 2742, arm1: 2372, arm2: 2342, arm3: 1507, arm4: 1505 },
       mega: { all: 3904, body: 3719, arm1: 3067, arm2: 3119, arm3: 2297, arm4: 2662 },
+    },
+    bound: {
+      S1: [22217, 27590, 625, 4752],
+      S2: [21047, 28725, -404, 4752],
+      S3: [21047, 28725, -657, 4752],
+      M1: [22017, 27784, 207, 4765],
+      M2: [20845, 28958, -814, 4765],
+      M3: [20845, 28958, -1038, 4765],
+      L1: [21827, 27975, -165, 4775],
+      L2: [20610, 29165, -1183, 4775],
+      L3: [20610, 29165, -1419, 4775],
+      mega: [21064, 28877, -2069, 4924],
     },
   },
 };

@@ -55,13 +55,16 @@
 //      placement (ruling C10-N19 (1)) and a boss's volumes over 600 KB.
 //   6. The reach bounds (ruling C10-N19 (2)): how far any circle reaches from the body point and from each
 //      part's joint, over every sample and a wider fuzz, with a margin (REACH_* below; reachOf).
+//   6b. The shot test's bound (ruling C10-N32 (1)): a box per group of the boss script's boundKey round every
+//      circle and the weak spot of every moment this run draws and of the bound's own fights, with a margin,
+//      proved on every one of those moments (BOUND_* below; boundOf, boundProof): a moment outside it fails the run.
 //   7. The cost, a shell point tested from scratch (timing): a near miss over NEAR_US (the Hydra's,
 //      Stormwing's and the Warden's over 35; between, nearLine names the fallback) or bossCirclesAt over PLACE_US at the largest placement fails the run: its slowest round mean in
 //      this tool, and the p99 of its single calls in a fresh node process (rulings C10-N20 (1), C10-N21 (1);
 //      costFails).
 // The file's header holds, per boss, the sha1 of its inputs (the boss module, wb-kit, wb-geom, the boss
 // script, the shot state, wb-const, the server's bosses, this tool, the pose-probe fixture and the seeds)
-// and of its volumes as written: --check verifies both and regenerates only a boss whose inputs changed
+// and of its volumes, its reach bounds and its bound as written: --check verifies them and regenerates only a boss whose inputs changed
 // (A4). A boss's generation has its own deadline, GEN_MS.
 //
 // node tools/worldboss/hitshapes.mjs [--check] [--report]
@@ -107,6 +110,21 @@ export const FRAME_TOL = 1e-9;
 export const GEN_MS = 15 * 60 * 1000;                       // a boss's whole generation, at most (A4)
 export const OUT = 'public/wb/hit-volumes.js';
 export const SIZES = ['S', 'M', 'L'], FORMS = ['S', 'M', 'L', 'mega'];
+// The shot test's bound (ruling C10-N32 (1); hit-volumes.js HIT[boss].bound[key] = [x0, x1, y0, y1]): a box in
+// whole world units for each group the boss script's boundKey names (the fight's size and phase, S1 to L3, or the
+// mega form), holding every circle the placement gives and the weak spot's circle of every pose the group can be
+// in, at every damage stage the boss has (a stage record can come at any moment), so public/wb/shot-state.js
+// hitBoss answers a point outside it with no contact before it builds a pose. Measured (boundOf) over every
+// sample, REACH_SEEDS more fights sampled every REACH_STEP ms, and the bound fights (boundRecords: each of
+// BOUND_SEEDS at each size held through the fight, the merge in each phase, the phases still to come played in the
+// mega form) sampled every BOUND_STEP ms. A phase's group then takes in every earlier phase's (its move starts
+// wherever the last phase left the boss, whenever the bar crosses, and a rebuild writes phases 2 and 3 at one
+// moment), and each side is widened by BOUND_PAD tank heights, rounded out to whole world units. boundProof
+// holds every sample inside the bound as written (the run fails otherwise). The pad is several times the most a
+// fuzz of other fights goes past a box sampled this way (task S23b's report), and test/wb_shells.mjs proves on
+// yet other fights that the shot test's answers with the bound are its answers without it.
+export const BOUND_KEYS = [...SIZES.flatMap((s) => [s + 1, s + 2, s + 3]), 'mega'];
+export const BOUND_SEEDS = Array.from({ length: 24 }, (_, i) => 2001 + i), BOUND_STEP = 100, BOUND_PAD = 2;
 // the measuring canvas: SC world units a pixel, the pose's ground point at (GX, GY); 1,000 px wide for the
 // Hydra's Cable Run, whose body slides along the cable up to 400 px from its ground point at size L (ruling
 // C10-N17 (3): an integer shift of every other boss's canvas, so their volumes stay byte for byte)
@@ -255,7 +273,7 @@ export function samples(boss) {
       // the weak spot, 30 times over the cycle
       for (let i = 0; i < 30; i++) {
         const t = T0 + Math.round(i * V.loop * 1000 / 30) + 1;
-        weak.push({ a: SCRIPT.artPoseAt(s, t), w: SCRIPT.weakSpotAt(s, t), where: `${view} ${size} t ${t - T0} ms` });
+        weak.push({ a: SCRIPT.artPoseAt(s, t), w: SCRIPT.weakSpotAt(s, t), where: `${view} ${size} t ${t - T0} ms`, s, t });
       }
     }
   }
@@ -1312,6 +1330,14 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
   const rc = reachOf(boss, vols, out);
   vols.reach = rc.reach;
   info.reach = { raw: rc.raw, poses: rc.poses, largest: rc.largest };
+  // the shot test's bound (ruling C10-N32 (1)) over every moment this run drew (its samples, their densified
+  // frames and the weak-spot checks) and the bound's own fights, proved on each of them
+  const seen = new Set(out), moments = [...out, ...weak];
+  for (const list of groups.values()) for (const f of list) if (!seen.has(f.sm)) { seen.add(f.sm); moments.push(f.sm); }
+  const bd = boundOf(boss, vols, moments), bp = boundProof(boss, bd.bound, bd.ext);
+  if (bp.length) throw new Error(`${boss}: the shot test's bound does not hold every moment (ruling C10-N32 (1)):\n  ${bp.join('\n  ')}`);
+  vols.bound = bd.bound;
+  info.bound = { raw: bd.raw, poses: bd.poses };
   const placedMax = Math.max(m.maxPlaced, rc.largest.n);
   if (placedMax > MAX_PLACED) info.floors.fails.push(`${boss}: a placement gives ${placedMax} circles (at most ${MAX_PLACED}, ruling C10-N19 (1))`);
   info.ms = Date.now() - t0;
@@ -1352,6 +1378,104 @@ export function reachOf(boss, vols, out) {
   return { reach, raw, poses, largest };
 }
 
+// ---- the shot test's bound (BOUND_* above) --------------------------------------------------------------------
+// One bound fight: fuzzRecords(boss, seed) at one size from start to end (its size records taken out), with the
+// merge in phase k: for k 1 or 2, 1.5 s before phase k + 1's record, the mega weapons moved with it and the phases
+// still to come played in the mega form (9 s apart, from 9 s after the merge, turned by the seed); for k 3, where
+// the fuzz has it. { recs, end }, as fuzzRecords answers.
+export function boundRecords(boss, seed, size, k) {
+  if (!SIZES.includes(size) || ![1, 2, 3].includes(k)) throw new RangeError(`hitshapes boundRecords: a size S, M or L and a phase 1-3, not ${size}, ${k}`);
+  const { recs, end } = fuzzRecords(boss, seed);
+  const at = (r) => (r.kind === 'atk' ? r.a.t0 : r.at);
+  const iM = recs.findIndex((r) => r.kind === 'mega'), m0 = recs[iM].at;
+  const M = k === 3 ? m0 : recs.find((r) => r.kind === 'phase' && r.phase === k + 1).at - 1500, sh = M - m0;
+  const moved = (a) => ({
+    ...a, t0: a.t0 + sh, markerAt: a.markerAt + sh, impactAt: a.impactAt + sh,
+    ...(a.lockAt != null ? { lockAt: a.lockAt + sh } : {}), ...(a.track ? { track: a.track.map((q) => ({ ...q, lockAt: q.lockAt + sh })) } : {}),
+  });
+  const head = [{ kind: 'size', size, at: OPEN }, ...recs.slice(0, iM).filter((r) => r.kind !== 'size' && at(r) < M), { kind: 'mega', at: M }];
+  const tail = recs.slice(iM + 1).map((r) => ({ kind: 'atk', a: moved(r.a) }));
+  for (let p = k + 1; p <= 3; p++) tail.push({ kind: 'phase', phase: p, at: M + 9000 * (p - k) + (seed % 7) * 300 });
+  tail.sort((p, q) => at(p) - at(q));      // stable: a tracking attack's lock stays after its first record
+  return { recs: head.concat(tail), end: end + sh };
+}
+// The box [x0, x1, y0, y1] round every circle of the pose at t, at every stage of the boss, and its weak spot's
+// circle, with the group boundKey names: [key, box], or null when the pose is hidden at every stage. The key is
+// held to the pose: its form the volumes' (mega, else the fight's size), its phase the pose's.
+const stagesAll = (boss) => stagesOf(boss, true, 1).map(([st]) => st);
+function extentOf(boss, HIT, s, t, stages) {
+  const key = SCRIPT.boundKey(s, t), p0 = SCRIPT.poseAt(s, t), want = p0.mega ? 'mega' : p0.size + p0.phase;
+  if (key !== want) throw new Error(`hitshapes ${boss}: boundKey names ${key} at ${t}, its pose ${want}`);
+  const a = SCRIPT.artPoseAt(s, t);
+  let e = null;
+  for (const stage of stages) {
+    const p = SCRIPT.poseOfArt(boss, a, p0.size, stage);
+    if (p.hidden) continue;
+    if (!e) { const w = SCRIPT.weakSpotAt(s, t), wx = X(w.x01), wy = w.y01 * WB_H, wr = w.r01 * WB_H; e = [wx - wr, wx + wr, wy - wr, wy + wr]; }
+    placeSpheres({ bossId: boss, HIT }, p, 'boundOf', (part, x, y, r) => {
+      if (x - r < e[0]) e[0] = x - r;
+      if (x + r > e[1]) e[1] = x + r;
+      if (y - r < e[2]) e[2] = y - r;
+      if (y + r > e[3]) e[3] = y + r;
+      return false;
+    });
+  }
+  return e ? [key, e] : null;
+}
+// Every moment's box, packed five numbers a moment (the key's index in BOUND_KEYS, x0, x1, y0, y1): over the
+// moments given ({s, t}: the run's samples, densified frames and weak-spot checks) and, with fights, the
+// REACH_SEEDS and bound fights too.
+function extents(boss, HIT, moments, fights) {
+  const stages = stagesAll(boss), ext = [];
+  const take = (s, t) => { const r = extentOf(boss, HIT, s, t, stages); if (r) ext.push(BOUND_KEYS.indexOf(r[0]), ...r[1]); };
+  for (const m of moments) take(m.s, m.t);
+  if (fights) {
+    for (const seed of REACH_SEEDS) { const { recs, end } = fuzzRecords(boss, seed), s = scriptOf(boss, recs); for (let t = START + 7; t < end; t += REACH_STEP) take(s, t); }
+    for (const seed of BOUND_SEEDS) for (const size of SIZES) for (const k of [1, 2, 3]) {
+      const { recs, end } = boundRecords(boss, seed, size, k), s = scriptOf(boss, recs);
+      for (let t = START + 3; t < end; t += BOUND_STEP) take(s, t);
+    }
+  }
+  return ext;
+}
+// The bound of a boss's volumes: { bound: {key: [x0, x1, y0, y1]} (as written), raw: {key: box} (each group's
+// own, as measured), poses (the moments measured), ext (extents' packing, for boundProof) }.
+export function boundOf(boss, vols, moments) {
+  const ext = extents(boss, { [boss]: vols }, moments, true);
+  const raw = Object.fromEntries(BOUND_KEYS.map((k) => [k, [Infinity, -Infinity, Infinity, -Infinity]]));
+  const into = (b, o) => { b[0] = Math.min(b[0], o[0]); b[1] = Math.max(b[1], o[1]); b[2] = Math.min(b[2], o[2]); b[3] = Math.max(b[3], o[3]); };
+  for (let i = 0; i < ext.length; i += 5) into(raw[BOUND_KEYS[ext[i]]], ext.slice(i + 1, i + 5));
+  const pad = BOUND_PAD * U, bound = {};
+  for (const key of BOUND_KEYS) {
+    if (!raw[key].every(Number.isFinite)) throw new Error(`hitshapes ${boss}: no sample reaches the bound's group ${key}`);
+    const b = raw[key].slice();
+    if (key !== 'mega') for (let q = 1; q < Number(key[1]); q++) into(b, raw[key[0] + q]);   // every earlier phase's
+    bound[key] = [Math.floor(b[0] - pad), Math.ceil(b[1] + pad), Math.floor(b[2] - pad), Math.ceil(b[3] + pad)];
+  }
+  return { bound, raw, poses: ext.length / 5, ext };
+}
+// The proof: the bound is a box of whole world units for each of BOUND_KEYS, and every moment of ext lies inside
+// its group's. [] when it holds, else what does not (at most 8 lines).
+export function boundProof(boss, bound, ext) {
+  if (!bound || JSON.stringify(Object.keys(bound)) !== JSON.stringify(BOUND_KEYS)) return [`${boss}: the bound's groups are ${bound ? Object.keys(bound).join(', ') : 'none'}, not ${BOUND_KEYS.join(', ')}`];
+  const bad = [];
+  for (const key of BOUND_KEYS) {
+    const b = bound[key];
+    if (!Array.isArray(b) || b.length !== 4 || !b.every(Number.isInteger) || !(b[0] < b[1] && b[2] < b[3])) bad.push(`${boss} ${key}: ${JSON.stringify(b)} is not a box x0 < x1, y0 < y1 in whole world units`);
+  }
+  if (bad.length) return bad;
+  let n = 0;
+  for (let i = 0; i < ext.length; i += 5) {
+    const key = BOUND_KEYS[ext[i]], b = bound[key];
+    if (ext[i + 1] >= b[0] && ext[i + 2] <= b[1] && ext[i + 3] >= b[2] && ext[i + 4] <= b[3]) continue;
+    if (++n <= 8) bad.push(`${boss} ${key}: a moment's circles span [${ext.slice(i + 1, i + 5).map((v) => v.toFixed(1)).join(', ')}], outside the bound [${b.join(', ')}]`);
+  }
+  if (n > 8) bad.push(`${boss}: ${n} moments outside the bound in all`);
+  return bad;
+}
+// The proof again on the volumes and bound as written (HIT[boss]) over moments, for the render suite.
+export const boundCheck = (boss, HIT, moments) => boundProof(boss, HIT[boss].bound, extents(boss, HIT, moments, false));
+
 // The cost of a shell point, tested from scratch as the server tests it (ruling C10-N19 (2)): a fresh pose
 // and the hit test on it, nothing kept from one point to the next. The median microseconds of poseAt and
 // of hitBoss for a far miss, a near miss and a hit at the boss's largest form, the mega form, over a fuzz
@@ -1361,7 +1485,7 @@ export function reachOf(boss, vols, out) {
 export function timing(boss, HIT, largest = null) {
   const { recs, end } = fuzzRecords(boss, FUZZ_SEEDS[0]), s = scriptOf(boss, recs);
   const script = { bossId: boss, s, poseAt: SCRIPT.poseAt, weakSpotAt: SCRIPT.weakSpotAt, HIT };
-  const pts = { far: [], near: [], hit: [] }, ts = [];
+  const pts = { far: [], near: [], hit: [], out: [] }, ts = [];
   for (let t = START; t < end && ts.length < 60; t += 397) {
     const pose = SCRIPT.poseAt(s, t);
     if (!pose.mega || pose.hidden) continue;
@@ -1378,11 +1502,22 @@ export function timing(boss, HIT, largest = null) {
     if (L === 1 && ux === 0 && uy === 0) ux = 1;
     while (hitBoss(script, c.x + ux * d, c.y + uy * d, t) && d < 8000) d += 20;
     pts.near.push([t, c.x + ux * d, c.y + uy * d]);
+    // a point the shot test's bound answers (ruling C10-N32 (1)): left of the group's box, at its top
+    const bd = HIT[boss].bound && HIT[boss].bound[SCRIPT.boundKey(s, t)];
+    if (bd) pts.out.push([t, bd[0] - 100, bd[2] + 100]);
   }
-  // each point's mean over 200 calls after 50 to warm up: [median, slowest] over the points
+  // each point's mean over 200 calls after 50 to warm up: [median, slowest] over the points. Each call is from
+  // scratch, as the server makes it: poseAt and weakSpotAt share one art evaluation a moment (boss-script.js
+  // artAt), so before each call one at another moment (untimed) takes that evaluation, and no call finds its own
   const per = (fn, list) => {
     const us = [];
-    for (const args of list) { for (let w = 0; w < 50; w++) fn(...args); const t1 = process.hrtime.bigint(); for (let r = 0; r < 200; r++) fn(...args); us.push(Number(process.hrtime.bigint() - t1) / 200 / 1000); }
+    for (const args of list) {
+      const away = () => SCRIPT.artAt(s, args[0] + 0.5);
+      for (let w = 0; w < 50; w++) { away(); fn(...args); }
+      let ns = 0;
+      for (let r = 0; r < 200; r++) { away(); const t1 = process.hrtime.bigint(); fn(...args); ns += Number(process.hrtime.bigint() - t1); }
+      us.push(ns / 200 / 1000);
+    }
     us.sort((p, q) => p - q);
     return us.length ? [us[Math.floor(us.length / 2)], us[us.length - 1]] : [NaN, NaN];
   };
@@ -1408,6 +1543,7 @@ export function timing(boss, HIT, largest = null) {
     poses: ts.length,
     poseAt: med((t) => SCRIPT.poseAt(s, t), ts.map((t) => [t])),
     far: med((t, x, y) => hitBoss(script, x, y, t), pts.far), near: med((t, x, y) => hitBoss(script, x, y, t), pts.near), hit: med((t, x, y) => hitBoss(script, x, y, t), pts.hit),
+    outside: med((t, x, y) => hitBoss(script, x, y, t), pts.out),
     circles, circlesMax, big,
   };
 }
@@ -1481,6 +1617,10 @@ export const outputHash = (boss, vols) => sha1(bossBlock(boss, vols));
 const reachBlock = (reach) => ['    reach: {', ...FORMS.map((f) => `      ${f}: { ${Object.entries(reach[f]).map(([k, v]) => `${k}: ${v}`).join(', ')} },`), '    },'].join('\n');
 const hasReach = (vols) => !!vols.reach && FORMS.every((f) => vols.reach[f] && typeof vols.reach[f] === 'object');
 export const reachHash = (vols) => sha1(reachBlock(vols.reach));
+// its bound as written, after the reach bounds (its sha1 is the header's bound stamp)
+const boundBlock = (bound) => ['    bound: {', ...BOUND_KEYS.map((k) => `      ${k}: [${bound[k].join(', ')}],`), '    },'].join('\n');
+const hasBound = (vols) => !!vols.bound && BOUND_KEYS.every((k) => Array.isArray(vols.bound[k]));
+export const boundHash = (vols) => sha1(boundBlock(vols.bound));
 export function render(HIT, stamps) {
   const lines = [
     '// GENERATED by tools/worldboss/hitshapes.mjs -- do not hand-edit',
@@ -1495,13 +1635,17 @@ export function render(HIT, stamps) {
     '// day this file is stale or edited. HIT[bossId].reach[form] = {all, [part]}: how far, in whole world',
     '// units, any circle of the whole boss reaches from the pose\'s body point and any circle of each part',
     '// from that part\'s joint (pose.parts), with a margin (ruling C10-N19 (2)): placeSpheres passes over',
-    '// what a point is outside of. Per boss: the sha1 of the tool\'s inputs, of its volumes and of its reach.',
+    '// what a point is outside of. HIT[bossId].bound[group] = [x0, x1, y0, y1]: a box in whole world',
+    '// units round every circle and the weak spot of every pose the group can be in (boss-script.js',
+    '// boundKey: the fight\'s size and phase, or mega), with a margin (ruling C10-N32 (1)): hitBoss',
+    '// answers a point outside it before it builds a pose. Per boss: the sha1 of the tool\'s inputs, of',
+    '// its volumes, of its reach and of its bound.',
   ];
-  for (const boss of Object.keys(HIT)) lines.push(`// ${boss} inputs ${stamps[boss].inputs} volumes ${outputHash(boss, HIT[boss])} reach ${reachHash(HIT[boss])}`);
+  for (const boss of Object.keys(HIT)) lines.push(`// ${boss} inputs ${stamps[boss].inputs} volumes ${outputHash(boss, HIT[boss])} reach ${reachHash(HIT[boss])} bound ${boundHash(HIT[boss])}`);
   lines.push('export const HIT = {');
   for (const boss of Object.keys(HIT)) {
     const b = bossBlock(boss, HIT[boss]).split('\n');
-    b.splice(b.length - 1, 0, reachBlock(HIT[boss].reach));
+    b.splice(b.length - 1, 0, reachBlock(HIT[boss].reach), boundBlock(HIT[boss].bound));
     lines.push(b.join('\n'));
   }
   lines.push('};', '');
@@ -1509,8 +1653,8 @@ export function render(HIT, stamps) {
 }
 // the bytes each boss takes in the file (at most CAP_BYTES)
 export const bossBytes = (HIT) => Object.fromEntries(Object.keys(HIT).map((b) => [b, Buffer.byteLength(bossBlock(b, HIT[b]))]));
-// the stamps in a file's header: {boss: {inputs, volumes, reach}}
-export const stampsOf = (text) => Object.fromEntries([...text.matchAll(/^\/\/ (\w+) inputs ([0-9a-f]{40}) volumes ([0-9a-f]{40}) reach ([0-9a-f]{40})$/gm)].map((m) => [m[1], { inputs: m[2], volumes: m[3], reach: m[4] }]));
+// the stamps in a file's header: {boss: {inputs, volumes, reach, bound}}
+export const stampsOf = (text) => Object.fromEntries([...text.matchAll(/^\/\/ (\w+) inputs ([0-9a-f]{40}) volumes ([0-9a-f]{40}) reach ([0-9a-f]{40}) bound ([0-9a-f]{40})$/gm)].map((m) => [m[1], { inputs: m[2], volumes: m[3], reach: m[4], bound: m[5] }]));
 
 const pct = (x) => (100 * x).toFixed(1);
 function reportBoss(boss, vols, info, tm, bytes) {
@@ -1548,6 +1692,8 @@ function reportBoss(boss, vols, info, tm, bytes) {
   for (const f of info.floors.fails) L(`${boss} UNDER THE FLOORS: ${f}`);
   L(`${boss}: spheres ${Object.entries(info.spheres).map(([f, n]) => `${f} ${n}`).join(', ')}; circles a placement max ${info.measure.maxPlaced}, mean ${info.measure.meanPlaced.toFixed(1)} (the measuring frames); the most over all ${info.reach.poses} reach poses ${info.reach.largest.n}`);
   for (const f of FORMS) L(`${boss} reach ${f}: ${Object.entries(info.reach.raw[f]).map(([k, v]) => `${k} ${(v / U).toFixed(2)} U measured, ${(vols.reach[f][k] / U).toFixed(2)} U bound`).join('; ')}`);
+  for (const k of BOUND_KEYS) L(`${boss} bound ${k}: measured [${info.bound.raw[k].map((v) => v.toFixed(0)).join(', ')}], written [${vols.bound[k].join(', ')}] (world units)`);
+  L(`${boss}: the bound over ${info.bound.poses} moments, every one inside it; hitBoss on a point the bound answers ${tm.outside.toFixed(2)} us (poseAt ${tm.poseAt.toFixed(2)} us)`);
   L(`${boss}: ${bytes} bytes; reduced-motion gap ${info.frames.gap.toFixed(1)} world units (report only)`);
   L(`${boss}: median us over ${tm.poses} mega poses, each point from scratch (a fresh pose): poseAt ${tm.poseAt.toFixed(2)}, hitBoss far miss ${tm.far.toFixed(2)}, near miss ${tm.near.toFixed(2)}, hit ${tm.hit.toFixed(2)}; bossCirclesAt ${tm.circles.toFixed(2)} (the slowest pose ${tm.circlesMax.toFixed(2)})`);
   L(`${boss}: bossCirclesAt at the largest placement (${tm.big.n} circles): median ${tm.big.us.toFixed(1)} us a call, the slowest round ${tm.big.max.toFixed(1)} us (20 rounds of 50 calls; the slowest single call ${tm.big.one.toFixed(1)} us); in a fresh process, ${FRESH_CALLS} single calls: median ${tm.big.fresh.us.toFixed(1)} us, p99 ${tm.big.fresh.p99.toFixed(1)} us (gated), p99.9 ${tm.big.fresh.p999.toFixed(1)} us, the slowest ${tm.big.fresh.one.toFixed(1)} us (report only)`);
@@ -1567,6 +1713,7 @@ const main = async (argv) => {
       if (!have[boss] || !stamps[boss]) { bad.push(`no ${boss} volumes or stamp`); continue; }
       if (outputHash(boss, have[boss]) !== stamps[boss].volumes) bad.push(`${boss}'s volumes are not the ones the tool wrote (edited by hand?)`);
       if (!hasReach(have[boss]) || reachHash(have[boss]) !== stamps[boss].reach) bad.push(`${boss}'s reach bounds are not the ones the tool wrote (edited by hand?)`);
+      if (!hasBound(have[boss]) || boundHash(have[boss]) !== stamps[boss].bound) bad.push(`${boss}'s bound is not the one the tool wrote (edited by hand?)`);
       if (inputsHash(boss) !== stamps[boss].inputs) stale.push(boss);
     }
     if (!bad.length && cur !== render(have, stamps)) bad.push('the file is not laid out as the tool writes it');
@@ -1578,7 +1725,7 @@ const main = async (argv) => {
         await pageUp(cdp, srv.port, stale);
         for (const boss of stale) {
           const { vols, info } = await generateBoss(cdp, boss, {});
-          if (outputHash(boss, vols) !== stamps[boss].volumes || reachHash(vols) !== stamps[boss].reach) { console.error(`hitshapes: ${OUT} is stale for ${boss} (its inputs changed and the volumes or the reach bounds differ; run node tools/worldboss/hitshapes.mjs)`); process.exit(1); }
+          if (outputHash(boss, vols) !== stamps[boss].volumes || reachHash(vols) !== stamps[boss].reach || boundHash(vols) !== stamps[boss].bound) { console.error(`hitshapes: ${OUT} is stale for ${boss} (its inputs changed and the volumes, the reach bounds or the bound differ; run node tools/worldboss/hitshapes.mjs)`); process.exit(1); }
           if (info.floors.fails.length) { console.error(`hitshapes: ${boss} under the floors:\n  ${info.floors.fails.join('\n  ')}`); process.exit(1); }
         }
       } finally { cdp.close(); srv.stop(); }

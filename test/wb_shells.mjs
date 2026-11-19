@@ -8,17 +8,21 @@
 // client draws to that flight, point for point, at the server time the frames
 // say. The first ten cases are the plan's own; the three after them pin what a
 // re-test must keep as the server keeps it (the ground the shot was fired
-// over, the answers already shown) and a flight that throws; the last two pin
-// where Low draws a split's bomblets (only from where the server opened it).
+// over, the answers already shown) and a flight that throws; the two after
+// those pin where Low draws a split's bomblets (only from where the server
+// opened it); the last two hold the shot test's bound and the boss script's
+// one art evaluation a moment to the answers without them (ruling C10-N32 (1)).
 import assert from 'node:assert/strict';
 import { createShells, arcPath } from '../public/wb/wb-shells.js';
 import { createFight, applyFrame, minionsAt } from '../public/wb/wb-state.js';
 import { applyCrater, surfaceY } from '../public/wb/wb-world.js';
-import { shotState, wellsAt, pointTime } from '../public/wb/shot-state.js';
-import { poseAt, weakSpotAt } from '../public/wb/boss-script.js';
+import { shotState, wellsAt, pointTime, makeIntercept, bossCirclesAt } from '../public/wb/shot-state.js';
+import { poseAt, weakSpotAt, createScript, applyRecord, boundKey, stageOf, MOVES } from '../public/wb/boss-script.js';
 import { HIT } from '../public/wb/hit-volumes.js';
 import { laneX, gravityMul } from '../public/wb/arena-ground.js';
-import { MINIONS, PLAYBACK_HZ, WB_W, WB_H } from '../public/wb/wb-const.js';
+import { MINIONS, PLAYBACK_HZ, WB_W, WB_H, BOSSES, ENTRANCE_MS } from '../public/wb/wb-const.js';
+import * as HS from '../tools/worldboss/hitshapes.mjs';
+import { isDeepStrictEqual } from 'node:util';
 import { simulateShot, WEAPON_BY_ID } from '../public/game-core.js';
 import { SERVER0, handle, snapFrame, shotFrame, reendFrame, impactFrame, atkFrame, minionFrame, tickFrame } from './fixtures/wb-frames.mjs';
 
@@ -438,6 +442,166 @@ t("Low: a split's bomblets are drawn only from where the server opened its shell
     own.onImpact(impactFrame({ id: 4, k, crater: [0, 0, 20, 'crater'] }));
   }
   assert.equal(own.ownBox(tAt(SERVER0, 1000)).done, true);
+});
+
+// The fuzz fights of the shot test's bound and the shared art evaluation (ruling C10-N32 (1)), fights none of the
+// bound was measured on (seeds 4001 on; hitshapes.mjs measures on FUZZ_SEEDS, REACH_SEEDS and BOUND_SEEDS): the fuzz
+// fights, each phase's merge at each size, a rebuilt fight's phases 2 and 3 at once, and a damage stage record every
+// 7 s. { stages, moments: [{ s, recs, t, form, key, stage }], count: moments a form }, made once a boss.
+const OPEN_F = 1000000, START_F = OPEN_F + ENTRANCE_MS, FUZZ = new Map();
+const atOf = (r) => (r.kind === 'atk' ? r.a.t0 : r.at);
+const inOrder = (recs) => recs.map((r, i) => [r, i]).sort((p, q) => atOf(p[0]) - atOf(q[0]) || p[1] - q[1]).map((p) => p[0]);
+const scriptFrom = (boss, recs) => { const s = createScript({ bossId: boss, seed: 7, openAt: OPEN_F }); for (const r of recs) applyRecord(s, r); return s; };
+function boundFuzz(boss) {
+  if (FUZZ.has(boss)) return FUZZ.get(boss);
+  const stages = [...new Set([1, ...HS.STAGE_HP].map((hp) => stageOf(boss, hp)))];
+  const fights = [HS.fuzzRecords(boss, 4001), HS.fuzzRecords(boss, 4002)];
+  for (const size of HS.SIZES) for (const k of [1, 2, 3]) fights.push(HS.boundRecords(boss, 4100 + 3 * HS.SIZES.indexOf(size) + k, size, k));
+  {
+    // a rebuilt fight (fight.js's rebuild): phases 2 and 3 at once, where the fuzz has phase 3, nothing thrown before
+    const { recs, end } = HS.fuzzRecords(boss, 4003), p3 = recs.find((r) => r.kind === 'phase' && r.phase === 3).at;
+    fights.push({ recs: [{ kind: 'size', size: 'L', at: OPEN_F }, { kind: 'phase', phase: 2, at: p3 }, { kind: 'phase', phase: 3, at: p3 }, ...recs.filter((r) => r.kind !== 'size' && r.kind !== 'phase' && atOf(r) > p3)], end });
+  }
+  const moments = [], count = { S: 0, M: 0, L: 0, mega: 0 };
+  for (const [n, f] of fights.entries()) {
+    const more = f.recs.slice();
+    for (let tm = START_F + 3500 + 1000 * n, j = n; tm < f.end; tm += 7000, j++) more.push({ kind: 'stage', stage: stages[j % stages.length], at: tm });
+    const recs = inOrder(more), s = scriptFrom(boss, recs);
+    for (let tm = START_F + 41 + 17 * n; tm < f.end; tm += 173) {
+      const p = poseAt(s, tm), form = p.mega ? 'mega' : p.size;
+      moments.push({ s, recs, t: tm, form, key: boundKey(s, tm), stage: p.stage });
+      count[form]++;
+    }
+  }
+  const out = { stages, moments, count };
+  FUZZ.set(boss, out);
+  return out;
+}
+
+// The shot test's bound (ruling C10-N32 (1); shot-state.js outsideBound, hit-volumes.js HIT[boss].bound): on the
+// fuzz fights the interceptor's answer with the bound is its answer without it, point for point, the contact it
+// reports too. At least 10^5 points a boss form, every bound group and damage stage among them, one in ten or more
+// within 1 U of the group's box edge, some inside the boss. The test is skipped exactly for the points outside the
+// box (no pose is asked for), and for a good share of them; a minion and the roof gaps answer the same either way.
+t('the shot test\'s bound changes no interceptor answer', () => {
+  const U = HS.U, N = 100000;
+  let seed = 11;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  for (const boss of HS.BOSS_IDS) {
+    seed = 11 + 997 * HS.BOSS_IDS.indexOf(boss);
+    const forms = HIT[boss], bound = forms.bound;
+    assert.ok(bound && HS.BOUND_KEYS.every((k) => Array.isArray(bound[k])), `${boss}: hit-volumes.js has no bound for every group`);
+    const { stages, moments, count } = boundFuzz(boss);
+    // the interceptor two ways: the server's view, and the same view with the volumes' bound taken out
+    const noBound = { [boss]: Object.fromEntries(Object.entries(forms).filter(([k]) => k !== 'bound')) };
+    const arenaId = BOSSES[boss].arena;
+    let asked = 0;
+    const viewOf = (s, H, counted) => ({ bossId: boss, s, poseAt: counted ? (sc, tm) => { asked++; return poseAt(sc, tm); } : poseAt, weakSpotAt, HIT: H });
+    const per = Object.fromEntries(HS.FORMS.map((f) => [f, Math.ceil((N * 1.02) / Math.max(1, count[f]))]));
+    const tally = Object.fromEntries(HS.FORMS.map((f) => [f, { n: 0, edge: 0, skipped: 0, hits: 0 }]));
+    const seen = { key: new Set(), stage: new Set() };
+    for (const m of moments) {
+      const b = bound[m.key], q = tally[m.form];
+      assert.ok(b, `${boss} ${m.t}: boundKey ${m.key} names no group of the bound`);
+      seen.key.add(m.key); seen.stage.add(m.stage);
+      const circles = bossCirclesAt(viewOf(m.s, noBound, false), m.t);
+      const minion = { id: 'm1', x: (b[0] + b[1]) / 2 + 9 * U * (rnd() - 0.5), y: b[3] - U, r: 0.4 * U };
+      const minions = () => [minion];
+      const contacts = [[], []];
+      const withB = makeIntercept({ arenaId, script: viewOf(m.s, HIT, true), minions, t0: m.t, onContact: (p, i, c) => contacts[0].push(c) });
+      const without = makeIntercept({ arenaId, script: viewOf(m.s, noBound, false), minions, t0: m.t, onContact: (p, i, c) => contacts[1].push(c) });
+      for (let k = 0; k < per[m.form]; k++) {
+        let x, y;
+        const r = rnd();
+        if (r < 0.35) { x = rnd() * WB_W; y = -0.6 * WB_H + rnd() * 1.6 * WB_H; }
+        else if (r < 0.7) {
+          // within 1 U of the box's edge, on either side of it
+          const side = Math.floor(rnd() * 4), d = (rnd() * 2 - 1) * U;
+          if (side < 2) { x = b[side] + d; y = b[2] - U + rnd() * (b[3] - b[2] + 2 * U); }
+          else { y = b[side] + d; x = b[0] - U + rnd() * (b[1] - b[0] + 2 * U); }
+        } else if (circles.length) {
+          const c = circles[Math.floor(rnd() * circles.length)], a = rnd() * 2 * Math.PI, d = rnd() * (c.r + U);
+          x = c.x + d * Math.cos(a); y = c.y + d * Math.sin(a);
+        } else { x = b[0] + rnd() * (b[1] - b[0]); y = b[2] + rnd() * (b[3] - b[2]); }
+        const out = x < b[0] || x > b[1] || y < b[2] || y > b[3];
+        const edge = Math.min(Math.abs(x - b[0]), Math.abs(x - b[1]), Math.abs(y - b[2]), Math.abs(y - b[3])) <= U;
+        const before = asked, got = withB(x, y, 0, null), skipped = asked === before, want = without(x, y, 0, null);
+        assert.equal(got, want, `${boss} ${m.key} t ${m.t} (${x}, ${y}): the interceptor's answer with the bound`);
+        assert.deepEqual(contacts[0], contacts[1], `${boss} ${m.key} t ${m.t} (${x}, ${y}): the contact with the bound`);
+        assert.equal(skipped, out, `${boss} ${m.key} t ${m.t} (${x}, ${y}): the test ${skipped ? 'skipped' : 'made'} for a point ${out ? 'outside' : 'inside'} the box ${JSON.stringify(b)}`);
+        if (contacts[1].length && contacts[1][0].kind === 'boss') q.hits++;
+        contacts[0].length = 0; contacts[1].length = 0;
+        q.n++; if (edge) q.edge++; if (skipped) q.skipped++;
+      }
+    }
+    for (const f of HS.FORMS) {
+      const q = tally[f];
+      assert.ok(q.n >= N, `${boss} ${f}: ${q.n} points (at least ${N})`);
+      assert.ok(q.edge >= 0.1 * q.n, `${boss} ${f}: ${q.edge} of ${q.n} points within 1 U of the box edge (at least one in ten)`);
+      assert.ok(q.skipped >= 0.2 * q.n, `${boss} ${f}: the bound skips ${q.skipped} of ${q.n} points (at least one in five)`);
+      assert.ok(q.hits >= 0.02 * q.n, `${boss} ${f}: ${q.hits} of ${q.n} points touch the boss (at least one in fifty)`);
+    }
+    assert.deepEqual([...seen.key].sort(), [...HS.BOUND_KEYS].sort(), `${boss}: the bound groups the fuzz reaches`);
+    assert.deepEqual([...seen.stage].sort(), [...stages].sort(), `${boss}: the damage stages the fuzz reaches`);
+    console.log(`  note -- ${boss}: ${HS.FORMS.map((f) => `${f} ${tally[f].n} points, ${(100 * tally[f].edge / tally[f].n).toFixed(0)}% within 1 U of the edge, ${(100 * tally[f].skipped / tally[f].n).toFixed(0)}% skipped, ${tally[f].hits} hits`).join('; ')}`);
+  }
+});
+
+// One art evaluation for poseAt and weakSpotAt (ruling C10-N32 (1); boss-script.js artAt, and the rig the Scorpion,
+// the Hydra and Stormwing place once an art pose): on one in four of the fuzz fights' moments, in time order on each
+// fight's one script, the pose (its bones read whole) and the weak spot, asked in either order and the pose again,
+// are those of separate evaluations, each on a script of its own made from the same records, nothing kept between
+// them. And on one in sixteen, after a record at or before the moment (a size step, an attack that moves the boss,
+// a phase, the merge, a damage stage: each a new pose generation), the same script's answers at the same moment are
+// a fresh script's with that record too, and most such records change them.
+t('poseAt and weakSpotAt share one art evaluation and answer as separate ones', () => {
+  const whole = (p) => ({ ...p, bones: p.bones });
+  const KINDS = ['size', 'atk', 'phase', 'mega', 'stage'];
+  for (const boss of HS.BOSS_IDS) {
+    const { stages, moments } = boundFuzz(boss);
+    const made = Object.fromEntries(KINDS.map((k) => [k, 0])), changed = { ...made };
+    let n = 0;
+    for (const [i, m] of moments.entries()) {
+      if (i % 4) continue;
+      const order = (i / 4) % 3, at = `${boss} t ${m.t} (${m.key}, stage ${m.stage})`;
+      let p, w;
+      if (order === 1) { w = weakSpotAt(m.s, m.t); p = whole(poseAt(m.s, m.t)); }
+      else { p = whole(poseAt(m.s, m.t)); w = weakSpotAt(m.s, m.t); }
+      if (order === 2) assert.deepEqual(whole(poseAt(m.s, m.t)), p, `${at}: the pose asked again`);
+      assert.deepEqual(p, whole(poseAt(scriptFrom(boss, m.recs), m.t)), `${at}: the pose, against a separate evaluation`);
+      assert.deepEqual(w, weakSpotAt(scriptFrom(boss, m.recs), m.t), `${at}: the weak spot, against a separate evaluation`);
+      n++;
+      if (i % 16) continue;
+      // a record at or before the moment, on a script that has just answered at it
+      const kind = KINDS[(i / 16) % KINDS.length], p0 = p.mega ? 'mega' : p.phase;
+      let rec = null;
+      if (kind === 'size') rec = { kind: 'size', size: p.size === 'L' ? 'M' : p.size === 'M' ? 'L' : 'M', at: m.t - 1 };
+      else if (kind === 'phase' && p0 !== 'mega' && p0 < 3) rec = { kind: 'phase', phase: p0 + 1, at: m.t - 9 };
+      else if (kind === 'mega' && p0 !== 'mega') rec = { kind: 'mega', at: m.t - 9 };
+      else if (kind === 'stage') rec = { kind: 'stage', stage: stages[(stages.indexOf(m.stage) + 1) % stages.length], at: m.t - 1 };
+      else if (kind === 'atk') {
+        // the fight's own attack nearest the moment that moves the boss, thrown again 0.4 s before it
+        let near = null;
+        for (const r of m.recs) if (r.kind === 'atk' && MOVES[r.a.weapon] === true && (!near || Math.abs(r.a.t0 - m.t) < Math.abs(near.t0 - m.t))) near = r.a;
+        const d = m.t - 400 - near.t0;
+        rec = { kind: 'atk', a: { ...near, id: 90000 + i, t0: near.t0 + d, markerAt: near.markerAt + d, impactAt: near.impactAt + d } };
+        delete rec.a.track; delete rec.a.lockAt;
+      }
+      if (!rec) continue;
+      const s2 = scriptFrom(boss, m.recs), q0 = whole(poseAt(s2, m.t)), v0 = weakSpotAt(s2, m.t), g0 = s2.records.gen;
+      applyRecord(s2, rec);
+      assert.equal(s2.records.gen, g0 + 1, `${at}: a ${kind} record's pose generation`);
+      let q1, v1;
+      if (i % 32) { q1 = whole(poseAt(s2, m.t)); v1 = weakSpotAt(s2, m.t); } else { v1 = weakSpotAt(s2, m.t); q1 = whole(poseAt(s2, m.t)); }
+      const recs = m.recs.concat([rec]);
+      assert.deepEqual(q1, whole(poseAt(scriptFrom(boss, recs), m.t)), `${at}: the pose after a ${kind} record, against a separate evaluation`);
+      assert.deepEqual(v1, weakSpotAt(scriptFrom(boss, recs), m.t), `${at}: the weak spot after a ${kind} record, against a separate evaluation`);
+      made[kind]++;
+      if (!isDeepStrictEqual(q0, q1) || !isDeepStrictEqual(v0, v1)) changed[kind]++;
+    }
+    for (const k of KINDS) assert.ok(made[k] >= 20 && changed[k] >= 0.5 * made[k], `${boss}: ${changed[k]} of ${made[k]} ${k} records change the answers at their moment (at least 20 records, half of them changing it)`);
+    console.log(`  note -- ${boss}: ${n} moments asked both ways; records at the moment ${KINDS.map((k) => `${k} ${changed[k]} of ${made[k]} changing it`).join(', ')}`);
+  }
 });
 
 if (failed) { console.error(`${failed} FAILED`); process.exit(1); }

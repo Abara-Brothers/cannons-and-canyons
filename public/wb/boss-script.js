@@ -615,6 +615,9 @@ export function createScript({ bossId, seed, openAt }, records = null) {
     records: { phases: [], size: [], attacks: [], megaAt: null, end: null, stages: [], gen: 0 },
   };
   applied.set(script, 0);
+  // script.boundKey(tMs) is boundKey(script, tMs) (below), not enumerable, so the script's fields stay these:
+  // the shot test reads it from the script it is handed (public/wb/shot-state.js imports no boss script)
+  Object.defineProperty(script, 'boundKey', { value: (tMs) => boundKey(script, tMs) });
   if (records) {
     // A snap's FightRecords, applied again as the fight applied them, in time
     // order (a tracking attack's lock after its first record: a stable sort).
@@ -701,7 +704,42 @@ export function artPoseAt(script, tMs) {
 const stageAt = (script, t) => { const s = latest(script.records.stages, t); return s ? s.stage : stageOf(script.bossId, 1); };
 export function poseAt(script, tMs) {
   const t = frozen(script, tMs);
-  return poseOfArt(script.bossId, artPoseAt(script, tMs), sizeAt(script, t), stageAt(script, t));
+  return poseOfArt(script.bossId, artAt(script, tMs), sizeAt(script, t), stageAt(script, t));
+}
+// The art pose poseAt and weakSpotAt read at tMs: one evaluation for both (ruling C10-N13 section 6 S23 (4),
+// C10-N32 (1)). The shot test asks a point's pose and then its weak spot at the same moment, and the art is
+// the costly half of each, so the script keeps the last moment's art pose, with the records it was made from
+// (how many it had read), and answers the next ask from it only at that same moment and with those same
+// records; any other moment, or a record read since, evaluates afresh. It is the script's own: nothing may
+// change it (artPoseAt gives a caller a fresh one to keep).
+const ART = new WeakMap();       // script -> {n, tMs, a}
+export function artAt(script, tMs) {
+  const n = applied.get(script), last = ART.get(script);
+  if (last && last.n === n && last.tMs === tMs) return last.a;
+  const a = artPoseAt(script, tMs);
+  ART.set(script, { n, tMs, a });
+  return a;
+}
+// A boss whose derive and weak place the same rig from an art pose places it once per art pose
+// (C10-N32 (1)): perArt(f)(a) is f(a), kept for that art pose object, which nothing changes once made
+// (artAt's above, and a caller's own from artPoseAt), and f reads nothing else. Its answer is read,
+// never changed. Only the art pose's own fields feed it, so every stage of that pose places the same rig.
+const perArt = (f) => {
+  const kept = new WeakMap();
+  return (a) => {
+    if (!kept.has(a)) kept.set(a, f(a));
+    return kept.get(a);
+  };
+};
+// The group of the shot test's bound at tMs (ruling C10-N32 (1); hit-volumes.js HIT[bossId].bound): 'mega' in
+// the mega form, else the fight's size and phase, 'S1' to 'L3', read from the records alone (as poseAt reads
+// them, the end freezing them), never from the art, so the shot test can pass over a point far from the boss
+// before it evaluates a pose (it asks each script's own script.boundKey, createScript's). null for anything
+// createScript did not make, or a time that is not a number.
+export function boundKey(script, tMs) {
+  if (!script || !applied.has(script) || !finite(tMs)) return null;
+  const t = frozen(script, tMs);
+  return megaAt(script, t) ? 'mega' : sizeAt(script, t) + phaseAt(script, t);
 }
 // The pose of an art pose a at the fight's size and damage stage: what poseAt
 // answers, for tools/worldboss/hitshapes.mjs, which draws each pose at every
@@ -752,7 +790,7 @@ function lazyBones(pose, parts, build) {
 }
 
 export function weakSpotAt(script, tMs) {
-  return IMPL[script.bossId].weak(artPoseAt(script, tMs));
+  return IMPL[script.bossId].weak(artAt(script, tMs));
 }
 
 // ---- the plan's framework, shared by every boss ---------------------------------------------
@@ -2225,7 +2263,7 @@ IMPL.scorpion = (() => {
     out.rootAt = (tt) => { const g = Math.min(ctx.startAt + tt * 1000, ctx.endAt); return copyRoot(evalRun(ctx, runAt(ctx.runs, g), g).r); };
     return out;
   }
-  const rigOf = (a) => rig(a.mega ? Object.assign({}, a, { megaScale: 2, split: 1 }) : a, CAM);
+  const rigOf = perArt((a) => rig(a.mega ? Object.assign({}, a, { megaScale: 2, split: 1 }) : a, CAM));
   // The bones (ruling C10-N13 6, C10b commit 2; BONES.scorpion), each the frame the module's buildRig queues the
   // piece in: body B; body_plate0-2 the back plates' frames (plate 0 turned on its hinge while it opens),
   // body_plate2half the torn outer half of plate 2 hanging on its hinge (the base form's stage 2; its swing a
@@ -3027,11 +3065,11 @@ IMPL.hydra = (() => {
     return out;
   }
   // the pose at the world frame and the fight's size, its parts in the C9/C10 frames (the header)
-  function placed(a) {
+  const placed = perArt((a) => {
     const mega = !!a.mega, CF = mega ? OVER : HYDRA;
     const P = sized(a.pose, mega ? 1 : SIZE_MUL[a.size] / SIZE_MUL.M);
     return { mega, P, R: rig(P, CF), idx: mega ? MEGA_HEADS : HEADS };
-  }
+  });
   function derive(a, stage) {
     const { mega, P, R, idx } = placed(a), C = R.C, B = bonesOf(a, stage, P === a.pose ? R : null);
     const c = pj(C, R.collar[0], R.collar[1], R.collar[2]), up = pj(C, R.collar[0], R.collar[1] + 1, R.collar[2]);
@@ -3809,11 +3847,11 @@ IMPL.stormwing = (() => {
     s.size = size || a.size;
     return s;
   }
-  function placed(a) {
+  const placed = perArt((a) => {
     const s = worldS(a), R = rig(s), C = bossCam(R, s);
     const zf = C.dir(dr3(R.Mb3, [0, 0, 1]))[2];
     return { s, R, C, zf, sgn: zf >= 0 ? 1 : -1 };
-  }
+  });
   function derive(a, stage) {
     const { s, R, C, sgn } = placed(a), depth = s.scale || 1;
     const frame = (j, b) => { const p = C.P(j), q = C.P(b); return { x01: p.x / FW, y01: p.y / FH, rot: Math.atan2(q.y - p.y, q.x - p.x), scale: p.s * depth }; };
