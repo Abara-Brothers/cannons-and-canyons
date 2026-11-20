@@ -446,8 +446,10 @@ t("Low: a split's bomblets are drawn only from where the server opened its shell
 
 // The fuzz fights of the shot test's bound and the shared art evaluation (ruling C10-N32 (1)), fights none of the
 // bound was measured on (seeds 4001 on; hitshapes.mjs measures on FUZZ_SEEDS, REACH_SEEDS and BOUND_SEEDS): the fuzz
-// fights, each phase's merge at each size, a rebuilt fight's phases 2 and 3 at once, and a damage stage record every
-// 7 s. { stages, moments: [{ s, recs, t, form, key, stage }], count: moments a form }, made once a boss.
+// fights and each phase's merge at each size, in the frame and as lane fights (ruling C10-N33 (5): hitshapes
+// BOUND_LANE of their thrown attacks at tanks out in the extension lanes, as the server throws them), a rebuilt
+// fight's phases 2 and 3 at once, and a damage stage record every 7 s. { stages, moments: [{ s, recs, t, form, key,
+// stage, fight }], count: moments a form, lanes: hitshapes laneShare of the fights }, made once a boss.
 const OPEN_F = 1000000, START_F = OPEN_F + ENTRANCE_MS, FUZZ = new Map();
 const atOf = (r) => (r.kind === 'atk' ? r.a.t0 : r.at);
 const inOrder = (recs) => recs.map((r, i) => [r, i]).sort((p, q) => atOf(p[0]) - atOf(q[0]) || p[1] - q[1]).map((p) => p[0]);
@@ -455,25 +457,28 @@ const scriptFrom = (boss, recs) => { const s = createScript({ bossId: boss, seed
 function boundFuzz(boss) {
   if (FUZZ.has(boss)) return FUZZ.get(boss);
   const stages = [...new Set([1, ...HS.STAGE_HP].map((hp) => stageOf(boss, hp)))];
-  const fights = [HS.fuzzRecords(boss, 4001), HS.fuzzRecords(boss, 4002)];
-  for (const size of HS.SIZES) for (const k of [1, 2, 3]) fights.push(HS.boundRecords(boss, 4100 + 3 * HS.SIZES.indexOf(size) + k, size, k));
+  const fights = [4001, 4002, 4011, 4012].map((sd) => ({ ...HS.fuzzRecords(boss, sd, sd > 4010), fight: `${sd > 4010 ? 'lane fuzz' : 'fuzz'} ${sd}` }));
+  for (const lane of [false, true]) for (const size of HS.SIZES) for (const k of [1, 2, 3]) {
+    const sd = (lane ? 4200 : 4100) + 3 * HS.SIZES.indexOf(size) + k;
+    fights.push({ ...HS.boundRecords(boss, sd, size, k, lane), fight: `${lane ? 'lane' : 'bound'} ${sd} ${size}${k}` });
+  }
   {
     // a rebuilt fight (fight.js's rebuild): phases 2 and 3 at once, where the fuzz has phase 3, nothing thrown before
     const { recs, end } = HS.fuzzRecords(boss, 4003), p3 = recs.find((r) => r.kind === 'phase' && r.phase === 3).at;
-    fights.push({ recs: [{ kind: 'size', size: 'L', at: OPEN_F }, { kind: 'phase', phase: 2, at: p3 }, { kind: 'phase', phase: 3, at: p3 }, ...recs.filter((r) => r.kind !== 'size' && r.kind !== 'phase' && atOf(r) > p3)], end });
+    fights.push({ recs: [{ kind: 'size', size: 'L', at: OPEN_F }, { kind: 'phase', phase: 2, at: p3 }, { kind: 'phase', phase: 3, at: p3 }, ...recs.filter((r) => r.kind !== 'size' && r.kind !== 'phase' && atOf(r) > p3)], end, fight: 'rebuilt 4003' });
   }
-  const moments = [], count = { S: 0, M: 0, L: 0, mega: 0 };
+  const moments = [], count = { S: 0, M: 0, L: 0, mega: 0 }, lanes = HS.laneShare(fights.map((f) => f.recs));
   for (const [n, f] of fights.entries()) {
     const more = f.recs.slice();
     for (let tm = START_F + 3500 + 1000 * n, j = n; tm < f.end; tm += 7000, j++) more.push({ kind: 'stage', stage: stages[j % stages.length], at: tm });
     const recs = inOrder(more), s = scriptFrom(boss, recs);
     for (let tm = START_F + 41 + 17 * n; tm < f.end; tm += 173) {
       const p = poseAt(s, tm), form = p.mega ? 'mega' : p.size;
-      moments.push({ s, recs, t: tm, form, key: boundKey(s, tm), stage: p.stage });
+      moments.push({ s, recs, t: tm, form, key: boundKey(s, tm), stage: p.stage, fight: f.fight });
       count[form]++;
     }
   }
-  const out = { stages, moments, count };
+  const out = { stages, moments, count, lanes };
   FUZZ.set(boss, out);
   return out;
 }
@@ -481,8 +486,9 @@ function boundFuzz(boss) {
 // The shot test's bound (ruling C10-N32 (1); shot-state.js outsideBound, hit-volumes.js HIT[boss].bound): on the
 // fuzz fights the interceptor's answer with the bound is its answer without it, point for point, the contact it
 // reports too. At least 10^5 points a boss form, every bound group and damage stage among them, one in ten or more
-// within 1 U of the group's box edge, some inside the boss. The test is skipped exactly for the points outside the
-// box (no pose is asked for), and for a good share of them; a minion and the roof gaps answer the same either way.
+// within 1 U of the group's box edge, some inside the boss, and a quarter or more of the fights' thrown attacks out in
+// the extension lanes. The test is skipped exactly for the points outside the box (no pose is asked for), and for a
+// good share of them; a minion and the roof gaps answer the same either way.
 t('the shot test\'s bound changes no interceptor answer', () => {
   const U = HS.U, N = 100000;
   let seed = 11;
@@ -491,7 +497,8 @@ t('the shot test\'s bound changes no interceptor answer', () => {
     seed = 11 + 997 * HS.BOSS_IDS.indexOf(boss);
     const forms = HIT[boss], bound = forms.bound;
     assert.ok(bound && HS.BOUND_KEYS.every((k) => Array.isArray(bound[k])), `${boss}: hit-volumes.js has no bound for every group`);
-    const { stages, moments, count } = boundFuzz(boss);
+    const { stages, moments, count, lanes } = boundFuzz(boss);
+    assert.ok(lanes.lane >= HS.BOUND_LANE_MIN * lanes.thrown, `${boss}: the fuzz fights throw ${lanes.lane} of their ${lanes.thrown} thrown attacks at the extension lanes (at least ${HS.BOUND_LANE_MIN})`);
     // the interceptor two ways: the server's view, and the same view with the volumes' bound taken out
     const noBound = { [boss]: Object.fromEntries(Object.entries(forms).filter(([k]) => k !== 'bound')) };
     const arenaId = BOSSES[boss].arena;
@@ -543,7 +550,7 @@ t('the shot test\'s bound changes no interceptor answer', () => {
     }
     assert.deepEqual([...seen.key].sort(), [...HS.BOUND_KEYS].sort(), `${boss}: the bound groups the fuzz reaches`);
     assert.deepEqual([...seen.stage].sort(), [...stages].sort(), `${boss}: the damage stages the fuzz reaches`);
-    console.log(`  note -- ${boss}: ${HS.FORMS.map((f) => `${f} ${tally[f].n} points, ${(100 * tally[f].edge / tally[f].n).toFixed(0)}% within 1 U of the edge, ${(100 * tally[f].skipped / tally[f].n).toFixed(0)}% skipped, ${tally[f].hits} hits`).join('; ')}`);
+    console.log(`  note -- ${boss}: ${lanes.lane} of ${lanes.thrown} thrown attacks out in the lanes; ${HS.FORMS.map((f) => `${f} ${tally[f].n} points, ${(100 * tally[f].edge / tally[f].n).toFixed(0)}% within 1 U of the edge, ${(100 * tally[f].skipped / tally[f].n).toFixed(0)}% skipped, ${tally[f].hits} hits`).join('; ')}`);
   }
 });
 
@@ -583,6 +590,7 @@ t('poseAt and weakSpotAt share one art evaluation and answer as separate ones', 
         // the fight's own attack nearest the moment that moves the boss, thrown again 0.4 s before it
         let near = null;
         for (const r of m.recs) if (r.kind === 'atk' && MOVES[r.a.weapon] === true && (!near || Math.abs(r.a.t0 - m.t) < Math.abs(near.t0 - m.t))) near = r.a;
+        assert.ok(near, `${at}, fight ${m.fight}: no attack of the fight moves the boss, so there is no attack record to throw at the moment`);
         const d = m.t - 400 - near.t0;
         rec = { kind: 'atk', a: { ...near, id: 90000 + i, t0: near.t0 + d, markerAt: near.markerAt + d, impactAt: near.impactAt + d } };
         delete rec.a.track; delete rec.a.lockAt;

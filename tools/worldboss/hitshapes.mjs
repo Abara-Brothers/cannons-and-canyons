@@ -56,8 +56,9 @@
 //   6. The reach bounds (ruling C10-N19 (2)): how far any circle reaches from the body point and from each
 //      part's joint, over every sample and a wider fuzz, with a margin (REACH_* below; reachOf).
 //   6b. The shot test's bound (ruling C10-N32 (1)): a box per group of the boss script's boundKey round every
-//      circle and the weak spot of every moment this run draws and of the bound's own fights, with a margin,
-//      proved on every one of those moments (BOUND_* below; boundOf, boundProof): a moment outside it fails the run.
+//      circle and the weak spot of every moment this run draws and of the bound's own fights (thrown attacks at
+//      the extension lanes among them, ruling C10-N33 (5)), with a margin, proved on every one of those moments
+//      (BOUND_* below; boundOf, boundProof): a moment outside it fails the run.
 //   7. The cost, a shell point tested from scratch (timing): a near miss over NEAR_US (the Hydra's,
 //      Stormwing's and the Warden's over 35; between, nearLine names the fallback) or bossCirclesAt over PLACE_US at the largest placement fails the run: its slowest round mean in
 //      this tool, and the p99 of its single calls in a fresh node process (rulings C10-N20 (1), C10-N21 (1);
@@ -75,7 +76,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import * as SCRIPT from '../../public/wb/boss-script.js';
 import { placeSpheres, bossCirclesAt, hitBoss } from '../../public/wb/shot-state.js';
-import { ENTRANCE_MS, MERGE_MS, TRANSITION_MS, WB_FX, WB_FW, WB_H } from '../../public/wb/wb-const.js';
+import { ENTRANCE_MS, MERGE_MS, TRANSITION_MS, WB_FX, WB_FW, WB_H, WB_W } from '../../public/wb/wb-const.js';
 import { WEAPONS, BOSSES as SB } from '../../server/worldboss/bosses.js';
 import { ROOT, startServer, openChrome, artHarness } from '../../test/fixtures/wb-page.mjs';
 
@@ -117,14 +118,27 @@ export const SIZES = ['S', 'M', 'L'], FORMS = ['S', 'M', 'L', 'mega'];
 // hitBoss answers a point outside it with no contact before it builds a pose. Measured (boundOf) over every
 // sample, REACH_SEEDS more fights sampled every REACH_STEP ms, and the bound fights (boundRecords: each of
 // BOUND_SEEDS at each size held through the fight, the merge in each phase, the phases still to come played in the
-// mega form) sampled every BOUND_STEP ms. A phase's group then takes in every earlier phase's (its move starts
+// mega form) sampled every BOUND_STEP ms, each of these fights once in the frame and once as a lane fight (ruling
+// C10-N33 (5); fuzzRecords: BOUND_LANE of its thrown attacks thrown at tanks out in the extension lanes, as the
+// server throws them); at least BOUND_LANE_MIN of all these fights' thrown attacks lay a marker out in the lanes
+// (laneShare; the run fails otherwise). A phase's group then takes in every earlier phase's (its move starts
 // wherever the last phase left the boss, whenever the bar crosses, and a rebuild writes phases 2 and 3 at one
-// moment), and each side is widened by BOUND_PAD tank heights, rounded out to whole world units. boundProof
-// holds every sample inside the bound as written (the run fails otherwise). The pad is several times the most a
-// fuzz of other fights goes past a box sampled this way (task S23b's report), and test/wb_shells.mjs proves on
-// yet other fights that the shot test's answers with the bound are its answers without it.
+// moment), and each side is widened by BOUND_PAD tank heights, rounded out to whole world units. boundProof holds
+// every sample inside the bound as written (the run fails otherwise), and test/wb_shells.mjs proves on yet other
+// fights, the lanes' among them, that the shot test's answers with the bound are its answers without it.
+// Why BOUND_PAD is 2 tank heights (883 world units): it holds the most a moment of fights the bound was not
+// measured on goes past the box measured this way, many times over (task S23c, on the bound as now written, to
+// within the unit the box is rounded out):
+// - Other fights (118 a boss: wb_shells' 22 fuzz and merge fights and 96 fresh ones, seeds 7001 on, in the frame
+//   and as lane fights, every 50 ms; 279,891 to 297,776 moments a boss): the most past the measured box is
+//   Cratermaw 20, the Scorpion 27, the Hydra 16, Stormwing 6 and the Warden 7 world units, so the pad's headroom
+//   is 863, 857, 867, 877 and 876 of its 883.
+// - A kind of record the box was not measured on at all (the lane fights against task S23b's bound, measured
+//   without them): the most past is Cratermaw 62, the Scorpion 216, the Hydra 73, Stormwing 14 and the Warden 5,
+//   so even then the headroom is 821, 667, 810, 869 and 878.
 export const BOUND_KEYS = [...SIZES.flatMap((s) => [s + 1, s + 2, s + 3]), 'mega'];
 export const BOUND_SEEDS = Array.from({ length: 24 }, (_, i) => 2001 + i), BOUND_STEP = 100, BOUND_PAD = 2;
+export const BOUND_LANE = 3 / 4, BOUND_LANE_MIN = 1 / 4;
 // the measuring canvas: SC world units a pixel, the pose's ground point at (GX, GY); 1,000 px wide for the
 // Hydra's Cable Run, whose body slides along the cable up to 400 px from its ground point at size L (ruling
 // C10-N17 (3): an integer shift of every other boss's canvas, so their volumes stay byte for byte)
@@ -211,13 +225,24 @@ const scriptOf = (boss, recs) => { const s = SCRIPT.createScript({ bossId: boss,
 // mulberry32: a seeded stream, so the fuzz is the same fight every run
 const rngOf = (seed) => () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 // one server-shaped fight: S, then the phases 1-3 with their weapons, M and L on the way, the merge
-// and the mega weapons; each attack's markers as attacks.js markersFor lays them
-export function fuzzRecords(boss, seed) {
+// and the mega weapons; each attack's markers as attacks.js markersFor lays them. With lane (the bound's lane
+// fights), BOUND_LANE of the thrown attacks that lay a marker at a tank's x (every weapon but the body attacks
+// and Chain Lightning, whose marker names its tank; three in every four, in turn) are thrown as the server
+// throws at tanks out in the extension lanes: attacks.js lays a thrown weapon's markers at each target's own x
+// and never keeps them to the frame (only a body attack's, intoFrame), and its tracking lock where each tank
+// then stands. Such an attack takes 1 to 5 tanks (targetsPerAttack's most), any of them first: one at least,
+// and each other as the stream turns, out in the extensions anywhere a tank can stand (the world, 0 to WB_W:
+// the arenas' lanes run 600 to 49,200 and their drivable bands 360 to 49,440), the others in the frame; a
+// weapon with no marker of its own (Regolith Spit) lays the tanks in the frame and those out there as a record
+// each, as attacks.js thrown does. With no lane the fight is the one it always was, draw for draw (the
+// volumes' and the reach bounds' fights).
+export function fuzzRecords(boss, seed, lane = false) {
   const R = rngOf(seed), B = SB[boss], out = [];
-  let t = START + 1500, id = 0;
+  let t = START + 1500, id = 0, thrown = 0;
   const pick = (list) => { let r = R() * list.reduce((s, w) => s + w.weight, 0); for (const w of list) { r -= w.weight; if (r <= 0) return w.w; } return list[list.length - 1].w; };
-  const mark = (w, x01) => {
-    const W = WEAPONS[w], x = X(x01);
+  const mark = (w, x01) => markX(w, X(x01));
+  const markX = (w, x) => {
+    const W = WEAPONS[w];
     if (W.marker === 'strip') return [{ k: 'strip', x0: x - W.len / 2, x1: x + W.len / 2 }];
     if (W.marker === 'beam') return [{ k: 'beam', x, w: W.w }];
     if (W.marker === 'line') {
@@ -233,8 +258,34 @@ export function fuzzRecords(boss, seed) {
     const n = W.count ? W.count[0] : 1;
     return Array.from({ length: n }, (_, i) => ({ k: 'circle', x: x + (i ? Math.round((R() * 2 - 1) * 1.5 * W.r) : 0), r: W.r }));
   };
+  // out in an extension: left of the frame or right of it, anywhere in the world
+  const laneX = () => (R() < 0.5 ? R() * WB_FX : WB_FX + WB_FW + R() * (WB_W - WB_FX - WB_FW));
+  const inFrame = (x) => x >= WB_FX && x <= WB_FX + WB_FW;
+  const laneAtk = (w) => {
+    const W = WEAPONS[w], n = 1 + Math.floor(R() * 5), far = Math.floor(R() * n);
+    const tanks = Array.from({ length: n }, (_, i) => ({ h: 'a' + String.fromCharCode(97 + i), x: i === far || R() < 0.5 ? laneX() : X(0.04 + R() * 0.92) }));
+    const sets = W.show === false ? [tanks.filter((tk) => inFrame(tk.x)), tanks.filter((tk) => !inFrame(tk.x))].filter((g) => g.length) : [tanks];
+    let end = t;
+    for (const g of sets) {
+      const a = { id: ++id, weapon: w, t0: t, markerAt: t, impactAt: t + W.leadMs, markers: g.flatMap((tk) => markX(w, tk.x)), seed: 1 + Math.floor(R() * 1e6), targets: g.map((tk) => tk.h) };
+      out.push({ kind: 'atk', a });
+      if (W.track) {
+        const lockAt = t + W.track.followMs;
+        a.track = g.map((tk) => ({ h: tk.h, lockAt }));
+        // each tank where it then stands, a short drive from where it was
+        out.push({ kind: 'atk', a: { ...a, lockAt, markers: g.flatMap((tk) => markX(w, Math.min(WB_W, Math.max(0, tk.x + (R() - 0.5) * 0.1 * WB_FW)))) } });
+      }
+      end = Math.max(end, a.impactAt);
+    }
+    t = end + 2500 + Math.floor(R() * 6000);
+  };
   const atk = (w) => {
-    const W = WEAPONS[w], x01 = 0.04 + R() * 0.92, a = { id: ++id, weapon: w, t0: t, markerAt: t, impactAt: t + W.leadMs, markers: mark(w, x01), seed: 1 + Math.floor(R() * 1e6), targets: ['aa'] };
+    const W = WEAPONS[w];
+    if (lane && !W.body && W.marker !== 'chain') {
+      const n = thrown++;
+      if (Math.floor((n + 1) * BOUND_LANE) > Math.floor(n * BOUND_LANE)) { laneAtk(w); return; }
+    }
+    const x01 = 0.04 + R() * 0.92, a = { id: ++id, weapon: w, t0: t, markerAt: t, impactAt: t + W.leadMs, markers: mark(w, x01), seed: 1 + Math.floor(R() * 1e6), targets: ['aa'] };
     out.push({ kind: 'atk', a });
     if (W.track) {
       const lockAt = t + W.track.followMs;
@@ -1337,7 +1388,7 @@ export async function generateBoss(cdp, boss, { log = () => {} } = {}) {
   const bd = boundOf(boss, vols, moments), bp = boundProof(boss, bd.bound, bd.ext);
   if (bp.length) throw new Error(`${boss}: the shot test's bound does not hold every moment (ruling C10-N32 (1)):\n  ${bp.join('\n  ')}`);
   vols.bound = bd.bound;
-  info.bound = { raw: bd.raw, poses: bd.poses };
+  info.bound = { raw: bd.raw, poses: bd.poses, share: bd.share };
   const placedMax = Math.max(m.maxPlaced, rc.largest.n);
   if (placedMax > MAX_PLACED) info.floors.fails.push(`${boss}: a placement gives ${placedMax} circles (at most ${MAX_PLACED}, ruling C10-N19 (1))`);
   info.ms = Date.now() - t0;
@@ -1382,10 +1433,11 @@ export function reachOf(boss, vols, out) {
 // One bound fight: fuzzRecords(boss, seed) at one size from start to end (its size records taken out), with the
 // merge in phase k: for k 1 or 2, 1.5 s before phase k + 1's record, the mega weapons moved with it and the phases
 // still to come played in the mega form (9 s apart, from 9 s after the merge, turned by the seed); for k 3, where
-// the fuzz has it. { recs, end }, as fuzzRecords answers.
-export function boundRecords(boss, seed, size, k) {
+// the fuzz has it. With lane, the fight is fuzzRecords' lane fight (thrown attacks at the extension lanes).
+// { recs, end }, as fuzzRecords answers.
+export function boundRecords(boss, seed, size, k, lane = false) {
   if (!SIZES.includes(size) || ![1, 2, 3].includes(k)) throw new RangeError(`hitshapes boundRecords: a size S, M or L and a phase 1-3, not ${size}, ${k}`);
-  const { recs, end } = fuzzRecords(boss, seed);
+  const { recs, end } = fuzzRecords(boss, seed, lane);
   const at = (r) => (r.kind === 'atk' ? r.a.t0 : r.at);
   const iM = recs.findIndex((r) => r.kind === 'mega'), m0 = recs[iM].at;
   const M = k === 3 ? m0 : recs.find((r) => r.kind === 'phase' && r.phase === k + 1).at - 1500, sh = M - m0;
@@ -1422,26 +1474,49 @@ function extentOf(boss, HIT, s, t, stages) {
   }
   return e ? [key, e] : null;
 }
+// The thrown attacks of some fights' records that lay a marker at a tank's x (lane-able: neither a body attack
+// nor Chain Lightning), each once (a tracking lock is the same attack), and those of them with a marker out in
+// an extension (a circle's or a beam's x, or a strip's or a line's middle, outside the frame): { thrown, lane }.
+export function laneShare(fights) {
+  const q = { thrown: 0, lane: 0 };
+  for (const recs of fights) {
+    const seen = new Set();
+    for (const r of recs) {
+      if (r.kind !== 'atk') continue;
+      const W = WEAPONS[r.a.weapon];
+      if (W.body || W.marker === 'chain' || seen.has(r.a.id)) continue;
+      seen.add(r.a.id);
+      q.thrown++;
+      if (r.a.markers.some((m) => { const x = m.x !== undefined ? m.x : (m.x0 + m.x1) / 2; return x < WB_FX || x > WB_FX + WB_FW; })) q.lane++;
+    }
+  }
+  return q;
+}
 // Every moment's box, packed five numbers a moment (the key's index in BOUND_KEYS, x0, x1, y0, y1): over the
 // moments given ({s, t}: the run's samples, densified frames and weak-spot checks) and, with fights, the
-// REACH_SEEDS and bound fights too.
-function extents(boss, HIT, moments, fights) {
-  const stages = stagesAll(boss), ext = [];
+// REACH_SEEDS fights and the bound fights, each of them both ways (in the frame and as a lane fight), too; their
+// laneShare into share, when given.
+function extents(boss, HIT, moments, fights, share = null) {
+  const stages = stagesAll(boss), ext = [], all = [];
   const take = (s, t) => { const r = extentOf(boss, HIT, s, t, stages); if (r) ext.push(BOUND_KEYS.indexOf(r[0]), ...r[1]); };
   for (const m of moments) take(m.s, m.t);
   if (fights) {
-    for (const seed of REACH_SEEDS) { const { recs, end } = fuzzRecords(boss, seed), s = scriptOf(boss, recs); for (let t = START + 7; t < end; t += REACH_STEP) take(s, t); }
-    for (const seed of BOUND_SEEDS) for (const size of SIZES) for (const k of [1, 2, 3]) {
-      const { recs, end } = boundRecords(boss, seed, size, k), s = scriptOf(boss, recs);
+    for (const lane of [false, true]) for (const seed of REACH_SEEDS) { const { recs, end } = fuzzRecords(boss, seed, lane), s = scriptOf(boss, recs); all.push(recs); for (let t = START + 7; t < end; t += REACH_STEP) take(s, t); }
+    for (const lane of [false, true]) for (const seed of BOUND_SEEDS) for (const size of SIZES) for (const k of [1, 2, 3]) {
+      const { recs, end } = boundRecords(boss, seed, size, k, lane), s = scriptOf(boss, recs);
+      all.push(recs);
       for (let t = START + 3; t < end; t += BOUND_STEP) take(s, t);
     }
   }
+  if (share) Object.assign(share, laneShare(all));
   return ext;
 }
 // The bound of a boss's volumes: { bound: {key: [x0, x1, y0, y1]} (as written), raw: {key: box} (each group's
-// own, as measured), poses (the moments measured), ext (extents' packing, for boundProof) }.
+// own, as measured), poses (the moments measured), ext (extents' packing, for boundProof), share (laneShare of
+// its fights) }. Fewer than BOUND_LANE_MIN of the fights' thrown attacks out in the lanes fails the run.
 export function boundOf(boss, vols, moments) {
-  const ext = extents(boss, { [boss]: vols }, moments, true);
+  const share = {}, ext = extents(boss, { [boss]: vols }, moments, true, share);
+  if (!(share.lane >= BOUND_LANE_MIN * share.thrown)) throw new Error(`hitshapes ${boss}: the bound's fights throw ${share.lane} of their ${share.thrown} thrown attacks at the extension lanes (at least ${BOUND_LANE_MIN}, ruling C10-N33 (5))`);
   const raw = Object.fromEntries(BOUND_KEYS.map((k) => [k, [Infinity, -Infinity, Infinity, -Infinity]]));
   const into = (b, o) => { b[0] = Math.min(b[0], o[0]); b[1] = Math.max(b[1], o[1]); b[2] = Math.min(b[2], o[2]); b[3] = Math.max(b[3], o[3]); };
   for (let i = 0; i < ext.length; i += 5) into(raw[BOUND_KEYS[ext[i]]], ext.slice(i + 1, i + 5));
@@ -1452,7 +1527,7 @@ export function boundOf(boss, vols, moments) {
     if (key !== 'mega') for (let q = 1; q < Number(key[1]); q++) into(b, raw[key[0] + q]);   // every earlier phase's
     bound[key] = [Math.floor(b[0] - pad), Math.ceil(b[1] + pad), Math.floor(b[2] - pad), Math.ceil(b[3] + pad)];
   }
-  return { bound, raw, poses: ext.length / 5, ext };
+  return { bound, raw, poses: ext.length / 5, ext, share };
 }
 // The proof: the bound is a box of whole world units for each of BOUND_KEYS, and every moment of ext lies inside
 // its group's. [] when it holds, else what does not (at most 8 lines).
@@ -1485,7 +1560,7 @@ export const boundCheck = (boss, HIT, moments) => boundProof(boss, HIT[boss].bou
 export function timing(boss, HIT, largest = null) {
   const { recs, end } = fuzzRecords(boss, FUZZ_SEEDS[0]), s = scriptOf(boss, recs);
   const script = { bossId: boss, s, poseAt: SCRIPT.poseAt, weakSpotAt: SCRIPT.weakSpotAt, HIT };
-  const pts = { far: [], near: [], hit: [], out: [] }, ts = [];
+  const pts = { far: [], near: [], hit: [], out: [], room: [] }, ts = [];
   for (let t = START; t < end && ts.length < 60; t += 397) {
     const pose = SCRIPT.poseAt(s, t);
     if (!pose.mega || pose.hidden) continue;
@@ -1494,7 +1569,23 @@ export function timing(boss, HIT, largest = null) {
     ts.push(t);
     const c = cs[Math.floor(cs.length / 2)];
     pts.hit.push([t, c.x, c.y]);
-    pts.far.push([t, WB_FX + (c.x - WB_FX < WB_FW / 2 ? WB_FW - 200 : 200), 200]);
+    // a far miss: a point inside the shot test's bound (ruling C10-N32 (1)), so it is tested in full as C10-N13 A2
+    // times it, as far from every circle and the weak spot's as a 9 x 9 grid of the group's box finds; with no
+    // bound, the far side of the frame
+    const bd = HIT[boss].bound && HIT[boss].bound[SCRIPT.boundKey(s, t)];
+    if (bd) {
+      const w = SCRIPT.weakSpotAt(s, t), round = cs.concat([{ x: X(w.x01), y: w.y01 * WB_H, r: w.r01 * WB_H }]);
+      let best = null, gap = -Infinity;
+      for (let i = 0; i < 9; i++) for (let j = 0; j < 9; j++) {
+        const x = bd[0] + ((i + 0.5) * (bd[1] - bd[0])) / 9, y = bd[2] + ((j + 0.5) * (bd[3] - bd[2])) / 9;
+        let d = Infinity;
+        for (const q of round) d = Math.min(d, Math.hypot(x - q.x, y - q.y) - q.r);
+        if (d > gap) { gap = d; best = [t, x, y]; }
+      }
+      if (!(gap > 0) || hitBoss(script, best[1], best[2], t)) throw new Error(`hitshapes ${boss} timing: no far miss inside the bound at ${t} (the most room ${gap.toFixed(0)} world units)`);
+      pts.far.push(best);
+      pts.room.push(gap);
+    } else pts.far.push([t, WB_FX + (c.x - WB_FX < WB_FW / 2 ? WB_FW - 200 : 200), 200]);
     // just outside the boss: out from the body's first circle through c, until a miss
     let ux = c.x - cs[0].x, uy = c.y - cs[0].y, d = c.r + 20;
     const L = Math.hypot(ux, uy) || 1;
@@ -1502,8 +1593,8 @@ export function timing(boss, HIT, largest = null) {
     if (L === 1 && ux === 0 && uy === 0) ux = 1;
     while (hitBoss(script, c.x + ux * d, c.y + uy * d, t) && d < 8000) d += 20;
     pts.near.push([t, c.x + ux * d, c.y + uy * d]);
-    // a point the shot test's bound answers (ruling C10-N32 (1)): left of the group's box, at its top
-    const bd = HIT[boss].bound && HIT[boss].bound[SCRIPT.boundKey(s, t)];
+    // a point the shot test's bound answers (ruling C10-N32 (1)): left of the group's box, at its top; the bound's
+    // own cost is this field's alone
     if (bd) pts.out.push([t, bd[0] - 100, bd[2] + 100]);
   }
   // each point's mean over 200 calls after 50 to warm up: [median, slowest] over the points. Each call is from
@@ -1544,6 +1635,7 @@ export function timing(boss, HIT, largest = null) {
     poseAt: med((t) => SCRIPT.poseAt(s, t), ts.map((t) => [t])),
     far: med((t, x, y) => hitBoss(script, x, y, t), pts.far), near: med((t, x, y) => hitBoss(script, x, y, t), pts.near), hit: med((t, x, y) => hitBoss(script, x, y, t), pts.hit),
     outside: med((t, x, y) => hitBoss(script, x, y, t), pts.out),
+    farRoom: pts.room.length ? Math.min(...pts.room) : NaN,
     circles, circlesMax, big,
   };
 }
@@ -1693,9 +1785,10 @@ function reportBoss(boss, vols, info, tm, bytes) {
   L(`${boss}: spheres ${Object.entries(info.spheres).map(([f, n]) => `${f} ${n}`).join(', ')}; circles a placement max ${info.measure.maxPlaced}, mean ${info.measure.meanPlaced.toFixed(1)} (the measuring frames); the most over all ${info.reach.poses} reach poses ${info.reach.largest.n}`);
   for (const f of FORMS) L(`${boss} reach ${f}: ${Object.entries(info.reach.raw[f]).map(([k, v]) => `${k} ${(v / U).toFixed(2)} U measured, ${(vols.reach[f][k] / U).toFixed(2)} U bound`).join('; ')}`);
   for (const k of BOUND_KEYS) L(`${boss} bound ${k}: measured [${info.bound.raw[k].map((v) => v.toFixed(0)).join(', ')}], written [${vols.bound[k].join(', ')}] (world units)`);
+  L(`${boss}: the bound's fights throw ${info.bound.share.lane} of their ${info.bound.share.thrown} thrown attacks at the extension lanes (${pct(info.bound.share.lane / info.bound.share.thrown)}%)`);
   L(`${boss}: the bound over ${info.bound.poses} moments, every one inside it; hitBoss on a point the bound answers ${tm.outside.toFixed(2)} us (poseAt ${tm.poseAt.toFixed(2)} us)`);
   L(`${boss}: ${bytes} bytes; reduced-motion gap ${info.frames.gap.toFixed(1)} world units (report only)`);
-  L(`${boss}: median us over ${tm.poses} mega poses, each point from scratch (a fresh pose): poseAt ${tm.poseAt.toFixed(2)}, hitBoss far miss ${tm.far.toFixed(2)}, near miss ${tm.near.toFixed(2)}, hit ${tm.hit.toFixed(2)}; bossCirclesAt ${tm.circles.toFixed(2)} (the slowest pose ${tm.circlesMax.toFixed(2)})`);
+  L(`${boss}: median us over ${tm.poses} mega poses, each point from scratch (a fresh pose): poseAt ${tm.poseAt.toFixed(2)}, hitBoss far miss ${tm.far.toFixed(2)} (inside the bound, at least ${tm.farRoom.toFixed(0)} world units from every circle), near miss ${tm.near.toFixed(2)}, hit ${tm.hit.toFixed(2)}; bossCirclesAt ${tm.circles.toFixed(2)} (the slowest pose ${tm.circlesMax.toFixed(2)})`);
   L(`${boss}: bossCirclesAt at the largest placement (${tm.big.n} circles): median ${tm.big.us.toFixed(1)} us a call, the slowest round ${tm.big.max.toFixed(1)} us (20 rounds of 50 calls; the slowest single call ${tm.big.one.toFixed(1)} us); in a fresh process, ${FRESH_CALLS} single calls: median ${tm.big.fresh.us.toFixed(1)} us, p99 ${tm.big.fresh.p99.toFixed(1)} us (gated), p99.9 ${tm.big.fresh.p999.toFixed(1)} us, the slowest ${tm.big.fresh.one.toFixed(1)} us (report only)`);
 }
 
