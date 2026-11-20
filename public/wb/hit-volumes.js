@@ -15,11 +15,11 @@
 // boundKey: the fight's size and phase, or mega), with a margin (ruling C10-N32 (1)): hitBoss
 // answers a point outside it before it builds a pose. Per boss: the sha1 of the tool's inputs, of
 // its volumes, of its reach and of its bound.
-// cratermaw inputs 998d125a353511317e1c24096abe02a13f1fbcaa volumes 46cbef3c876495438831069b8db875b48bf62201 reach a6104c397222a6ccd5629d0095e2ade01dad6fb4 bound 2627f5ef837705701c22803a5781b58932686d61
-// scorpion inputs 7c949a9fb32a47ff9045609cc648ddb3f129b7cb volumes 4b666d653ea15f87532b0a5f1c5815ee99199c8f reach 0021ac03302a7c99215c845ded3a32c83d32ce2c bound eadfcdb4103597d8036426be03b1910b92a7f826
-// hydra inputs 8ecb5b3a465c7f4d63e7447442c815647e24c3d3 volumes 5cbd0203caf3e55b195b707990cf10b563dfa924 reach 177b417e663df99eeede6cabfb89140757baf955 bound f7c9f8a2f11f2827c1cb353dfddb72bcb45e2fa9
-// stormwing inputs 73e78e3001dff0825e7ead40214a3da4f05213fd volumes f92739574858c3a544bdf5b0fe1320fb82d856cf reach 930cccc7b3f6937138017891cf6d0f4edba99154 bound 4bb5959da9488ab9dbe565cc81ce60c4d9101a85
-// warden inputs 4b6ff2929aa1f1e9b88a3eaffaa00d5f77862e18 volumes 89ea2494a5f6d968d644b2cd7d6727fd2bde2a97 reach bd666a3a761d39b647829f91207746e9d7fe7678 bound a1d8a65bf319830338ef143f6e4446163af5e518
+// cratermaw inputs 39a40a9c5f1947720e0fd35e996b879cd112fe03 volumes 46cbef3c876495438831069b8db875b48bf62201 reach a6104c397222a6ccd5629d0095e2ade01dad6fb4 bound 3cabe5ad0dee9e96d369188ca5e6dadc0c8bf1b4
+// scorpion inputs 8116b773c3bd6224502c16acd311bfb744dd6d97 volumes 4b666d653ea15f87532b0a5f1c5815ee99199c8f reach 0021ac03302a7c99215c845ded3a32c83d32ce2c bound 8bdf06064d3f2a91f93df63d0e5a3ce121506c74
+// hydra inputs 9da6dfa26370fba5e651d09d87636b776abfb80c volumes 5cbd0203caf3e55b195b707990cf10b563dfa924 reach 177b417e663df99eeede6cabfb89140757baf955 bound f7c9f8a2f11f2827c1cb353dfddb72bcb45e2fa9
+// stormwing inputs 73da5466f38204229ed2b8e4cc14c4baaa39847f volumes f92739574858c3a544bdf5b0fe1320fb82d856cf reach 930cccc7b3f6937138017891cf6d0f4edba99154 bound 79f46538a6ab1d132b953b448594eb771ff8e8a6
+// warden inputs fbcddf56d8c4508d8a55e756ba6d2bdfa676c0fb volumes 89ea2494a5f6d968d644b2cd7d6727fd2bde2a97 reach bd666a3a761d39b647829f91207746e9d7fe7678 bound 431bb96ec806d37f8de8a196f031fd7e5ac9f2a9
 export const HIT = {
   cratermaw: {
     S: {
@@ -135,14 +135,14 @@ export const HIT = {
     bound: {
       S1: [19942, 29870, 83, 5596],
       S2: [19942, 29870, -819, 6176],
-      S3: [17439, 32452, -1201, 8621],
+      S3: [17439, 32452, -1219, 8621],
       M1: [19630, 30183, -350, 5680],
       M2: [19630, 30183, -1293, 6335],
-      M3: [17208, 32691, -1691, 9110],
-      L1: [19324, 30487, -771, 5742],
+      M3: [17208, 32691, -1700, 9110],
+      L1: [19324, 30487, -771, 5743],
       L2: [19324, 30487, -1748, 6466],
-      L3: [16947, 32890, -2191, 9722],
-      mega: [17075, 32737, -3080, 5922],
+      L3: [16947, 32890, -2197, 9722],
+      mega: [17075, 32737, -3080, 5923],
     },
   },
   scorpion: {
@@ -291,7 +291,7 @@ export const HIT = {
       L1: [21788, 28022, 443, 4917],
       L2: [17937, 30983, -614, 5967],
       L3: [15930, 33888, -1513, 5967],
-      mega: [20108, 29692, -1656, 5183],
+      mega: [20108, 29692, -1656, 5188],
     },
   },
   hydra: {
@@ -867,7 +867,7 @@ export const HIT = {
     },
     bound: {
       S1: [22088, 27723, -472, 3988],
-      S2: [18300, 31679, -1111, 4150],
+      S2: [18300, 31679, -1111, 4151],
       S3: [18300, 31679, -1111, 4682],
       M1: [21811, 27980, -872, 4036],
       M2: [18127, 31855, -1462, 4183],
@@ -1139,16 +1139,16 @@ export const HIT = {
       mega: { all: 3904, body: 3719, arm1: 3067, arm2: 3119, arm3: 2297, arm4: 2662 },
     },
     bound: {
-      S1: [22217, 27590, 625, 4752],
+      S1: [22216, 27590, 625, 4752],
       S2: [21047, 28725, -404, 4752],
       S3: [21047, 28725, -657, 4752],
-      M1: [22011, 27784, 207, 4765],
+      M1: [22011, 27784, 200, 4765],
       M2: [20845, 28958, -814, 4765],
       M3: [20845, 28958, -1038, 4765],
-      L1: [21825, 27975, -165, 4775],
+      L1: [21822, 27975, -165, 4775],
       L2: [20610, 29165, -1183, 4775],
       L3: [20610, 29165, -1419, 4775],
-      mega: [21061, 28877, -2069, 4924],
+      mega: [20999, 28877, -2069, 4924],
     },
   },
 };
