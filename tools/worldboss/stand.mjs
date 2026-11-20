@@ -33,7 +33,9 @@
 // database is on this machine; --script serves a page whose CSP allows only
 // its own origin, and config.js turns the cloud off on any host but the
 // live one); hold a real account id or a real secret (rule 27); or leave a
-// child process running on any way out.
+// child process running on any way out a process can see (its own end,
+// SIGINT and SIGTERM, as a command or as a module; a SIGKILL ends a process
+// before it can do anything).
 //
 // As a module: startStand({ mode: 'real' | 'script', tls, scratch }) ->
 //   Promise<{ mode, url, wsUrl, port, ca, db, log(), cue(c, who), close() }>.
@@ -107,10 +109,28 @@ export const freePort = () => new Promise((res, rej) => {
   s.listen(0, LOOPBACK, () => { const { port } = s.address(); s.close(() => res(port)); });
 });
 
-// Everything this process started, killed on every way out.
+// Everything this process started, killed on every way out. 'exit' covers an
+// end of the process's own (its work done, process.exit, the suite's
+// watchdog). A SIGINT or SIGTERM ends a process without 'exit' when nothing
+// listens for it, which is how a suite that imports this file is stopped
+// from outside (a person's Ctrl-C, a kill by PID): then the children are
+// killed first and the same signal raised again with this listener gone, so
+// the process still ends by that signal, as it would have without this
+// file. When anything else listens (the command below, or a suite's own
+// handler), that listener decides how the process ends, and 'exit' kills
+// the children when it does.
 const owned = new Set();
 const cleanup = () => { for (const p of owned) { try { p.kill('SIGKILL'); } catch {} } };
 process.on('exit', cleanup);
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  const onSignal = () => {
+    if (process.listenerCount(sig) > 1) return;
+    cleanup();
+    process.removeListener(sig, onSignal);
+    process.kill(process.pid, sig);
+  };
+  process.on(sig, onSignal);
+}
 
 // ---- the local certificate authority (--tls) ----------------------------------------------
 // A CA made once per scratch directory (ca.pem, ca.key), so a simulator that
@@ -258,6 +278,14 @@ export const DRIVER_JS = String.raw`// tools/worldboss/stand.mjs's page driver (
     o.hud = shown(q('#wbHud .whud'));
     o.card = shown(q('.wbc'));
     o.sheet = shown(q('.wba'));
+    // The score card's own box, CONTINUE's and the player list's, each as
+    // [left, top, right, bottom] in this page's own frame (the layout
+    // viewport, CSS px, as getBoundingClientRect gives them, so the shim's
+    // turn is already in them), or null when it is not on the page:
+    // sim-run.sh compares the card mark inside the card's box, and checks
+    // all three lie inside the visible page.
+    const box = (s) => { const e = q(s); if (!shown(e)) return null; const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+    if (o.card) o.boxes = { card: box('.wbc .sc'), go: box('.wbc .go'), list: box('.wbc .list') };
     try {
       const P = typeof WB !== 'undefined' && WB && WB.active() ? WB.peek() : null;
       if (P) {

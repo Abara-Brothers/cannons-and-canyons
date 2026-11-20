@@ -299,10 +299,13 @@ export function storm({ n = 50, seconds = 10, seed = 1, arenaId = 'lunar', bossI
 // old one until the fill at 4.6 s and the mega maximum after it, the ticks
 // stop at the end, and nothing lands after it. As in storm(), the ends are
 // the fixture's own, not a simulation. Seeded: one seed, the same frames.
+// finalShort is for test/wb_frames.mjs alone: the final blow falls that much
+// short, so the guard that refuses a fight whose boss outlives its final
+// blow can be shown to throw.
 // -> {snap, frames: [{at, m}]} in arrival order, times around SERVER0.
 export const FULL = Object.freeze({ N: 20, MERGE_AT: 20000, END_AT: 60000, MAX: 10000, MEGA_MAX: 30000, LAST_MS: 3000 });
 
-export function fullFight({ seed = 1, n = FULL.N, arenaId = 'lunar', bossId = 'cratermaw', lv = 1 } = {}) {
+export function fullFight({ seed = 1, n = FULL.N, arenaId = 'lunar', bossId = 'cratermaw', lv = 1, finalShort = 0 } = {}) {
   const { MERGE_AT, END_AT, MAX, MEGA_MAX, LAST_MS } = FULL;
   const snap = snapFrame({ n, arenaId, bossId, lv, max: MAX, hpFrac: 0.85 });
   const r = rng(seed);
@@ -357,7 +360,7 @@ export function fullFight({ seed = 1, n = FULL.N, arenaId = 'lunar', bossId = 'c
     // fillMerge): every hp from then on is the mega bar's.
     if (mega && !filled) { filled = true; hp = MEGA_MAX; }
     const max = mega ? MEGA_MAX : MAX;
-    const dmg = !s.hit ? 0 : s.last ? hp : mega ? megaDmg : 25;
+    const dmg = !s.hit ? 0 : s.last ? hp - finalShort : mega ? megaDmg : 25;
     hp = Math.max(0, hp - dmg);
     if (s.last && hp !== 0) throw new Error('fullFight: the final blow left the boss ' + hp);
     hpAt.push([s.arrive, hp]);
@@ -398,8 +401,9 @@ export function fullFight({ seed = 1, n = FULL.N, arenaId = 'lunar', bossId = 'c
 // of the frames this file builds is named here, frame by frame; a frame of
 // any other kind is refused rather than half moved, so a new time field can
 // never be sent unmoved by mistake. Returns a new frame; the one given is
-// left as it was.
-const REBASE_OK = new Set(['state', 'snap', 'tick', 'shot', 'impact', 'mega', 'phase', 'volley', 'end', 'endYou', 'reend', 'hit', 'left', 'join', 'respawn', 'grow']);
+// left as it was. REBASE_OK is exported for test/wb_frames.mjs, which holds
+// every frame a scripted fight sends to it.
+export const REBASE_OK = new Set(['state', 'snap', 'tick', 'shot', 'impact', 'mega', 'phase', 'volley', 'end', 'endYou', 'reend', 'hit', 'left', 'join', 'respawn', 'grow']);
 export function rebase(frame, ms) {
   if (!frame || frame.type !== 'wb' || !REBASE_OK.has(frame.op)) throw new TypeError('rebase: no time fields are known for ' + JSON.stringify(frame && [frame.type, frame.op]));
   if (!Number.isFinite(ms)) throw new RangeError('rebase: ms is a number, not ' + String(ms));

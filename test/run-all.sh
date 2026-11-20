@@ -326,6 +326,12 @@ run wb_script node test/wb_script.mjs
 # arena's events of the last 8 s, the finale's start. Headless:
 # public/wb/wb-state.js is pure.
 run wb_state node test/wb_state.mjs
+# The scripted fight of the simulator run (Plan C task C24; spec 12.5):
+# test/fixtures/wb-frames.mjs fullFight() is the same for one seed, flies no
+# shell across the merge and ends with the boss at exactly 0 at END_AT; every
+# op it sends is one rebase() knows, rebase moves every time field and
+# nothing else, and its refusals and the final-blow guard throw. Headless.
+run wb_frames node test/wb_frames.mjs
 # The World Boss client's shells (spec 6.7, 6.10, 6.13): clients never
 # decide a hit; they fly the server's paths point for point, at the place
 # server time puts each shell, and stop where the shot, reend and impact

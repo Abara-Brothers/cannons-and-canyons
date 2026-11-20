@@ -28,9 +28,9 @@ import assert from 'node:assert/strict';
 import { CHROME, hasChrome, sleep, openChrome, openGame } from './fixtures/wb-page.mjs';
 import { startStand, DEV_TOKEN } from '../tools/worldboss/stand.mjs';
 import { solveAim } from '../server/worldboss/aim.js';
-import { surfaceAt } from '../public/game-core.js';
+import { surfaceAt, simulateShot } from '../public/game-core.js';
 import { baseTerrain, gravityMul } from '../public/wb/arena-ground.js';
-import { WB_FX, WB_FW, WB_H, COOLDOWN_MS, MERGE_MS, BOSSES } from '../public/wb/wb-const.js';
+import { WB_FX, WB_FW, WB_W, WB_H, PLAYBACK_HZ, COOLDOWN_MS, MERGE_MS, BOSSES } from '../public/wb/wb-const.js';
 
 if (!hasChrome()) { console.log(`SKIP  wb_e2e tests -- no Chrome at ${CHROME}`); process.exit(3); }
 const RUN_MS = 240000;
@@ -71,6 +71,28 @@ let cdp2 = null;
 const click = (c, sel) => c.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('no element ' + ${JSON.stringify(sel)}); e.click(); return true; })()`);
 const text = (c, sel) => c.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return e ? e.textContent.replace(/\\s+/g, ' ').trim() : null; })()`);
 const wbSent = (c) => c.ev(`window.__tx.filter((f) => f.type === 'wb')`);
+// How long a Cannon shell aimed sol = {a, p} from `from` takes to come level
+// with x (ms from its t0): game-core's own flight (simulateShot) over the
+// arena's bare ground, with the firer's tank a wreck as the server's
+// shot-state.js has it, read on the playback clock every client and the
+// server share (point i is i / 115 s after t0).
+function flightTo(arenaId, from, facing, sol, x) {
+  const { terrain, guard } = baseTerrain(arenaId);
+  const st = { terrain: Int16Array.from(terrain), guard: Int16Array.from(guard), tanks: [{ x: from.x, y: from.y, scale: 1, facing, alive: false }], lavaY: WB_H + 10000, gravityMul: gravityMul(arenaId), wells: [], bounds: { w: WB_W, h: WB_H } };
+  const q = simulateShot(st, { by: 0, weapon: 'cannon', angle: sol.a / 10, power: sol.p, dir: facing }).projectiles[0];
+  const i = q.path.findIndex((pt) => (pt[0] - x) * facing >= 0);
+  return (((q.delay || 0) + (i < 0 ? q.path.length - 1 : i)) * 1000) / PLAYBACK_HZ;
+}
+// The boss's centre at server time tt, by the client's own boss script.
+const poseAtT = (tt) => cdp.ev(`(async () => { const BS = await import('/wb/boss-script.js'); const p = BS.poseAt(WB.peek().f.boss.script, ${tt}); return { x01: p.x01, y01: p.y01 }; })()`);
+// From the solve to the server's t0 for the shot: the fire's trip and the
+// server's fire tick. A first guess; each shot prints what it was.
+const FIRE_LAG_MS = 100;
+// Page errors the run lets pass, each by its exact text and the reason it is
+// harmless here ([text, reason] pairs). Any other page error fails the run.
+// None is known: no run of this suite has shown a page error.
+const BENIGN = new Map([
+]);
 // Waits for the page to show the developer's state, then opens the
 // Developer sheet from Bay controls.
 async function developerSheet(c) {
@@ -122,27 +144,39 @@ try {
     assert.ok(Math.abs(RING - 289.03) < 0.01, 'the ring is ' + RING);
     let landed = null;
     const misses = [];
-    // The boss moves while a shell flies, so a shot aimed at where it is
-    // can pass it by: up to four shots, one a reload apart.
+    // Each shot is aimed at where the boss will be when the shell gets
+    // there. A boss's script can still change after the solve (an attack, a
+    // growth), so up to four shots, one a reload apart, stay as a fallback;
+    // each prints how it went, and the case says on which try one landed.
     for (let k = 0; k < 4 && !landed; k++) {
       if (k) {
         const cd = await cdp.ev('WB.peek().f.me.cdUntil');
         if (!(await cdp.until(`WB.now() >= ${cd} + 100 && !$('fireBtn').disabled`, COOLDOWN_MS + 3000))) throw new Error('FIRE never reopened after shot ' + k);
       }
-      // Where you are and where the boss is now (the client's own boss
-      // script), aimed as a computer tank aims (server/worldboss/aim.js).
-      const g = await cdp.ev(`(async () => {
+      // Where you are, and where the boss will be when the shell gets there
+      // (the client's own boss script at t0 + the flight), aimed as a
+      // computer tank aims (server/worldboss/aim.js): solved at the boss's
+      // place now, then again at its place after that solve's flight, until
+      // the flight settles.
+      const g = await cdp.ev(`(() => {
         const P = WB.peek(), f = P.f, me = f.players.get(f.you.h);
-        const BS = await import('/wb/boss-script.js');
-        const s = WB.now(), pose = BS.poseAt(f.boss.script, s);
-        return { h: f.you.h, x: me.x, facing: me.facing, arenaId: f.arenaId, x01: pose.x01, y01: pose.y01, hp: f.boss.hp, max: f.boss.max, s };
+        return { h: f.you.h, x: me.x, facing: me.facing, arenaId: f.arenaId, hp: f.boss.hp, max: f.boss.max, s: WB.now() };
       })()`);
       const from = { x: g.x, y: surfaceAt(baseTerrain(g.arenaId).terrain, g.x) };
-      const to = { x: WB_FX + g.x01 * WB_FW, y: g.y01 * WB_H };
-      const facing = to.x >= from.x ? 1 : -1;
-      assert.equal(g.facing, facing, 'your tank does not face the boss');
-      const sol = solveAim({ from, to, facing, gravityMul: gravityMul(g.arenaId), weapon: 'cannon' });
-      assert.ok(sol, 'no aim reaches the boss from ' + JSON.stringify(from));
+      let sol = null, flight = 0, to = null;
+      for (let it = 0; it < 4; it++) {
+        const pose = await poseAtT(Math.round(g.s + FIRE_LAG_MS + flight));
+        to = { x: WB_FX + pose.x01 * WB_FW, y: pose.y01 * WB_H };
+        const facing = to.x >= from.x ? 1 : -1;
+        assert.equal(g.facing, facing, 'your tank does not face the boss');
+        sol = solveAim({ from, to, facing, gravityMul: gravityMul(g.arenaId), weapon: 'cannon' });
+        assert.ok(sol, 'no aim reaches the boss from ' + JSON.stringify(from) + ' at ' + JSON.stringify(to));
+        const next = flightTo(g.arenaId, from, facing, sol, to.x);
+        const settled = Math.abs(next - flight) < 20;
+        flight = next;
+        if (settled) break;
+      }
+      const facing = g.facing;
       await cdp.ev(`(window.__tx.length = 0, S.aim[0] = { angle: ${sol.a / 10}, power: ${sol.p} }, $('fireBtn').click(), true)`);
       assert.deepEqual((await wbSent(cdp)).filter((m) => m.op === 'fire'), [{ type: 'wb', op: 'fire', w: 'cannon', a: sol.a, p: sol.p, f: facing }]);
       if (!(await cdp.until(`window.__rx.some((m) => m.op === 'shot' && m.h === ${JSON.stringify(g.h)} && m.t0 >= ${g.s - 1000})`, 5000))) throw new Error('the server sent no shot frame for the fire');
@@ -152,9 +186,12 @@ try {
       const imp = await cdp.ev(`window.__rx.find((m) => m.op === 'impact' && m.id === ${shot.id})`);
       // The shot frame came before its impact, as the server sends them.
       assert.ok(await cdp.ev(`window.__rx.findIndex((m) => m.op === 'shot' && m.id === ${shot.id}) < window.__rx.findIndex((m) => m.op === 'impact' && m.id === ${shot.id})`));
-      if (imp.dmg > 0) landed = { g, shot, imp }; else misses.push({ a: sol.a, p: sol.p, crater: imp.crater, burst: imp.burst });
+      const lag = Math.round(shot.t0 - g.s), served = Math.round((shot.ends[0][2] * 1000) / PLAYBACK_HZ);
+      if (imp.dmg > 0) landed = { g, shot, imp, k: k + 1 }; else misses.push({ a: sol.a, p: sol.p, flight: Math.round(flight), lag, crater: imp.crater, burst: imp.burst });
+      console.log(`    shot ${k + 1}: ${imp.dmg > 0 ? 'hit' : 'missed'}, aimed ${Math.round(flight)} ms of flight ahead (the server's shell flew ${served} ms to its end); the server fired it ${lag} ms after the solve (${FIRE_LAG_MS} assumed)`);
     }
     assert.ok(landed, 'four shots aimed at the boss all missed: ' + JSON.stringify(misses));
+    console.log(`    the shot landed on try ${landed.k} of 4`);
     // The boss bar drops by the server's damage, in the fight and in the HUD.
     const { g, imp } = landed;
     assert.equal(imp.by, g.h);
@@ -213,7 +250,21 @@ try {
     assert.equal(await text(cdp, '#fireBtn .fb-label'), 'FIRE');
   });
 
+  // The server's own count of the test arenas it fights, from the
+  // Developer sheet's Server status on page c (its own dev status frame).
+  async function testArenas(c) {
+    await c.ev('(window.__rx.length = 0, true)');
+    await click(c, '#wbd [data-pane="status"]');
+    if (!(await c.until(`window.__rx.some((m) => m.op === 'dev' && m.cmd === 'status')`, 8000))) throw new Error('the server never answered the status');
+    const r = await c.ev(`window.__rx.find((m) => m.op === 'dev' && m.cmd === 'status')`);
+    assert.ok(r.ok === true && r.data && Number.isInteger(r.data.testArenas), 'the status: ' + JSON.stringify(r));
+    return r.data;
+  }
+
   await t('wb_e2e leave goes home', async () => {
+    // Before the Leave the server counts the one test arena it fights.
+    const seatsBefore = (await testArenas(cdp2)).testArenas;
+    assert.equal(seatsBefore, 1, 'the server counted ' + seatsBefore + ' test arenas during the fight');
     await cdp.ev('(window.__tx.length = 0, true)');
     await click(cdp, '#wbHud .gbtn.meta');
     assert.equal(await text(cdp, '#wbHud .wbml'), 'Leave fight');
@@ -232,13 +283,18 @@ try {
     const m = /^World Boss in (?:(\d+) hours?)? ?(?:(\d+) minutes?)?$/.exec(said || '');
     const mins = (stand.spawnAt - Date.now()) / 60000;
     assert.ok(m && Math.abs(Number(m[1] || 0) * 60 + Number(m[2] || 0) - mins) <= 2, `home says "${said}", the spawn is ${mins.toFixed(1)} minutes away`);
-    // The server let the seat go: it has the developer in no fight.
-    const health = await (await fetch(stand.url + '/health')).json();
-    assert.equal(health.worldBoss.state, 'scheduled');
+    // The server let the seat go: the developer's test arena, with its 15
+    // computer tanks, ended as its only person left (event.js endIfAlone),
+    // so the server's status (the Developer sheet's Server status, on the
+    // second page, which stayed home) counts no test arena still fought.
+    const after = await testArenas(cdp2);
+    assert.equal(after.testArenas, 0, 'the server still fights ' + after.testArenas + ' test arena(s) after the Leave');
+    assert.equal(after.state, 'scheduled');
   });
 
-  const wbErrors = [...cdp.errors, ...(cdp2 ? cdp2.errors : [])].filter((e) => /\/wb\//.test(e));
-  if (wbErrors.length) { failed++; console.error('FAIL wb_e2e the fight modules threw: ' + wbErrors.slice(0, 3).join(' | ')); }
+  // Every page error fails the run, but those named in BENIGN by their exact text.
+  const errs = [...cdp.errors.map((e) => ['page 1', e]), ...(cdp2 ? cdp2.errors.map((e) => ['page 2', e]) : [])].filter(([, e]) => !BENIGN.has(e));
+  if (errs.length) { failed++; console.error('FAIL wb_e2e the pages threw: ' + errs.slice(0, 4).map(([w, e]) => w + ': ' + e).join(' | ')); }
 } finally {
   clearTimeout(watchdog);
   try { cdp.close(); } catch {}

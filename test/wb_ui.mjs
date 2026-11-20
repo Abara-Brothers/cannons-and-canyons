@@ -2767,6 +2767,44 @@ if (want('c16')) {
       }
     });
 
+    await t('c16 held sideways without the shim, the card fits when only the large viewport is taller', async () => {
+      // A phone held sideways in Safari needs no rotation shim: the page is
+      // landscape (--rotated 0) and Safari's bars sit above and below it, so
+      // its large viewport (vh, the page with the bars put away) is taller
+      // than the page a player sees, while vw is the page's own width.
+      // styles.css sets --dvhu and --dvwu from dvh and dvw in landscape, and
+      // the card is sized from those (C24's fix, ruling C10-N33 (2)), so it
+      // must fit however tall the large viewport is. Headless Chrome has no
+      // bars: only --vhu is given a taller value here by hand, the ratio
+      // C24's simulator run measured (754 / 714; any ratio above about 1.02
+      // would carry a card sized from --vhu past the page's foot), and
+      // --vwu, --dvhu and --dvwu stay true.
+      const R = 754 / 714;
+      const root = (on) => cdp.ev(`(() => { const s = document.documentElement.style;
+        if (${on}) s.setProperty('--vhu', 'calc(1vh * ${R})'); else s.removeProperty('--vhu');
+        return true; })()`);
+      await root(true);
+      try {
+        await cardUp({ end: defeat(), you: endYouFrame({ rank: 7, of: 23, dmg: 3164, shareBp: 140, credit: true, secs: 398, streak: 5, bestStreak: 9 }) });
+        const r = await cdp.ev(`(async () => { ${TXT}
+          await Promise.all(q('.sc').getAnimations().map((a) => a.finished));
+          const box = (e) => { const k = e.getBoundingClientRect(); return [k.left, k.top, k.right, k.bottom].map(Math.round); };
+          // the stand-in is live: 100 large-viewport units are taller than the page, and as wide
+          const p = document.createElement('div'); p.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;width:calc(100 * var(--vwu));height:calc(100 * var(--vhu))';
+          document.body.appendChild(p); const lv = [p.getBoundingClientRect().width, p.getBoundingClientRect().height].map(Math.round); p.remove();
+          return { view: [innerWidth, innerHeight], rotated: getComputedStyle(document.documentElement).getPropertyValue('--rotated').trim(), lv, card: box(q('.sc')), go: box(q('.go')), list: box(q('.list')) }; })()`);
+        console.log(`    c16 sideways, large viewport ${J(r.lv)} over a ${J(r.view)} page: card ${J(r.card)}, Continue ${J(r.go)}, list ${J(r.list)}`);
+        assert.deepEqual([r.view, r.rotated], [[874, 402], '0'], 'not a landscape page without the shim');
+        assert.deepEqual(r.lv, [874, Math.round(402 * R)], 'the large-viewport stand-in is not live');
+        const inside = (b) => b[0] >= 0 && b[1] >= 0 && b[2] <= 874 && b[3] <= 402;
+        assert.ok(inside(r.card), 'the card leaves the visible page: ' + r.card);
+        assert.ok(inside(r.go), 'Continue leaves the visible page: ' + r.go);
+        assert.ok(inside(r.list), 'the share column leaves the visible page: ' + r.list);
+      } finally {
+        await root(false);
+      }
+    });
+
     await t('c16 no page errors', () => { assert.deepEqual(cdp.errors, []); });
   } finally {
     cdp.close(); srv.stop();
