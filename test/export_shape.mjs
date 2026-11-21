@@ -9,7 +9,7 @@
 // onclick, immediately above the function) and throws on load under Node. So
 // this suite lifts the ONE function out of the source by brace-matching and
 // runs that — the shipped code, not a copy of it.
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 
 const out = { errors: [] };
 const ok = (m) => console.log('  ok — ' + m);
@@ -196,6 +196,46 @@ const KEYS = ['exported_at', 'account_id', 'account_type', 'sign_in', 'callsign'
   else fail('native export without Bay: ' + JSON.stringify({ blobs: x.blobs, clicks: x.clicks, toasts: x.toasts }));
   if (![...n.toasts, ...x.toasts].some((t) => /download|saved/i.test(t))) ok('in the app no toast says downloaded or saved');
   else fail('a native toast claims a download: ' + JSON.stringify([...n.toasts, ...x.toasts]));
+}
+
+// 10. EVERY WORLD BOSS KEY THIS DEVICE KEEPS IS ONE ACCOUNT DELETION CLEARS
+//     (task R9, spec 7.5 and 10.1; RL-17). deleteMyAccount removes every
+//     localStorage key that starts with cc_ or pt_, so a World Boss key named
+//     any other way would survive a deletion the policy says erased the
+//     device's World Boss data. app.js writes most keys through constants
+//     (WB_RECORD_KEY, SEEN_KEY, ...), so a scan of literal keys alone could
+//     miss one or find none: each setItem's first argument is resolved through
+//     its `const NAME = '<key>'` in the same file, and the five keys Plan C
+//     keeps must all be found.
+{
+  const root = new URL('../', import.meta.url);
+  const rd = (f) => readFileSync(new URL(f, root), 'utf8');
+  const walk = (dir, ext) => {
+    if (!existsSync(new URL(dir + '/', root))) return [];
+    return readdirSync(new URL(dir + '/', root)).flatMap((n) => {
+      const rel = dir + '/' + n;
+      return statSync(new URL(rel, root)).isDirectory() ? walk(rel, ext) : n.endsWith(ext) ? [rel] : [];
+    });
+  };
+  const files = ['public/app.js', 'public/bay.js', ...walk('public/wb', '.js')];
+  const keys = new Set();
+  const unresolved = [];
+  for (const f of files) {
+    const src = rd(f);
+    for (const m of src.matchAll(/localStorage\.setItem\(\s*([^,)]+?)\s*,/g)) {
+      const arg = m[1];
+      const lit = arg.match(/^'([^']+)'$/);
+      if (lit) { keys.add(lit[1]); continue; }
+      const c = /^[A-Za-z_$][\w$]*$/.test(arg) ? src.match(new RegExp('\\b' + arg.replace(/\$/g, '\\$') + "\\s*=\\s*'([^']+)'")) : null;
+      if (c) keys.add(c[1]); else unresolved.push(f + ': ' + arg);
+    }
+  }
+  const WB = ['cc_wb_detail', 'cc_wb_detail_auto', 'cc_wb_seen', 'cc_wb_record', 'cc_wb_carry'];
+  const missing = WB.filter((k) => !keys.has(k));
+  const bad = [...keys].filter((k) => /wb|detail|boss|carry/i.test(k) && !k.startsWith('cc_'));
+  const wbUnresolved = unresolved.filter((u) => /wb|detail|seen|carry|record/i.test(u));
+  if (!missing.length && !bad.length && !wbUnresolved.length) ok(`all ${WB.length} World Boss device keys are found and start with cc_, so deleting the account clears them`);
+  else fail('World Boss device keys deletion would miss: ' + JSON.stringify({ missing, bad, unresolved: wbUnresolved }));
 }
 
 console.log(out.errors.length ? `\n${out.errors.length} FAILED` : '\nall export checks passed');

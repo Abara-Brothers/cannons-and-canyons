@@ -1918,6 +1918,9 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
       ['How long we keep it: World Boss results and totals go with the account', 'World Boss results and your World Boss totals are kept until you delete your account (for a guest without an account, until the reserved callsign is removed).'],
       ['How long we keep it: deleting the account removes World Boss results at once', 'blocks, name reports, and World Boss results and totals immediately'],
       ['Delete my account: it erases World Boss results and totals', 'erases the account, cloud save, sign-in identity, push subscriptions, reserved callsign, friend code, friends, friend requests, blocks, name reports, World Boss results and totals, and this device\'s local progress.'],
+      ['Download my data: the World Boss totals are in the file', 'cloud save, this device\'s progression and your World Boss totals, as one JSON file'],
+      ['Download my data: the note covers the World Boss totals', 'The same holds for your World Boss totals: null means this device had not loaded them when you exported.'],
+      ['Download my data: the World Boss results are on request', 'your match results, your World Boss results for each fight,'],
       ['Withdraw consent: Nudges or World Boss alerts in Bay controls', 'turn off Nudges or World Boss alerts in Bay controls, or notifications in your browser or device settings;'],
     ].map(([why, t]) => [new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), why]),
   ];
@@ -1942,6 +1945,7 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     [/\(so a quick reopen opens there\), and your sign-in session\./, 'a device list with no World Boss keys'],
     [/No location data, contacts, photos, or device files(?!\s*\()/, 'no location data, with no word on the time zone'],
     [/the tank paint you are using in a match with them, and, if they are a friend/, 'the chat bullet without the squad home screen and the arena'],
+    [/cloud save and this device's progression, as one JSON file/, 'a Download my data row with no World Boss totals'],
     [/name reports and this device's local progress/, 'a deletion that leaves out World Boss results and totals'],
     [/Withdraw consent — turn off notifications in your browser/, 'withdrawing consent without the two switches'],
   ];
