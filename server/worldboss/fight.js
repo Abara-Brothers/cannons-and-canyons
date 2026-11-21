@@ -1926,6 +1926,11 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // through this view. It may start an attack only while the fight is
   // fighting, outside a phase transition, and not while a merge waits for
   // its moment (calm); it is stepped in time with everything else (nextDue).
+  // Its damage reads the crowd the health follows (nScale, the crowd's own;
+  // ruling C10-N36) when each hit lands. At one moment the crowd's own
+  // timer (a minute below ending) runs before the boss's attacks and its
+  // minions (nextDue); a fire or a seat changes it when it comes, after
+  // everything due by then has run.
   const calm = () => (merge && merge.at === null ? Infinity : transitionEnd());
   const ai = createBossAI({
     boss: bossId, level, rng: rng.fork('atk'), tuning,
@@ -1933,6 +1938,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       arena,
       seats: () => [...seats.values()],
       nAct: (now) => activeAt(now),
+      get nScale() { return crowd.nScale; },
       get phase() { return phase; },
       get mega() { return rec.megaAt !== null; },
       get fighting() { return state === 'fighting'; },
@@ -1981,6 +1987,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     fight: Object.freeze({
       seats: () => [...seats.values()],
       nAct: (now) => activeAt(now),
+      get nScale() { return crowd.nScale; },
       get phase() { return phase; },
       rec,
       get fighting() { return state === 'fighting'; },

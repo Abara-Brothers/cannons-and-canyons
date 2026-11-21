@@ -29,6 +29,9 @@
 //                tuning harness's merge hold (S24a, ruling C10-N35): written
 //                in this file, below, as S24a's brief names it, and run last,
 //                so the earlier sections' cases and counts stay as they were
+//   fight-danger the boss's danger by crowd size, D[L] x d[L](n_scale) (S24c,
+//                ruling C10-N36): run after mega-time, so the earlier
+//                sections' cases and counts stay as they were
 import { makeSuite } from './wb/kit.mjs';
 import * as fightData from './wb/fight-data.mjs';
 import * as fightLanes from './wb/fight-lanes.mjs';
@@ -40,6 +43,7 @@ import * as fightAttacks from './wb/fight-attacks.mjs';
 import * as fightMinions from './wb/fight-minions.mjs';
 import * as fightEnd from './wb/fight-end.mjs';
 import * as fightEvent from './wb/fight-event.mjs';
+import * as fightDanger from './wb/fight-danger.mjs';
 import { readFileSync } from 'node:fs';
 import { createFight } from '../server/worldboss/fight.js';
 import { makeClock } from './wb/kit.mjs';
@@ -50,6 +54,7 @@ import { shareOf } from '../server/worldboss/score.js';
 const t = makeSuite('wb_fight');
 for (const section of [fightData, fightLanes, fightCore, fightShots, fightDamage, fightCrowd, fightAttacks, fightMinions, fightEnd, fightEvent]) await section.run(t);
 await megaTime(t);
+await fightDanger.run(t);
 await t.run();
 
 // ---- mega-time: the mega bar sized by the time left, and the merge hold (S24a) ----------

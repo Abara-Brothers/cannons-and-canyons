@@ -14,13 +14,16 @@
 //   level    1-5, for the cadence;
 //   rng      this arena's attack stream (its rng.fork('atk')): every draw the
 //            boss makes comes from it, so a fight is a function of its seed;
-//   tuning   server/worldboss/tuning.json: the cadence and D, the harness's
-//            per-level factor on every point of damage the boss deals;
+//   tuning   server/worldboss/tuning.json: the cadence, and D and d, the
+//            harness's factor on every point of damage the boss deals,
+//            D[L] x d[L](n_scale) (the danger, below);
 //   fight    the fight as the boss sees it:
 //              arena        the arena's id (its ground, for a beam's path);
 //              seats()      every seat, in the order they sat down: {id, h,
 //                           side, x, alive}, read only;
 //              nAct(now)    the players actively fighting (4.2);
+//              nScale       the crowd the health follows (4.2), 1 or more:
+//                           the danger's crowd;
 //              phase        1, 2 or 3;
 //              mega         true once the boss has merged;
 //              fighting     true while the arena is fighting (not in its
@@ -68,7 +71,7 @@
 
 import { TANK_HW } from '../../public/game-core.js';
 import { groundY01, x01Of } from '../../public/wb/arena-ground.js';
-import { BOSS_X, DRIVE_TICK_MS, MARKER_MIN_MS, MINIONS_MAX, TICK_HZ, WB_FW, WB_FX, WB_H, WB_W } from '../../public/wb/wb-const.js';
+import { BOSS_X, DRIVE_TICK_MS, LEVELS, MARKER_MIN_MS, MINIONS_MAX, TICK_HZ, WB_FW, WB_FX, WB_H, WB_W } from '../../public/wb/wb-const.js';
 import {
   ATTACK_GAP_MS, BOSSES, MEGA_DRAW, SUBSTITUTE, WEAPONS, attackInterval, targetsPerAttack,
   MINION_WAVE_MS, MINION_RANGE, MINION_ATTACK_MS, MINION_SPAWN_X, minionWave,
@@ -239,6 +242,53 @@ function pairOf(tanks) {
   return tanks.filter((tk) => tk === left || tk === right);
 }
 
+// ---- The danger (4.5; ruling C10-N36) -------------------------------------------------
+// Every point of damage the boss and its minions deal is the weapon's own
+// times the danger factor D[L] x d[L](n_scale), settled to a tenth of a
+// point. D is the harness's factor for the level; d its factor for the
+// crowd, because 4.8's crowd scaling (targets per attack, the cadence) makes
+// each player's danger many times higher alone than in a crowd, which one
+// factor per level cannot even out. d is set at the nodes of s (sNodes): a
+// node's own value at a node, a straight line between two nodes, the end
+// node's value past either end; 1.0 everywhere to start with. Its crowd is
+// n_scale, the crowd the boss's health follows (4.2: it rises the moment
+// more players are active and falls at most one step a minute), so players
+// leaving cannot quickly lower the danger. It is read when the damage is
+// fixed, the moment a hit lands: an impact (each of the Shadow Meteors' at
+// its own moment), a flame patch's bite, a minion's bolt, a Driller's bite;
+// never when the attack started. The mega form's attacks take it as every
+// other attack does.
+//
+// What it reads from the tuning is checked when the arena is made, so a
+// tuning it cannot use is a wiring fault found then, not at the first hit:
+// D for the level, a number above 0; sNodes from 1, rising; and d a row per
+// level (wb-const.js LEVELS), each a number above 0 at every node.
+function dangerOf(tuning, level, who) {
+  const D = tuning && Array.isArray(tuning.D) ? tuning.D[level - 1] : undefined;
+  if (!(Number.isFinite(D) && D > 0)) throw new TypeError(`${who}: tuning is server/worldboss/tuning.json, with D for level ${level}`);
+  const pos = (v) => Number.isFinite(v) && v > 0;
+  const nodes = tuning.sNodes, d = tuning.d;
+  const nodesOk = Array.isArray(nodes) && nodes.length > 0 && nodes[0] === 1 && nodes.every((n, i) => Number.isFinite(n) && (i === 0 || n > nodes[i - 1]));
+  if (!(nodesOk && Array.isArray(d) && d.length === LEVELS.length - 1 && d.every((r) => Array.isArray(r) && r.length === nodes.length && r.every(pos)))) {
+    throw new TypeError(`${who}: tuning is server/worldboss/tuning.json, with d a row per level of a number above 0 at each node of sNodes (from 1, rising)`);
+  }
+  const row = d[level - 1];
+  const last = nodes.length - 1;
+  // The factor at a crowd of n: D x d(n).
+  return (n) => {
+    if (n <= nodes[0]) return D * row[0];
+    if (n >= nodes[last]) return D * row[last];
+    let i = 0;
+    while (nodes[i + 1] <= n) i++;
+    if (n === nodes[i]) return D * row[i];
+    return D * (row[i] + ((row[i + 1] - row[i]) * (n - nodes[i])) / (nodes[i + 1] - nodes[i]));
+  };
+}
+// The fight view carries the danger's crowd: n_scale, 1 or more.
+function checkNScale(fight, who) {
+  if (!fight || !(Number.isFinite(fight.nScale) && fight.nScale >= 1)) throw new TypeError(`${who}: the fight view has no nScale (the crowd the health follows, 1 or more)`);
+}
+
 // ---- The boss's attacks -----------------------------------------------------------
 export function createBossAI({ boss, level, rng, tuning, fight }) {
   const data = BOSSES[boss];
@@ -246,9 +296,9 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
   if (!rng || typeof rng.next !== 'function' || typeof rng.int !== 'function' || typeof rng.pick !== 'function') {
     throw new TypeError('createBossAI: rng is the fight\'s attack stream (rng.js, fork(\'atk\'))');
   }
-  const D = tuning && Array.isArray(tuning.D) ? tuning.D[level - 1] : undefined;
-  if (!(Number.isFinite(D) && D > 0)) throw new TypeError(`createBossAI: tuning is server/worldboss/tuning.json, with D for level ${level}`);
+  const danger = dangerOf(tuning, level, 'createBossAI');
   attackInterval(1, level, 1, tuning);          // throws on a level or a cadence it cannot use
+  checkNScale(fight, 'createBossAI');
 
   let nextId = 0;                // attack record ids, 1 up, in this arena
   let lastStart = null;          // when the last attack started
@@ -443,7 +493,8 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
 
   // ---- An attack lands (3.0, 5.8) --------------------------------------------------------
   // Every living tank whose centre is inside the area at that moment takes the
-  // weapon's damage times D, at most maxHits times over the whole attack,
+  // weapon's damage times the danger factor of that moment (D x d(n_scale),
+  // above), at most maxHits times over the whole attack,
   // every record it laid counted together ("max one"; the Shadow Meteors'
   // "max two", whose attack is always one record). The Black Sun's falls from 60
   // at its centre to 20 at its edge. Chain Lightning strikes its tank, then
@@ -454,7 +505,7 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
   function land(e, at) {
     const a = e.rec, W = e.W;
     const marks = a.markers.filter((m) => (m.at === undefined ? a.impactAt : m.at) === at);
-    const take = new Map();      // seat -> damage before D
+    const take = new Map();      // seat -> damage before the danger factor
     if (a.weapon === 'chain_lightning') {
       const alive = fight.seats().filter((s) => s.alive);
       for (const m of marks) {
@@ -480,8 +531,9 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
       }
     }
     const hits = [];
+    const f = danger(fight.nScale);
     for (const [s, dmg] of take) {
-      const r = fight.damageTank(s.id, tenth(dmg * D), { weapon: a.weapon, id: a.id });
+      const r = fight.damageTank(s.id, tenth(dmg * f), { weapon: a.weapon, id: a.id });
       if (!r) continue;
       hits.push([s.h, r.dmg, r.hp, r.dead ? 1 : 0]);
       if (W.stunMs && !r.dead) fight.stun(s.id, W.stunMs);
@@ -494,12 +546,14 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
 
   // A flame patch bites every tank standing in it, 8 every 2 s for 6 s, three
   // bites; the patches one attack left bite a tank once a beat however many
-  // it stands in ("max one").
+  // it stands in ("max one"). Each bite takes the danger factor of its own
+  // moment.
   function burn(p) {
     const hits = [];
+    const f = danger(fight.nScale);
     for (const s of fight.seats()) {
       if (!s.alive || !p.circles.some((m) => covers(m, s.x))) continue;
-      const r = fight.damageTank(s.id, tenth(p.dmg * D), { weapon: 'sunfire_orbs', id: p.id });
+      const r = fight.damageTank(s.id, tenth(p.dmg * f), { weapon: 'sunfire_orbs', id: p.id });
       if (r) hits.push([s.h, r.dmg, r.hp, r.dead ? 1 : 0]);
     }
     if (hits.length) fight.out({ type: 'wb', op: 'hit', id: p.id, hits });
@@ -659,10 +713,11 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
 // comes while a merge waits either; one that falls due then comes the moment
 // the fight carries on.
 //
-// Its damage is the boss's: the harness's per-level factor D scales it as it
-// does every point of damage the boss deals (tuning.json), settled to a tenth
-// of a point. PROPOSAL (plan S): D covers the minions too, so the danger pass
-// (4.5) tunes all the harm a level does.
+// Its damage is the boss's: the danger factor D x d(n_scale) (above) scales
+// it as it does every point of damage the boss deals (tuning.json), settled
+// to a tenth of a point, read when a bolt lands or a Driller bites.
+// PROPOSAL (plan S): D covers the minions too, so the danger pass (4.5) tunes
+// all the harm a level does; d goes with D (ruling C10-N36).
 //
 // A minion's hit circle, which the shot test touches (shot-state.js
 // makeIntercept), has radius 0.5 x size x 439 (size in tank heights; one tank
@@ -681,6 +736,8 @@ export function createBossAI({ boss, level, rng, tuning, fight }) {
 //              seats()      every seat in the order they sat down: {id, h,
 //                           side, x, alive}, read only;
 //              nAct(now)    the players actively fighting (4.2);
+//              nScale       the crowd the health follows (4.2), 1 or more:
+//                           the danger's crowd;
 //              phase        1, 2 or 3;
 //              rec          the FightRecords, for when phase 2 began;
 //              fighting     true while the arena is fighting;
@@ -732,11 +789,11 @@ export function createMinions({ boss, level, rng, tuning, fight }) {
   const data = BOSSES[boss];
   if (!data) throw new RangeError(`createMinions: unknown boss ${String(boss)}`);
   if (!rng || typeof rng.int !== 'function') throw new TypeError('createMinions: rng is the fight\'s minion stream (rng.js, fork(\'minion\'))');
-  const D = tuning && Array.isArray(tuning.D) ? tuning.D[level - 1] : undefined;
-  if (!(Number.isFinite(D) && D > 0)) throw new TypeError(`createMinions: tuning is server/worldboss/tuning.json, with D for level ${level}`);
+  const danger = dangerOf(tuning, level, 'createMinions');
   for (const f of ['seats', 'nAct', 'calm', 'surface', 'room', 'addRecord', 'endRecord', 'damageTank', 'out']) {
     if (!fight || typeof fight[f] !== 'function') throw new TypeError(`createMinions: the fight view has no ${f}()`);
   }
+  checkNScale(fight, 'createMinions');
   const kind = data.minion;
   const firesBolts = !kind.contactDps;
   if (firesBolts && !(kind.marker && kind.marker.k === 'strip' && kind.marker.len > 0 && kind.marker.ms > 0 && kind.dmg > 0)) {
@@ -843,9 +900,10 @@ export function createMinions({ boss, level, rng, tuning, fight }) {
   }
   function land(a) {
     const hits = [];
+    const f = danger(fight.nScale);
     for (const s of fight.seats()) {
       if (!s.alive || !a.markers.some((mk) => covers(mk, s.x))) continue;
-      const res = fight.damageTank(s.id, tenth(kind.dmg * D), { weapon: a.weapon, id: a.id });
+      const res = fight.damageTank(s.id, tenth(kind.dmg * f), { weapon: a.weapon, id: a.id });
       if (res) hits.push([s.h, res.dmg, res.hp, res.dead ? 1 : 0]);
     }
     fight.out({ type: 'wb', op: 'hit', id: a.id, hits });
@@ -863,7 +921,7 @@ export function createMinions({ boss, level, rng, tuning, fight }) {
     }
     if (t - m.drill.since < DRILL_MS) return;
     m.drill.since += DRILL_MS;
-    const res = fight.damageTank(tk.id, tenth(kind.contactDps * D), { weapon, id: m.drill.rec });
+    const res = fight.damageTank(tk.id, tenth(kind.contactDps * danger(fight.nScale)), { weapon, id: m.drill.rec });
     if (res) fight.out({ type: 'wb', op: 'hit', id: m.drill.rec, hits: [[tk.h, res.dmg, res.hp, res.dead ? 1 : 0]] });
   }
   // A drilling is over: the fight keeps its record no longer.

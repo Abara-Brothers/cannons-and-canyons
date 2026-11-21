@@ -261,6 +261,8 @@ export async function run(t) {
     eq(tuning.sNodes, S_NODES, 'tuning.sNodes are the crowd nodes of 4.2');
     ok(Array.isArray(tuning.s) && tuning.s.length === 5 && tuning.s.every((row) => Array.isArray(row) && row.length === S_NODES.length && row.every((x) => Number.isFinite(x) && x > 0)),
       'tuning.s holds one positive factor per level and node');
+    ok(Array.isArray(tuning.d) && tuning.d.length === 5 && tuning.d.every((row) => Array.isArray(row) && row.length === S_NODES.length && row.every((x) => Number.isFinite(x) && x > 0)),
+      'tuning.d holds one positive danger factor per level and node of sNodes (ruling C10-N36)');
     const c = tuning.cadence || {};
     ok(Array.isArray(c.base) && c.base.length === 3 && Array.isArray(c.level) && c.level.length === 5 && c.crowdMin > 0 && c.crowdMin <= 1 && c.crowdStep >= 0,
       'tuning.cadence has base per phase, level per level, crowdMin and crowdStep');
@@ -271,6 +273,7 @@ export async function run(t) {
       eq(tuning.M, [1, 1, 1, 1, 1], 'starting M');
       eq(tuning.F, [0.6, 0.6, 0.6, 0.6, 0.6], 'starting F');
       eq(tuning.D, [1, 1, 1, 1, 1], 'starting D');
+      eq(tuning.d, [1, 2, 3, 4, 5].map(() => S_NODES.map(() => 1)), 'starting d: 1.0 everywhere');
       eq(tuning.cadence, START_CADENCE, 'starting cadence: spec 3.0');
       eq(tuning.arenaMemMiB, null, 'arenaMemMiB before the load test');
       eq(attackInterval(3, 5, 16, tuning), 2520, 'the file\'s own cadence gives the spec\'s interval');

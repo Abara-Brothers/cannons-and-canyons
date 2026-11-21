@@ -70,11 +70,13 @@ const at = (a, m) => (m.at === undefined ? a.impactAt : m.at);
 // ---- The boss on its own ----------------------------------------------------------
 // The boss's AI against a stand-in fight: `tanks` ({id, h, side, x}) stand
 // where a case puts them and never die (a hit answers the health it would
-// leave a whole tank); nAct, the phase and the mega form are whatever the
-// case sets. Every record the boss lays, every tank it hits, stuns or drags
-// and every frame it sends is kept with the moment it happened.
-function lone({ boss, tanks, nAct = 1, phase = 1, mega = false, tuning = TUNING, seed = 7 }) {
-  const F = { recs: [], frames: [], hits: [], stuns: [], pulled: [], phase, mega, nAct, calm: null, fighting: true, now: 1e9 };
+// leave a whole tank); nAct, nScale (the crowd the health follows, which the
+// boss's danger reads: fight-danger.mjs), the phase and the mega form are
+// whatever the case sets. Every record the boss lays, every tank it hits,
+// stuns or drags and every frame it sends is kept with the moment it
+// happened.
+export function lone({ boss, tanks, nAct = 1, nScale = 1, phase = 1, mega = false, tuning = TUNING, seed = 7 }) {
+  const F = { recs: [], frames: [], hits: [], stuns: [], pulled: [], phase, mega, nAct, nScale, calm: null, fighting: true, now: 1e9 };
   F.seats = tanks.map((tk) => ({ alive: true, ...tk }));
   F.ai = createBossAI({
     boss, level: LEVEL(boss), rng: makeRng(seed).fork('atk'), tuning,
@@ -82,6 +84,7 @@ function lone({ boss, tanks, nAct = 1, phase = 1, mega = false, tuning = TUNING,
       arena: ARENA(boss),
       seats: () => F.seats,
       nAct: () => F.nAct,
+      get nScale() { return F.nScale; },
       get phase() { return F.phase; },
       get mega() { return F.mega; },
       get fighting() { return F.fighting; },
