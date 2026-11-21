@@ -2557,6 +2557,39 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     if (!/^\|[\s:|-]+$/.test((table[1] || '').trim())) bad.push('README.md\'s modes table has no header separator under its first line');
     else if (table.length - 2 !== FIVE.length) bad.push(`README.md's modes table has ${table.length - 2} rows; it must have one for each of the five modes`);
   }
+
+  // The field manual has a World Boss chapter (spec 9.10): seven buttons in
+  // the rail numbered 01 to 07, seven sections, and every document that counts
+  // the chapters says seven. The camera sentence that stopped being true when
+  // the follow camera reached every mode must not come back, and the first-time
+  // card's four lines (spec 2.3) must stand word for word both in the chapter
+  // and in public/wb/wb-hud.js, so the manual and the card cannot drift apart.
+  {
+    const html = read('public/index.html');
+    const rail = [...html.matchAll(/<button[^>]*class="fm-ch[ "][^>]*>\s*<i>([^<]*)<\/i>/g)].map((m) => m[1]);
+    const secs = [...html.matchAll(/<section class="fm-chap[ "]/g)].length;
+    if (rail.length !== 7 || secs !== 7) bad.push(`public/index.html's field manual has ${rail.length} rail buttons and ${secs} chapters; it must have 7 of each`);
+    else if (rail.some((n, i) => n !== String(i + 1).padStart(2, '0'))) bad.push(`public/index.html's rail numbers read ${rail.join(', ')}; they must read 01 to 07 in order`);
+    if (!/<i>07<\/i><span>World Boss<\/span>/.test(html)) bad.push('public/index.html: rail button 07 must read World Boss');
+    if (!/<!-- Seven chapters in a left rail/.test(html)) bad.push('public/index.html: the field manual comment must say Seven chapters');
+    if (!/'The seven-chapter field manual'/.test(read('public/bay.js'))) bad.push("public/bay.js: the How to play row must say 'The seven-chapter field manual'");
+    if (!/a seven-chapter field manual/.test(read('store/STORE_LISTING.md'))) bad.push('store/STORE_LISTING.md: the feature line must say a seven-chapter field manual');
+    for (const rel of ['public/index.html', 'public/bay.js', 'store/STORE_LISTING.md']) if (/six-chapter/i.test(read(rel))) bad.push(`${rel}: still says six-chapter`);
+    if (/Shots never yank the view/.test(html)) bad.push('public/index.html: "Shots never yank the view" is false in every mode since the follow camera and must not come back');
+    const secAt = html.indexOf('<section class="fm-chap" data-chap="worldboss"');
+    const secEnd = secAt < 0 ? -1 : html.indexOf('</section>', secAt);
+    const hud = read('public/wb/wb-hud.js');
+    const linesAt = hud.indexOf('const CARD_LINES = Object.freeze([');
+    const linesEnd = linesAt < 0 ? -1 : hud.indexOf(']);', linesAt);
+    if (secEnd < 0) bad.push('public/index.html has no worldboss chapter this rule can read');
+    else if (linesEnd < 0) bad.push('public/wb/wb-hud.js has no CARD_LINES block this rule can read');
+    else {
+      const chapter = html.slice(secAt, secEnd).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+      const lines = [...hud.slice(linesAt, linesEnd).matchAll(/'((?:[^'\\]|\\.)*)'/g)].map((m) => m[1]);
+      if (lines.length !== 4) bad.push(`public/wb/wb-hud.js CARD_LINES holds ${lines.length} lines; the manual checks four`);
+      for (const line of lines) if (!chapter.includes(line)) bad.push(`the worldboss chapter lacks the first-time card line verbatim: "${line}"`);
+    }
+  }
   if (bad.length) fail(`the World Boss is counted as a sixth mode, or a document miscounts:\n      ${bad.join('\n      ')}`);
   else ok('the five modes stay five in room-engine, bay.js and home_fit, and every document that counts them names the daily World Boss beside them');
 }

@@ -2653,7 +2653,7 @@ SCREENS.settings = function () {
     // 812x375 and 932x430 (owner, 2026-10-07: all text visible). Both are the
     // column's LAST children, so the rows above them keep their positions and
     // morphChildren() re-morphs nothing that stays.
-    + (callsign.open ? '' : row('How to play', 'The six-chapter field manual', 'Open', 'data-old="helpHomeBtn"'))
+    + (callsign.open ? '' : row('How to play', 'The seven-chapter field manual', 'Open', 'data-old="helpHomeBtn"'))
     // The credit card also stands down while the World Boss rows show: the
     // right column then holds Arena detail and Privacy policy (below), and
     // ends at the frame's foot (the header's chip still says Abara Brothers).

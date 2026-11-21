@@ -75,7 +75,7 @@ visitor actually has. Everything in a blockquote below IS paste-ready copy.
 > ★ Fire and poison that keep burning turn after turn
 > ★ Health-based battles — destroy the enemy tank to win
 > ★ Crisp HD pixel-art mountains across five biomes, phone + tablet, built for landscape
-> ★ Easy to pick up — your first battle walks you through the shot, and a six-chapter field manual is always on hand
+> ★ Easy to pick up — your first battle walks you through the shot, and a seven-chapter field manual is always on hand
 > ★ No sign-up needed, no ads, no in-app purchases, no tracking. Tap and play.
 >
 > Made by Abara Brothers.

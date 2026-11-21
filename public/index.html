@@ -288,7 +288,7 @@
   <div id="toast"></div>
 
   <!-- ============ FIELD MANUAL (how to play) ============ -->
-  <!-- Six chapters in a left rail, one pane at a time — landscape-native, and
+  <!-- Seven chapters in a left rail, one pane at a time — landscape-native, and
        the only shape that holds the whole game without a wall of text. Opened
        from the battle "?" and from the home dashboard's How to play pill; both
        go through openHelp(). Nothing from the old three-tab modal was dropped:
@@ -315,6 +315,7 @@
           <button type="button" class="fm-ch" data-chap="terrain"><i>04</i><span>Terrain</span></button>
           <button type="button" class="fm-ch" data-chap="turns"><i>05</i><span>Turns</span></button>
           <button type="button" class="fm-ch" data-chap="modes"><i>06</i><span>Modes</span></button>
+          <button type="button" class="fm-ch" data-chap="worldboss"><i>07</i><span>World Boss</span></button>
         </nav>
         <div class="fm-pane" id="fmPane">
         <section class="fm-chap active" data-chap="aiming">
@@ -476,10 +477,48 @@
             </div>
           </div>
         </section>
+        <section class="fm-chap" data-chap="worldboss">
+          <h3 class="fm-h">The daily World Boss</h3>
+          <div class="fm-facts">
+            <div class="hb-fact">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="3.2" fill="currentColor"/><path d="M12 1.8v3.4M12 18.8v3.4M1.8 12h3.4M18.8 12h3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              <div><b>Everyone fires at once</b><span>Once a day, at a random time, a World Boss appears for everyone. The timer under the Boss Fight card counts down, then becomes the JOIN button. Everyone fires at once. After each shot you reload for 5 seconds.</span></div>
+            </div>
+            <div class="hb-fact">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6L22 20.4H2z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M12 9.4v5.2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.3" fill="currentColor"/></svg>
+              <div><b>Red means move</b><span>Red on the ground means a big attack lands there in 1.5 seconds. Drive out. Your fuel refills while you stand still.</span></div>
+            </div>
+            <div class="hb-fact">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2" opacity=".55"/><circle cx="12" cy="12" r="5.2" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="1.9" fill="currentColor"/></svg>
+              <div><b>Weak spot and volleys</b><span>Hit the glowing weak spot for double damage. Three players on it within a second is a VOLLEY: +25% each.</span></div>
+            </div>
+            <div class="hb-fact">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l2.6 5.6 6 .8-4.4 4.2 1.1 6-5.3-2.9-5.3 2.9 1.1-6L3.4 9.2l6-.8z" fill="currentColor"/></svg>
+              <div><b>Kill credit</b><span>Deal 1% of its health to earn kill credit. Destroyed? You are back in 10 seconds with full health.</span></div>
+            </div>
+            <div class="hb-fact">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c0-4.4 3.6-8 8-8s8 3.6 8 8z" fill="currentColor" opacity=".55"/><rect x="8.6" y="3.4" width="6.8" height="6.8" rx="1.6" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M12 5.6v2.4M10.8 6.8h2.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              <div><b>Minions and crates</b><span>In its second phase the boss sends minions. Down one and it drops a supply crate: drive over it to refill your three specials.</span></div>
+            </div>
+            <div class="hb-fact">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20V8l4.6 5L12 4l4.4 9L21 8v12z" fill="currentColor"/></svg>
+              <div><b>MEGA</b><span>When 15 or more players are fighting, the boss fuses into its MEGA form. Firing and the clock pause for 6 seconds while it fuses, and its health bar fills back up.</span></div>
+            </div>
+            <div class="hb-fact">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.4" cy="10.4" r="6.4" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M15.4 15.4l5 5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="M7.6 10.4h5.6M10.4 7.6v5.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              <div><b>The camera</b><span>The arena is wider than your screen. The camera keeps your tank and the boss in view, follows your own shells and comes back to you. Arrows at the screen&rsquo;s edge point to the boss, minions and squad mates out of view. Two fingers pinch and pan.</span></div>
+            </div>
+          </div>
+          <div class="fm-stats">
+            <div class="fm-stat"><i>Players per arena</i><b>50</b></div>
+            <div class="fm-stat"><i>Reload</i><b>5 s</b></div>
+            <div class="fm-stat"><i>Time to win</i><b>10:00</b></div>
+          </div>
+        </section>
         </div>
       </div>
       <footer class="fm-foot">
-        <span class="fm-count" id="fmCount">Chapter 1 of 6</span>
+        <span class="fm-count" id="fmCount">Chapter 1 of 7</span>
         <button id="fmNext" class="btn primary fm-next" type="button">Next</button>
       </footer>
     </div>
