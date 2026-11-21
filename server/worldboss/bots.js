@@ -15,11 +15,26 @@
 //   - it fires once its 5 s reload is over, after a delay of fireAfter
 //     [mean, spread] ms. PROPOSAL (plan S): the spec's "0.9 +- 0.4 s" as a
 //     delay drawn evenly between mean - spread and mean + spread;
-//   - it aims at the weak spot weakFrac of the time, otherwise at the body,
-//     as the boss stands when it fires, with the solver (aim.js), and misses
-//     by its angle error, errorDeg (a normal spread, in degrees). PROPOSAL
-//     (plan S): "a point on the boss's body" (5.11) is the centre the boss
-//     script poses it at, the point a player aims for;
+//   - it plays by what a player can see (spec 4.4, ruling C10-N36), two
+//     rules:
+//     (1) no shot at a hidden body. When its reload and delay are over and
+//         the boss's body is hidden (the pose says hidden: Cratermaw
+//         burrowed, drawn as nothing), it does not fire: it looks again a
+//         retry step (RETRY_MS) later, and again, and fires at the first
+//         look that finds the body showing, aimed at the pose of that
+//         moment. It never fires sooner than its reload and delay allow,
+//         and nothing is drawn while it waits;
+//     (2) the weak-spot share counts only exposed moments. It aims at the
+//         weak spot weakFrac of the shots it fires while the weak spot is
+//         exposed (weakSpotAt says exposed: true), and at the body
+//         otherwise. The target stream is drawn once for each shot fired
+//         while the weak spot is exposed, and never otherwise; a skilled
+//         bot's special, which goes to the weak spot (below), draws nothing
+//         from it either;
+//   - it aims as the boss stands when it fires, with the solver (aim.js),
+//     and misses by its angle error, errorDeg (a normal spread, in
+//     degrees). PROPOSAL (plan S): "a point on the boss's body" (5.11) is
+//     the centre the boss script poses it at, the point a player aims for;
 //   - specials: 'weak' fires a special only while the weak spot is exposed,
 //     and then at the weak spot; a number is the share of shots fired with a
 //     special while it has one left. PROPOSAL (plan S): which special is
@@ -229,8 +244,12 @@ export function createBot({ id, profile, rng, fight, script, boss } = {}) {
     // throw here would leave the beat it was stepped in, so a pose that throws
     // is a shot it cannot make now: it tries again after RETRY_MS, as it does
     // for a shot it cannot reach. The fight's own guard logs the fault.
-    let bs, weak;
-    try { bs = bossCopy(fight, script, boss, minionWeapon); weak = script.weakSpotAt(bs, now); } catch { retryAt = now + RETRY_MS; return; }
+    let bs, body, weak;
+    try { bs = bossCopy(fight, script, boss, minionWeapon); body = script.poseAt(bs, now); weak = script.weakSpotAt(bs, now); } catch { retryAt = now + RETRY_MS; return; }
+    // NO SHOT AT A HIDDEN BODY (spec 4.4, ruling C10-N36): no player can
+    // aim at a boss drawn as nothing. It looks again a retry step later,
+    // before any draw, so the wait moves none of its streams.
+    if (body.hidden === true) { retryAt = now + RETRY_MS; return; }
     const loaded = Object.keys(s.ammo).filter((w) => s.ammo[w] > 0);
     let w = 'cannon';
     let atWeak = null;
@@ -239,9 +258,11 @@ export function createBot({ id, profile, rng, fight, script, boss } = {}) {
     } else if (loaded.length && R.special.next() < prof.specials) {
       w = R.special.pick(loaded);
     }
-    if (atWeak === null) atWeak = R.target.next() < prof.weakFrac;
-    let pose;
-    try { pose = atWeak ? weak : script.poseAt(bs, now); } catch { retryAt = now + RETRY_MS; return; }
+    // THE WEAK-SPOT SHARE COUNTS ONLY EXPOSED MOMENTS (spec 4.4, ruling
+    // C10-N36): the target stream is drawn only while the weak spot is
+    // exposed; otherwise it aims at the body and draws nothing.
+    if (atWeak === null) atWeak = weak.exposed === true && R.target.next() < prof.weakFrac;
+    const pose = atWeak ? weak : body;
     const to = { x: WB_FX + pose.x01 * WB_FW, y: pose.y01 * WB_H };
     const f = to.x >= s.x ? 1 : -1;
     const from = { x: s.x, y: s.y };

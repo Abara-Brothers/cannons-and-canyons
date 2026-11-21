@@ -11,7 +11,11 @@
 // real fight (server/worldboss/fight.js) on the stub boss script.
 //
 // The case labels and their count (6) are the plan's. Each rule's edges are
-// checked inside the case the rule belongs to.
+// checked inside the case the rule belongs to. Later rulings add their own
+// cases beside them: the damage stage in the bot's copy of the boss, and
+// what a player can see (ruling C10-N36, task S24b: no shot at a hidden
+// body, and the weak-spot share counts only the shots fired while the weak
+// spot is exposed).
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { makeSuite, makeClock } from './wb/kit.mjs';
@@ -517,14 +521,17 @@ t.case('typical bot fires on reload, keeps its lane, takes a crate within 2,000'
   // The profile's other choices, with no aim error, so each shot tells what
   // it was aimed at: the weak spot's solution or the body's (every special
   // in the rack flies the Cannon's arc). The typical bot aims at the weak
-  // spot about 35% of the time, and fires a special about 30% of its shots
-  // while it has one: its three specials' two shots each, then the Cannon.
+  // spot about 35% of the shots it fires while the weak spot is exposed
+  // (ruling C10-N36; here the stub's is shown exposed throughout), and fires
+  // a special about 30% of its shots while it has one: its three specials'
+  // two shots each, then the Cannon.
   const sols = (A) => {
     const from = { x: home, y: A.seat(1).y }, pts = stubPoints('lunar');
     const one = (to) => { const q = solveAim({ from, to, facing: 1, gravityMul: lunar, weapon: 'cannon' }); return `${q.a}/${q.p}`; };
     return { weak: one(pts.weak), body: one(pts.body) };
   };
-  const D = botArena({ profile: { ...PROFILES.typical, errorDeg: 0 }, botSeed: 41 });
+  const exposed = { ...STUB, weakSpotAt: (s, t) => ({ ...STUB.weakSpotAt(s, t), exposed: true }) };
+  const D = botArena({ profile: { ...PROFILES.typical, errorDeg: 0 }, botSeed: 41, script: exposed });
   D.run(D.fight.startAt + 300000);
   const S = sols(D);
   const shots = D.fires.map((f) => ({ w: f.shot.w, at: `${f.shot.a}/${f.shot.p}` }));
@@ -544,7 +551,6 @@ t.case('typical bot fires on reload, keeps its lane, takes a crate within 2,000'
   ok(specials.length === 6 && specials[5][0] >= 8 && specials[5][0] <= 40, `spread over the shots, not all at once (the sixth is shot ${specials.length && specials[5][0] + 1})`);
   // The skilled bot fires its specials only while the weak spot is exposed,
   // and then at the weak spot; with it hidden, never.
-  const exposed = { ...STUB, weakSpotAt: (s, t) => ({ ...STUB.weakSpotAt(s, t), exposed: true }) };
   const E = botArena({ profile: { ...PROFILES.skilled, errorDeg: 0 }, script: exposed });
   E.run(E.fight.startAt + 60000);
   const eShots = E.fires.map((f) => ({ w: f.shot.w, at: `${f.shot.a}/${f.shot.p}` }));
@@ -650,6 +656,149 @@ t.case('the bot\'s copy of the boss carries the damage stages', () => {
   const last = made[made.length - 1];
   eq(last.records.stages, [{ stage: 1, at }], 'its copy has the fight\'s stage records');
   eq(STUB.poseAt(last.s, A.now()).stage, 1, 'and its pose is at the fight\'s stage');
+});
+
+// ---- What a player can see (spec 4.4, ruling C10-N36) -----------------------------------------
+// No bot fires at a body that is hidden (the stub burrows for an Undermine, from the record's t0
+// until it erupts at impactAt, drawn as nothing, as Cratermaw does), and the weak-spot share is a
+// share of the shots fired while the weak spot is exposed. The burrows laid here have no marker,
+// so there is nothing to dodge, and the crates are kept away, so every shot is fired from the
+// bot's own lane and its aim (with no aim error) tells what it was aimed at.
+const RETRY = 500;   // bots.js RETRY_MS, its retry step (the first case checks it)
+const NO_CRATES = () => [];
+const burrow = (id, t0, len) => ({ id, weapon: 'undermine', t0, markerAt: t0, impactAt: t0 + len, markers: [], seed: 1, targets: [], show: false });
+// The stub as the bot's copy of it stands at `at`, made from the fight's records as bots.js makes
+// its copy (no minion's record is laid in these cases).
+function stubAt(A, at) {
+  const r = A.fight.rec;
+  const s = STUB.createScript({ bossId: A.fight.bossId, seed: r.seed, openAt: r.openAt }, structuredClone({
+    seed: r.seed, openAt: r.openAt, startAt: r.startAt, size: r.size, phases: r.phases, stages: r.stages,
+    attacks: r.attacks, megaAt: r.megaAt, end: r.end, gen: r.gen,
+  }));
+  return { body: STUB.poseAt(s, at), weak: STUB.weakSpotAt(s, at) };
+}
+// The solver's Cannon shot from the bot's seat at a point of the boss, as 'a/p'.
+function solFrom(A, pt) {
+  const s = A.seat(1), to = toWorld(pt);
+  const q = solveAim({ from: { x: s.x, y: s.y }, to, facing: to.x >= s.x ? 1 : -1, gravityMul: gravityMul(A.fight.arena), weapon: 'cannon' });
+  return q ? `${q.a}/${q.p}` : null;
+}
+const shotOf = (f) => `${f.shot.a}/${f.shot.p}`;
+
+t.case('a bot holds its fire at a hidden body and fires within one retry step of it showing (C10-N36)', () => {
+  ok(/^const RETRY_MS = 500;/m.test(SRC('../server/worldboss/bots.js')), 'the retry step is 500 ms (bots.js RETRY_MS)');
+  // A typical bot with no aim error that always aims at the body (its delay after the reload is
+  // 0.5-1.3 s). Each time its reload ends, the stub burrows from that moment for 1.5 s, 1.75 s,
+  // ... 3.25 s: longer than the delay, so every shot it would have fired falls while the body is
+  // hidden. In the third burrow a Moon Slam carries the stub to 26,460, so the body shows
+  // somewhere else than where it went down.
+  const A = botArena({ profile: { ...PROFILES.typical, errorDeg: 0, weakFrac: 0, specials: 0 }, botSeed: 23, crates: NO_CRATES });
+  A.run(A.fight.startAt);
+  let readyAt = A.fight.startAt;   // its first reload ends as the fight starts
+  const rows = [];
+  for (let k = 0; k < 8; k++) {
+    const b = burrow(`und${k}`, readyAt, 1500 + 250 * k);
+    A.fight.hooks.addRecord(b);
+    if (k === 2) A.fight.hooks.addRecord({ id: 'slam', weapon: 'moon_slam', t0: readyAt + 200, markerAt: readyAt + 200, impactAt: readyAt + 1200, markers: [{ k: 'circle', x: 26460, r: 900 }], seed: 1, targets: [], show: true });
+    const n = A.fires.length;
+    while (A.fires.length === n && A.now() < b.impactAt + 3000) A.run(A.now() + DRIVE_TICK_MS);
+    const f = A.fires[n];
+    if (!ok(f && f.r && f.r.ok, `burrow ${k + 1}: it fired, and the fight took the shot`)) return;
+    rows.push({ k, b, f });
+    readyAt = f.at + COOLDOWN_MS;
+  }
+  const when = rows.map(({ b, f }) => f.at - b.impactAt);
+  ok(when.every((d) => d >= 0 && d < RETRY + DRIVE_TICK_MS), `each shot after the body showed, within one retry step (+ a tick): ${when.join(', ')} ms`);
+  ok(A.fires.every((f) => !stubAt(A, f.at).body.hidden), 'no shot at a moment the body was hidden');
+  const right = rows.filter(({ f }) => shotOf(f) === solFrom(A, stubAt(A, f.at).body));
+  eq(right.length, rows.length, 'each aimed at the body as it stood at that moment');
+  eq(Math.round(toWorld(stubAt(A, rows[2].f.at).body).x), 26460, 'the third at 26,460, where the slam carried it while it was down');
+  // The reload and the delay still bind. After a wait for the body, the next shot still waits a
+  // whole reload and at least the profile's least delay; and a burrow over before the delay is
+  // (0.3 s from the reload's end) changes nothing: it fires 0.5-1.3 s after its reload, as ever.
+  const gaps = A.fires.slice(1).map((f, i) => f.at - A.fires[i].at);
+  ok(gaps.every((g) => g >= COOLDOWN_MS + 500), `each shot at least 5.5 s after the last: ${gaps.join(', ')}`);
+  A.fight.hooks.addRecord(burrow('short', readyAt, 300));
+  const n = A.fires.length;
+  A.run(readyAt + 1300 + 2 * DRIVE_TICK_MS);
+  const f = A.fires[n];
+  ok(f && f.at >= readyAt + 500 && f.at < readyAt + 1300 + DRIVE_TICK_MS, `a burrow over before its delay: it fired ${f ? f.at - readyAt : 'nothing'} ms after its reload (0.5-1.3 s, + a tick)`);
+});
+
+t.case('the weak-spot share counts only the shots fired while it is exposed (C10-N36)', () => {
+  // 200 seeded decisions for each profile, with no aim error and no specials, so every shot is the
+  // Cannon and its aim is the solver's for the weak spot or for the body. With the weak spot never
+  // exposed (the stub's own), none is at the weak spot; with it exposed throughout, the share is
+  // the profile's weakFrac within 0.1 (about 3 standard deviations of 200 draws at 0.35).
+  const exposed = { ...STUB, weakSpotAt: (s, at) => ({ ...STUB.weakSpotAt(s, at), exposed: true }) };
+  const decide = (name, script) => {
+    const out = [];
+    for (let seed = 61; out.length < 200 && seed < 71; seed++) {
+      const A = botArena({ profile: { ...PROFILES[name], errorDeg: 0, specials: 0 }, botSeed: seed, script, crates: NO_CRATES });
+      A.run(A.fight.startAt + 590000);
+      const P = stubAt(A, A.now()), weak = solFrom(A, P.weak), body = solFrom(A, P.body);
+      for (const f of A.fires) out.push(shotOf(f) === weak ? 'weak' : shotOf(f) === body ? 'body' : 'other');
+    }
+    return out.slice(0, 200);
+  };
+  for (const name of ['skilled', 'typical', 'poor']) {
+    const shut = decide(name, STUB), open = decide(name, exposed);
+    eq([shut.length, open.length], [200, 200], `${name}: 200 decisions each way`);
+    eq(shut.filter((d) => d !== 'body').length, 0, `${name}, the weak spot not exposed: all 200 at the body (${shut.filter((d) => d === 'weak').length} at the weak spot)`);
+    ok(open.every((d) => d !== 'other'), `${name}, exposed: each at the weak spot or the body`);
+    near(open.filter((d) => d === 'weak').length / 200, PROFILES[name].weakFrac, 0.1, `${name}, exposed: the weak-spot share against weakFrac ${PROFILES[name].weakFrac}`);
+  }
+  // The target stream is drawn only for a shot fired while the weak spot is exposed. A bot whose
+  // weak spot opens only at 2:00 makes, from then on, the very choices a bot of its seed makes
+  // from its first shot with the weak spot open throughout: nothing was drawn for those before.
+  let openFrom = Infinity;
+  const later = { ...STUB, weakSpotAt: (s, at) => ({ ...STUB.weakSpotAt(s, at), exposed: at >= openFrom }) };
+  const prof = { ...PROFILES.typical, errorDeg: 0, specials: 0 };
+  const L = botArena({ profile: prof, botSeed: 77, script: later, crates: NO_CRATES });
+  openFrom = L.fight.startAt + 120000;
+  L.run(L.fight.startAt + 300000);
+  const Y = botArena({ profile: prof, botSeed: 77, script: exposed, crates: NO_CRATES });
+  Y.run(Y.fight.startAt + 300000);
+  const kind = (A, f) => (shotOf(f) === solFrom(A, stubAt(A, f.at).weak) ? 'weak' : 'body');
+  const shutL = L.fires.filter((f) => f.at < openFrom).map((f) => kind(L, f));
+  const openL = L.fires.filter((f) => f.at >= openFrom).map((f) => kind(L, f));
+  ok(shutL.length >= 15 && shutL.every((k) => k === 'body'), `before 2:00, ${shutL.length} shots, all at the body`);
+  ok(openL.length >= 20 && openL.includes('weak'), `from 2:00, ${openL.length} shots, ${openL.filter((k) => k === 'weak').length} at the weak spot`);
+  eq(openL, Y.fires.map((f) => kind(Y, f)).slice(0, openL.length), 'the same choices as the bot of its seed with the weak spot open from its first shot');
+});
+
+t.case('with the body hidden and the weak spot exposed by turns, the same seed gives the same shots twice (C10-N36)', () => {
+  // The stub burrows for 2 s in every 7 and shows its weak spot for 3 s in every 6. Played twice
+  // from one seed, with the clock and the unseeded random number booby-trapped as in 'bots are
+  // pure', the bot sends the same frames and makes the same shots; another seed makes others.
+  // Every shot is at a moment the body shows, and every one at the weak spot at a moment it was
+  // exposed.
+  const opens = (at) => Math.floor(at / 3000) % 2 === 0;
+  const turns = { ...STUB, weakSpotAt: (s, at) => ({ ...STUB.weakSpotAt(s, at), exposed: opens(at) }) };
+  const play = (botSeed) => {
+    const A = botArena({ botSeed, players: 2, profile: { ...PROFILES.typical, errorDeg: 0 }, script: turns, crates: NO_CRATES });
+    for (let k = 0; k < 18; k++) A.fight.hooks.addRecord(burrow(`b${k}`, A.fight.startAt + 7000 * k + 2500, 2000));
+    A.run(A.fight.startAt + 120000);
+    return { A, frames: JSON.stringify(A.frames), shots: A.fires.map((f) => [f.at, f.shot.w, f.shot.a, f.shot.p]) };
+  };
+  const trap = () => { throw new Error('a clock or an unseeded random number was read'); };
+  const keep = { random: Math.random, now: Date.now, perf: performance.now };
+  let one, two, other;
+  try {
+    Math.random = trap; Date.now = trap; performance.now = trap;
+    one = play(13); two = play(13); other = play(14);
+  } finally {
+    Math.random = keep.random; Date.now = keep.now; performance.now = keep.perf;
+  }
+  ok(one.shots.length >= 15, `the bot fired ${one.shots.length} times in 2:00`);
+  ok(one.frames === two.frames, 'the same seed: the same frames, to the byte');
+  eq(one.shots, two.shots, 'and the same shots');
+  ok(JSON.stringify(one.shots) !== JSON.stringify(other.shots), 'another seed: other shots');
+  const A = one.A;
+  const seen = A.fires.map((f) => ({ f, P: stubAt(A, f.at) }));
+  ok(seen.every(({ P }) => !P.body.hidden), 'no shot while the body was hidden');
+  const atWeak = seen.filter(({ f, P }) => shotOf(f) === solFrom(A, P.weak));
+  ok(atWeak.length >= 1 && atWeak.every(({ f }) => opens(f.at)), `${atWeak.length} at the weak spot, each while it was exposed (${atWeak.map(({ f }) => f.at - A.fight.startAt).join(', ')} ms in)`);
 });
 
 // ---- 6. Bots are pure ------------------------------------------------------------------------

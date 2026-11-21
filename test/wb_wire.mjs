@@ -19,7 +19,8 @@
 // The in-process cases, on the real boss script and hit volumes, for the
 // rulings that name S23: the guard on the boss's geometry, in the fight and
 // in a bot (C10-N3, C10-N13 section 6 S23 (2)); a blast under a sinking
-// Cratermaw (C10-N13 S23 (3));
+// Cratermaw (C10-N13 S23 (3)); a bot that holds its fire while Cratermaw is
+// burrowed (ruling C10-N36, task S24b);
 // the pose generation a client rebuilds after a size step (RL-7); a real
 // damage stage in the bots' copy of the boss (C10-N16 (2), C10-N18 (5));
 // MOVES for all five bosses (C9-F10); and a tracking attack's lock record in
@@ -588,6 +589,43 @@ t.case('a blast under a sinking Cratermaw splashes only what shows above its lin
     eq(imp[0].f.dmg, pick.want, `the fight splashes the boss by what shows above the line (${pick.want}), not by the boss as it stood (${pick.asStood})`);
     eq(imp[0].f.hp, A.fight.boss.max - pick.want, 'and the bar is down by it');
   }
+});
+
+t.case('a bot holds its fire while Cratermaw is burrowed and fires within one retry step of it showing (C10-N36)', () => {
+  // The real boss script: an Undermine laid at t0 has Cratermaw hidden (burrow 1, drawn as
+  // nothing) from about t0 + 1.06 s to t0 + 3.0 s. The bot is ready as the fight starts and
+  // fires 0.9 s later (a fixed delay), with no aim error and no weak-spot share; the Undermine is
+  // laid 1 s before the start, so that shot falls while the body is hidden. bots.js's retry step
+  // is 500 ms (RETRY_MS).
+  const A = arena();
+  A.fight.join({ id: ID(32), name: 'CPU 3', squad: null, rack: [...RACK], skin: 'olive', bot: true }, A.clock.now());
+  const fires = [];
+  const watched = new Proxy(A.fight, {
+    get(target, k) {
+      if (k === 'fire') return (id, shot, now) => { const r = target.fire(id, shot, now); fires.push({ at: now, shot: { ...shot }, r }); return r; };
+      const v = Reflect.get(target, k);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+  const prof = { errorDeg: 0, fireAfter: [900, 0], weakFrac: 0, dodge: [0, 500], specials: 0 };
+  const bot = createBot({ id: ID(32), profile: prof, rng: makeRng(5), fight: watched, script: SCRIPT, boss: 'cratermaw' });
+  const start = A.fight.startAt, t0 = start - 1000;
+  A.fight.hooks.addRecord(undermineAt(t0));
+  const copy = SCRIPT.createScript({ bossId: 'cratermaw', seed: A.fight.rec.seed, openAt: A.fight.rec.openAt }, structuredClone(A.fight.rec));
+  let h0 = null, h1 = null;
+  for (let at = t0; at < t0 + 6000 && h1 === null; at += 5) {
+    const hidden = SCRIPT.poseAt(copy, at).hidden === true;
+    if (hidden && h0 === null) h0 = at;
+    if (!hidden && h0 !== null) h1 = at;
+  }
+  ok(h0 !== null && h1 !== null && h0 <= start + 900 && start + 900 < h1, `hidden from +${h0 - t0} to +${h1 - t0} ms, over its shot at the start + 0.9 s (+${start + 900 - t0} ms)`);
+  while (!fires.length && A.clock.now() < start + 8000) { A.to(A.clock.now() + DRIVE_TICK_MS); bot.step(A.clock.now()); }
+  const f = fires[0];
+  if (!ok(f && f.r && f.r.ok, 'it fired, and the fight took the shot')) return;
+  ok(f.at >= h1 && f.at < h1 + 500 + DRIVE_TICK_MS, `its shot ${f.at - h1} ms after the body showed: none while hidden, then within one retry step (+ a tick)`);
+  ok(SCRIPT.poseAt(copy, f.at).hidden === false, 'the body shows at that moment');
+  const want = aimed(A, ID(32));
+  eq([f.shot.a, f.shot.p, f.shot.f], [want.a, want.p, want.f], 'aimed at the body as it stands at that moment');
 });
 
 t.case('a client rebuilds the fight\'s pose generation after a size step (RL-7)', () => {
