@@ -32,7 +32,7 @@
 // player, an expired disconnect hold, the clock) runs first, in time order,
 // before the input given with it; step(now) runs only that.
 //
-// createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test, ev, from })
+// createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test, ev, from, mergeHold })
 //   level    1-5; it names the boss and so the arena (wb-const's BOSSES);
 //   idx      this arena's number in its event (1-6);
 //   seed     every random draw of this arena comes from it (rng.js);
@@ -64,13 +64,18 @@
 //            The fight is then made again as it stood at `at` and goes on
 //            from `now` (Restarts, below); seed, idx, the level and openAt
 //            are the entry's own.
+//   mergeHold  the tuning harness's alone (ruling C10-N35; spec 4.5): true
+//            holds the merge, so the crowd never calls it and only
+//            forceMerge does, at the harness's moment. Taken only with ev
+//            null: an event's arena, a test arena too, throws.
 //
 // The event (event.js, S14) seats its players here and also tells the fight
 // two things only it knows: the reload a player brings from another arena of
 // the same event (join's lastFireAt: one reload per person per event, 5.6),
 // and the seats it holds for a squad's members on their way (join's hold,
 // and hold(); 5.5). It ends a developer's test arena early (end) and calls
-// its forced merge (forceMerge).
+// its forced merge (forceMerge), which the tuning harness also calls under
+// its merge hold (mergeHold).
 //
 // Frames are the protocol's own ({type: 'wb', op, ...}, spec 5.9), whole as
 // they go on the wire. A player-facing frame never carries an identity, a
@@ -122,6 +127,19 @@ const sizeFor = (n) => (n >= SIZE_L ? 'L' : n >= SIZE_M ? 'M' : 'S');
 // R17: the merge waits for the boss's attacks landing within 2 s of the
 // moment it is called; those landing later are cancelled.
 const MERGE_WAIT_MS = 2000;
+// 4.3 (ruling C10-N35): the mega bar is sized by the time left on the clock
+// when the merge begins, HP_mega = M x k x HP_max with k = clamp((the clock
+// left - 3:30) / 6:30, 0.25, 1), so the fight takes about 6:30 whenever the
+// merge comes: a crowd of fifteen at the spawn (9:57 left) gets about 0.99
+// of the whole mega bar, a merge with 6:00 left about 0.38, and 5:07.5 or
+// less the floor, 0.25. Exported for the tuning harness. They are the server's
+// rule alone (the mega frame carries HP_mega itself), so they live here
+// rather than in wb-const.js, an input of every boss's hit volumes
+// (tools/worldboss/hitshapes.mjs).
+export const MEGA_K_LEFT_MS = 210000;
+export const MEGA_K_SPAN_MS = 390000;
+export const MEGA_K_MIN = 0.25;
+const megaK = (left) => Math.min(1, Math.max(MEGA_K_MIN, (left - MEGA_K_LEFT_MS) / MEGA_K_SPAN_MS));
 // 2.6: phase 2 once the boss's health is below 66% of its bar, phase 3 below
 // 33%. A bar standing exactly on a tick has not crossed it yet.
 const PHASE_2_BELOW = 0.66;
@@ -280,7 +298,7 @@ export function snapshotClockLeft(e, at) {
   return Math.max(0, Math.min(CLOCK_MS, e.endsAt - until));
 }
 
-export function createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test = false, ev = null, from = null, log = null }) {
+export function createFight({ level, idx, seed, openAt, tuning, script, volumes, out, test = false, ev = null, from = null, log = null, mergeHold = false }) {
   const bossId = bossOf(level);
   const arena = BOSSES[bossId].arena;
   if (!Number.isInteger(idx) || idx < 1) throw new RangeError(`createFight: idx is 1 or more, not ${String(idx)}`);
@@ -298,6 +316,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     // An event's arena writes results rows, whose arena column is 1-6 (7.2).
     if (!test && idx > ARENAS_MAX) throw new RangeError(`createFight: an event's arena is 1-${ARENAS_MAX}, not ${idx}`);
   }
+  // The merge hold is the tuning harness's (ruling C10-N35): no arena of an
+  // event, a test arena included, may hold its merge.
+  if (typeof mergeHold !== 'boolean') throw new TypeError(`createFight: mergeHold is true or false, not ${String(mergeHold)}`);
+  if (mergeHold && ev !== null) throw new Error('createFight: mergeHold is the tuning harness\'s alone (ev null); an event\'s arena, a test arena too, merges through its crowd (ruling C10-N35)');
   // A fight with no boss script, or no hit volumes for its boss, could not
   // tell a hit from a miss; that is a wiring fault, not a fight.
   if (!script || !['createScript', 'applyRecord', 'poseAt', 'weakSpotAt', 'stageOf'].every((f) => typeof script[f] === 'function') || !script.MOVES) {
@@ -1389,7 +1411,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   let held = false;              // hooks.setMax: a suite stands in for the crowd, which is held
 
   // The mega merge (4.3): null until it is called; then {due, at, endsAt,
-  // xm, max, filled} (the merge, below).
+  // xm, k, max, filled} (the merge, below).
   let merge = null;
 
   function activeAt(now) {
@@ -1399,7 +1421,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   }
   function crowdMax() {
     const normal = Math.max(base(crowd.nScale), ct.F * crowd.top);
-    return merge && merge.filled ? ct.M * normal : normal;
+    return merge && merge.filled ? ct.M * merge.k * normal : normal;
   }
 
   function regather() {
@@ -1442,9 +1464,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
 
     // The merge is called at the first moment 15 or more are active, while
     // 3:00 or more remain and no phase transition is under way; inside one,
-    // the crowd looks again the moment it ends.
+    // the crowd looks again the moment it ends. Under the tuning harness's
+    // hold (mergeHold) the crowd never calls it: only forceMerge does.
     let wake = null;
-    if (!merge && state === 'fighting' && n >= MEGA_AT && clockLeftAt(t) >= MERGE_MIN_LEFT_MS) {
+    if (!merge && !mergeHold && state === 'fighting' && n >= MEGA_AT && clockLeftAt(t) >= MERGE_MIN_LEFT_MS) {
       const busy = transitionEnd();
       if (busy === null) callMerge();
       else wake = busy;
@@ -1470,17 +1493,21 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // credit; PROPOSAL (plan S): the crates already waiting stay, the spec
   // sending only the minions away), and for 6 s the clock and every fire
   // pause while all the players see the boss fuse. xm is the bar
-  // the boss had left at that moment, and HP_mega is M times its maximum
-  // then; the mega frame tells the clients both and the clock's new end. The
+  // the boss had left at that moment, and HP_mega is M x k times its maximum
+  // then, k being the time factor of the clock left at that moment (4.3,
+  // ruling C10-N35: MEGA_K_*), fixed for the rest of the fight, restarts
+  // included; the mega frame tells the clients xm, HP_mega and the clock's
+  // new end (k is the server's alone: the bar fills to 1.0 of HP_mega). The
   // clients fill the bar from xm to the whole of HP_mega over 3.4-4.6 s, and
   // the server's health is HP_mega from 4.6 s, when the fill is done. At 6 s
   // the mega form fights on, its weapons in the draw (S9), and the crowd
-  // goes on scaling its maximum both ways. The fusion is the same frame on
-  // every screen because the clients play it from the merge's at.
+  // goes on scaling its maximum both ways (M x k x the normal maximum). The
+  // fusion is the same frame on every screen because the clients play it
+  // from the merge's at.
   //
-  //   merge = { due /* when it begins */, at, endsAt, xm, max /* HP_mega */,
-  //             filled /* the bar is HP_mega */ }; at, endsAt, xm and max
-  //   are null until it begins.
+  //   merge = { due /* when it begins */, at, endsAt, xm, k /* the time
+  //             factor */, max /* HP_mega */, filled /* the bar is HP_mega */ };
+  //   at, endsAt, xm, k and max are null until it begins.
 
   // A phase change plays a 2 s transition from its record's at (S9), and the
   // merge never begins inside one: when the one under way ends, or null.
@@ -1512,7 +1539,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // whose re-test finds the same poses. The merge then waits for the rest to
   // land; while it waits the boss starts no new attack (the AI's calm).
   function callMerge() {
-    merge = { due: t, at: null, endsAt: null, xm: null, max: null, filled: false };
+    merge = { due: t, at: null, endsAt: null, xm: null, k: null, max: null, filled: false };
     ai.cancelBeyond(t, MERGE_WAIT_MS);
     for (const a of attacksInFlight()) merge.due = Math.max(merge.due, a.impactAt);
   }
@@ -1534,12 +1561,16 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
 
   function beginMerge() {
     const at = t;
+    // The clock as the players see it at this moment: the entrance and a
+    // restart's outage are not counted, and the merge's own pause starts now.
+    const k = megaK(clockLeftAt(at));
     fizzleAll();
     ai.clear();
     minions.clear();
     merge.at = at;
     merge.xm = boss.hp / boss.max;
-    merge.max = ct.M * boss.max;
+    merge.k = k;
+    merge.max = ct.M * merge.k * boss.max;
     pausedMs += MERGE_MS;
     merge.endsAt = endsAt();
     state = 'merging';
@@ -2156,14 +2187,16 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       return n;
     },
 
-    // A developer's test arena only (5.11): the merge is called now, whatever
+    // A developer's test arena (5.11), or the tuning harness under its merge
+    // hold (mergeHold, ruling C10-N35): the merge is called now, whatever
     // the crowd, as the crowd calls it at 15 active players; then it waits,
     // as it always does, for the boss's attacks landing within 2 s and for a
-    // phase transition under way (R17, 2.9). Only while the arena is
-    // fighting with 3:00 or more left, and once: answers whether it was
-    // called. Every other arena merges only through its crowd.
+    // phase transition under way (R17, 2.9), and k is read when it begins.
+    // Only while the arena is fighting with 3:00 or more left, and once:
+    // answers whether it was called. Every other arena merges only through
+    // its crowd.
     forceMerge(now) {
-      if (!test) throw new Error(`fight ${idx} forceMerge: only a developer's test arena merges on request (5.11)`);
+      if (!test && !mergeHold) throw new Error(`fight ${idx} forceMerge: only a developer's test arena (5.11) or the tuning harness's held merge (ruling C10-N35) merges on request`);
       advance(now);
       if (merge || state !== 'fighting' || clockLeftAt(t) < MERGE_MIN_LEFT_MS) return false;
       callMerge();
@@ -2329,7 +2362,8 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     // its results are in the event's pending (7.3), and none of it comes
     // back. A merge under way is written as it will stand once done, the bar
     // full at HP_mega: a restart keeps the fight down for a minute, longer
-    // than the merge's 6 s, so it comes back merged. A seated player's time
+    // than the merge's 6 s, so it comes back merged; a merged boss carries
+    // its k (ruling C10-N35), null before the merge. A seated player's time
     // in the fight runs to `now`. Computer tanks are left out (a test arena
     // is never written, 5.11).
     snapshot(now, step = 16) {
@@ -2343,7 +2377,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
         boss: {
           max: fill ? merge.max : boss.max, hp: fill ? merge.max : boss.hp, phase, phaseAt: fight.phaseAt,
           mega: rec.megaAt !== null, megaAt: rec.megaAt, xm: merge && merge.at !== null ? merge.xm : null,
-          nScale: crowd.nScale, top: crowd.top, nSize: crowd.nSize, size: crowd.size,
+          k: merge && merge.at !== null ? merge.k : null, nScale: crowd.nScale, top: crowd.top, nSize: crowd.nSize, size: crowd.size,
         },
         seats: [...seats.values()].filter((x) => !x.bot).map((x) => ({
           id: x.id, name: x.name, side: x.side, lane: x.lane, squad: x.squad, skin: x.skin, ammo: { ...x.ammo },
@@ -2365,9 +2399,10 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   //     not run while the fight was down, so that time is a pause, as the
   //     merge's is (downMs, in pausedMs), and endsAt moves out by it. An
   //     arena caught in its entrance comes back fighting, with its 10:00;
-  //   - the boss: its bar, phase, size and mega form as they were, and the
-  //     crowd it was sized for, so the next fire rescales it from where it
-  //     was. Its records for the boss script are the phases, size and merge
+  //   - the boss: its bar, phase, size and mega form as they were (a
+  //     merged boss with the k its merge fixed), and the crowd it was sized
+  //     for, so the next fire rescales it from where it was. Its records for
+  //     the boss script are the phases, size and merge
   //     it had, at their own moments (the size's moment is the snapshot's,
   //     which is all a pose from now on needs). Attacks under way at the
   //     restart went with it, so it stands at rest;
@@ -2403,7 +2438,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
     if (!b || typeof b !== 'object' || !pos(b.max) || !(pos(b.hp) && b.hp <= b.max) || ![1, 2, 3].includes(b.phase)
       || !['S', 'M', 'L'].includes(b.size) || typeof b.mega !== 'boolean' || !(Number.isFinite(b.nScale) && b.nScale >= 1) || !pos(b.top)
       || !(Number.isInteger(b.nSize) && b.nSize >= 0) || (b.phase > 1 && !past(b.phaseAt))
-      || (b.mega && !(past(b.megaAt) && Number.isFinite(b.xm)))) throw bad('the boss');
+      || (b.mega && !(past(b.megaAt) && Number.isFinite(b.xm) && Number.isFinite(b.k) && b.k >= MEGA_K_MIN && b.k <= 1))) throw bad('the boss');
     const left0 = snapshotClockLeft(e, at);
     t = now;
 
@@ -2449,7 +2484,7 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
       pausedMs = downMs + (b.mega ? MERGE_MS : 0);
       state = 'fighting';
     }
-    if (b.mega) merge = { due: b.megaAt, at: b.megaAt, endsAt: endsAt(), xm: b.xm, max: b.max, filled: true };
+    if (b.mega) merge = { due: b.megaAt, at: b.megaAt, endsAt: endsAt(), xm: b.xm, k: b.k, max: b.max, filled: true };
     for (const k of ['volleys', 'minions', 'weak']) if (e.tally && Number.isInteger(e.tally[k]) && e.tally[k] >= 0) tally[k] = e.tally[k];
 
     // The seats, in the order they sat down, each in its own lane.

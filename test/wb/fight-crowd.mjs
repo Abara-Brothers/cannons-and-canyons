@@ -8,8 +8,10 @@
 // follows the most players ever active at once and never steps back down.
 // At the first moment fifteen are active, with 3:00 or more on the clock,
 // the boss merges: the clock and every fire pause for 6 s, the shells in
-// flight fizzle, and the bar refills to M times its maximum. These cases
-// hold the fight (server/worldboss/fight.js) to that.
+// flight fizzle, and the bar refills to M x k times its maximum, k the time
+// factor of the clock left at that moment (ruling C10-N35; its own cases are
+// wb_fight.mjs's mega-time). These cases hold the fight
+// (server/worldboss/fight.js) to that.
 //
 // A player who only needs to count as active fires a poke: a Cannon shell
 // lobbed a short way out behind their own tank, which lands on open ground
@@ -385,8 +387,8 @@ export async function run(t) {
     eq(A.poke(15).ok, true, 'a fifteenth fires');
     eq(A.fight.merge && A.fight.merge.due, T, 'the merge is called at that moment, with no attack to wait for');
     A.to(T);
-    eq(A.of('mega').map((e) => [e.at, e.frame]), [[T, { type: 'wb', op: 'mega', at: T, endsAt: S + CLOCK_MS + MERGE_MS, xm: 1, max: A.base(15) }]],
-      'it begins at once: mega with its moment, the clock\'s new end, the bar left (all of it) and HP_mega (M 1: base(15))');
+    eq(A.of('mega').map((e) => [e.at, e.frame]), [[T, { type: 'wb', op: 'mega', at: T, endsAt: S + CLOCK_MS + MERGE_MS, xm: 1, max: 0.25 * A.base(15) }]],
+      'it begins at once: mega with its moment, the clock\'s new end, the bar left (all of it) and HP_mega (M 1, k 0.25 with 5:00 left: 0.25 x base(15))');
     eq([A.fight.state, A.fight.rec.megaAt, A.fight.mega], ['merging', T, true], 'merging, and the boss script has its moment');
     eq(A.fight.rec.gen, g + 1, 'the merge moves the boss: a new pose generation (RL-7)');
     A.to(T + MERGE_MS);
@@ -490,8 +492,11 @@ export async function run(t) {
     eq(A.pokeAll([2, 14, 15]), true, 'three more fire, fifteen in all');
     A.to(T);
     const xm = 215 / 240;
+    // The merge 3 s into the clock, 9:57 left: k = (9:57 - 3:30) / 6:30.
+    const k = (597000 - 210000) / 390000, hpMega = 1.5 * k * 300;
+    eq(A.fight.clockLeft(T), 597000, '9:57 left');
     const mega = A.of('mega').map((e) => e.frame)[0];
-    eq(mega && [mega.at, mega.max], [T, 450], 'mega: HP_mega = M x HP_max = 1.5 x 300');
+    eq(mega && [mega.at, mega.max], [T, hpMega], 'mega: HP_mega = M x k x HP_max = 1.5 x k x 300');
     near(mega && mega.xm, xm, 1e-12, 'xm is the bar left: the 215 of 240, kept as the bar grew to 300');
     for (const d of [0, 3000, 3399, 4599]) {
       A.to(T + d);
@@ -500,17 +505,17 @@ export async function run(t) {
       near(A.fight.boss.hp, xm * 300, 1e-9, `at ${d} ms the health is xm x HP_max`);
     }
     A.to(T + 4600);
-    eq(A.fight.boss, { max: 450, hp: 450 }, 'at 4.6 s the bar is all of HP_mega, as the mega frame said');
+    eq(A.fight.boss, { max: hpMega, hp: hpMega }, 'at 4.6 s the bar is all of HP_mega, as the mega frame said');
     eq(A.fight.merge.filled, true, 'filled');
     A.to(T + MERGE_MS - 1);
-    eq([A.fight.state, A.fight.boss], ['merging', { max: 450, hp: 450 }], 'the bar stays the merge\'s own to the end of the pause');
+    eq([A.fight.state, A.fight.boss], ['merging', { max: hpMega, hp: hpMega }], 'the bar stays the merge\'s own to the end of the pause');
     const iMega = A.frames.findIndex((e) => e.frame.op === 'mega');
     eq(A.frames.slice(iMega + 1).filter((e) => e.frame.op === 'grow').length, 0, 'the mega frame is the only word of the fill');
     A.to(T + MERGE_MS);
     eq(A.fight.state, 'fighting', 'the mega form fights on');
     eq(A.frames.slice(iMega + 1).filter((e) => e.frame.op === 'grow').map((e) => [e.at, e.frame]),
-      [[T + MERGE_MS, { type: 'wb', op: 'grow', max: 1.5 * A.base(16), hp: 1.5 * A.base(16), size: 'L', at: T + MERGE_MS }]],
-      'then the crowd that grew in the pause sizes it: M x base(16), still full');
+      [[T + MERGE_MS, { type: 'wb', op: 'grow', max: 1.5 * k * A.base(16), hp: 1.5 * k * A.base(16), size: 'L', at: T + MERGE_MS }]],
+      'then the crowd that grew in the pause sizes it: M x k x base(16), still full');
   });
 
   t.case('shells in flight at the merge fizzle', () => {
@@ -643,7 +648,8 @@ export async function run(t) {
     const players = range(1, 15);
     const parts = () => players.reduce((s, k) => s + A.totals(k).parts, 0);
     near(parts(), 1 - merge.xm, 1e-12, 'what was removed before it is 1 - xm');
-    eq(merge.max, 225, 'HP_mega: 1.5 x base(15)');
+    // The merge 4 s into the clock, 9:56 left: k = (9:56 - 3:30) / 6:30.
+    eq(merge.max, 1.5 * ((596000 - 210000) / 390000) * 150, 'HP_mega: 1.5 x k x base(15)');
     for (let round = 0; round < 12 && A.fight.state !== 'ending'; round++) {
       A.to(T + MERGE_MS + round * 5000);
       if (A.fight.state === 'fighting') eq([A.fire(1, CROWN_L).ok, A.fire(2, CROWN_R).ok], [true, true], `round ${round}: both fire`);
@@ -665,7 +671,8 @@ export async function run(t) {
     // H 100, M 1.5 and F 0.5. Players 2-16 fire and the boss merges; after
     // the pause player 1 hits it and player 17 joins the fight, so the bar
     // has something to keep; then the crowd shrinks to players 1-3, who fire
-    // every 20 s.
+    // every 20 s. The merge comes with all 10:00 left, so k is 1 here
+    // (ruling C10-N35; wb_fight.mjs's mega-time scales a k under 1).
     const tu = tune({ H: 100, M: 1.5, F: 0.5 });
     const A = arena({ n: 17, tuning: tu });
     const T0 = A.now();
