@@ -1030,7 +1030,10 @@ await section(14, async () => {
 // resize() and then draw(). Every pixel of all four edges must be opaque. The shake
 // itself must go on: the next two frames, drawn on that canvas without a resize at
 // the centre (0.5) and then at the same offset, must differ (the picture moved) and
-// still leave every edge opaque.
+// still leave every edge opaque. Under reduced motion (MOTION_OK false: the system's
+// reduce-motion setting or Bay controls' Reduce Motion) the page draws no shake, so
+// the two shake checks cannot run: they are skipped with the reason said, and the
+// unshaken page must leave every edge opaque instead (task C8f, K5's review).
 await section(15, async () => {
   await duelTurn();
   for (const r of [0.9, 0.1]) {
@@ -1046,6 +1049,12 @@ await section(15, async () => {
         return { W, H, first, moved: still !== shaken, after: edges(), motion: MOTION_OK };
       } finally { Math.random = rnd; S.shake = k; } })()`);
     const f = p.first;
+    if (p.motion === false) {
+      console.log(`  skip -- 15: reduced motion is on (MOTION_OK false), so the page draws no shake: the shake's two checks at ${r} are skipped`);
+      if (f.top === 255 && f.bottom === 255 && f.left === 255 && f.right === 255 && p.after === 255) ok(`15: reduced motion: the unshaken ${p.W} x ${p.H} canvas, cleared and drawn, and the two frames after it left all four edges opaque`);
+      else fail(`15: reduced motion: the unshaken page let the page show through its edges ` + JSON.stringify(p));
+      continue;
+    }
     if (p.motion && f.top === 255 && f.bottom === 255 && f.left === 255 && f.right === 255) ok(`15: the shake's draw at ${r} on a freshly cleared ${p.W} x ${p.H} canvas left all four edges opaque`);
     else fail(`15: a cleared canvas drawn mid-shake (draw at ${r}) let the page show through its edges ` + JSON.stringify(p));
     if (p.moved && p.after === 255) ok(`15: the shake went on from the next frame (the picture moved) and every edge stayed opaque`);

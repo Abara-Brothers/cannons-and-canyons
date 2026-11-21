@@ -68,6 +68,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // A socket with headers of its own (H15: the edge's CF-Connecting-IP).
 import NodeWS from 'ws';
+// The rolled pairs (part H claims only names outside them, task C8f).
+import { isGeneratedCallsign } from '../public/game-core.js';
 
 const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 if (!existsSync(CHROME)) { console.log(`SKIP  names tests — no Chrome at ${CHROME}`); process.exit(3); }
@@ -992,15 +994,23 @@ try {
     const wait = async (w, pred, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const m = w.rx.find(pred); if (m) return m; await sleep(20); } return null; };
     const AI = (name) => ({ type: 'ai', difficulty: 'easy', name, skin: 'olive' });
     const seatOf = (st) => st && { me: st.names[st.you], renamed: st.renamed === true };
+    // THE NAMES CLAIMED BELOW AS NEW ROWS ARE TYPED NAMES, NO ROLLED DEFAULT (task
+    // C8f). Every guest before this point was given a random default (one of the
+    // 1,454 rolled pairs, else a later tier) and its row holds it: H6 claimed the pair 'Grim Raven'
+    // once when an earlier roll held it, and was answered another default, moved
+    // 'taken' (the full suite of 2026-11-19). No default of any tier reads as one of
+    // these three (checked over all 1,088,136 with their lookalike readings), so no
+    // roll can hold them; this fails if one is ever made a rolled pair again.
+    for (const n of ['Grim Ravine', 'Ashen Steeple', 'Hollow Steeple']) if (isGeneratedCallsign(n)) fail(`part H claims '${n}', a rolled pair, which an earlier roll can hold`);
     // H6. A seat sent straight behind its claim waits for the claim. The
     // claim follows a guest's hello, as the page sends it (round 3 fix: a
     // claim with no hello makes no row, H15).
     {
       const w = await sock();
-      tx(w, { type: 'hello' }); tx(w, { type: 'name', name: 'Grim Raven' }); tx(w, AI('Steady Hammer'));
+      tx(w, { type: 'hello' }); tx(w, { type: 'name', name: 'Grim Ravine' }); tx(w, AI('Steady Hammer'));
       const st = seatOf(await wait(w, (m) => m.type === 'start', 5000));
       const ans = w.rx.find((m) => m.type === 'name');
-      if (ans && ans.ok && ans.name === 'Grim Raven' && st && st.me === 'Grim Raven' && !st.renamed) ok('H6: a seat sent straight behind its claim waits for it, and is the reserved name (\'Grim Raven\'), not the name the frame carried');
+      if (ans && ans.ok && ans.name === 'Grim Ravine' && st && st.me === 'Grim Ravine' && !st.renamed) ok('H6: a seat sent straight behind its claim waits for it, and is the reserved name (\'Grim Ravine\'), not the name the frame carried');
       else fail('H6: ' + JSON.stringify({ ans, st }));
       tx(w, { type: 'leave' }); w.close();
     }
@@ -1008,13 +1018,13 @@ try {
     // last one: without a new claim, a seat no longer wears it.
     {
       const w = await sock();
-      tx(w, { type: 'hello', token: 'tok-anon2' }); tx(w, { type: 'name', name: 'Ashen Spire' });
+      tx(w, { type: 'hello', token: 'tok-anon2' }); tx(w, { type: 'name', name: 'Ashen Steeple' });
       const ans = await wait(w, (m) => m.type === 'name', 4000);
       tx(w, { type: 'hello', token: 'tok-anon3' });
       await sleep(USER_MS + 300);
-      tx(w, AI('Ashen Spire'));
+      tx(w, AI('Ashen Steeple'));
       const st = seatOf(await wait(w, (m) => m.type === 'start', 5000));
-      if (ans && ans.name === 'Ashen Spire' && RES.rows.some((r) => r.name === 'Ashen Spire' && r.user_id === ANON2_ID) && st && st.me !== 'Ashen Spire' && st.renamed)
+      if (ans && ans.name === 'Ashen Steeple' && RES.rows.some((r) => r.name === 'Ashen Steeple' && r.user_id === ANON2_ID) && st && st.me !== 'Ashen Steeple' && st.renamed)
         ok(`H7: after a hello for another account, the socket no longer carries the first account's name: a seat presenting it is refused ('${st.me}', renamed)`);
       else fail('H7: ' + JSON.stringify({ ans, st }));
       tx(w, { type: 'leave' }); w.close();
@@ -1026,10 +1036,10 @@ try {
       tx(w, { type: 'hello', token: 'tok-anon2' }); tx(w, { type: 'name', name: 'x' });
       const ans = await wait(w, (m) => m.type === 'name', 4000);
       tx(w, { type: 'hello', token: null });
-      tx(w, AI('Ashen Spire'));
+      tx(w, AI('Ashen Steeple'));
       const st = seatOf(await wait(w, (m) => m.type === 'start', 5000));
-      if (ans && ans.name === 'Ashen Spire' && st && st.me !== 'Ashen Spire' && st.renamed)
-        ok(`H7b: an account answered its own name ('Ashen Spire') on any socket; after a sign-out with no new claim, that socket cannot wear it ('${st.me}', renamed)`);
+      if (ans && ans.name === 'Ashen Steeple' && st && st.me !== 'Ashen Steeple' && st.renamed)
+        ok(`H7b: an account answered its own name ('Ashen Steeple') on any socket; after a sign-out with no new claim, that socket cannot wear it ('${st.me}', renamed)`);
       else fail('H7b: ' + JSON.stringify({ ans, st }));
       tx(w, { type: 'leave' }); w.close();
     }
@@ -1155,13 +1165,13 @@ try {
       const send15 = (w, m) => w.send(JSON.stringify(m));
       const rows0 = RES.rows.length;
       const bare = await sock();
-      tx(bare, { type: 'name', name: 'Hollow Spire' });
+      tx(bare, { type: 'name', name: 'Hollow Steeple' });
       const a1 = await wait(bare, (m) => m.type === 'name', 4000);
       const rowsBare = RES.rows.length;
-      tx(bare, { type: 'hello' }); tx(bare, { type: 'name', name: 'Hollow Spire' });
+      tx(bare, { type: 'hello' }); tx(bare, { type: 'name', name: 'Hollow Steeple' });
       const a2 = await wait(bare, (m) => m.type === 'name' && m.ok, 4000);
       bare.close();
-      const okA = a1 && a1.error === 'unavailable' && rowsBare === rows0 && a2 && a2.name === 'Hollow Spire' && /^[A-Za-z0-9_-]{43}$/.test(a2.secret || '') && RES.rows.some((r) => r.name === 'Hollow Spire');
+      const okA = a1 && a1.error === 'unavailable' && rowsBare === rows0 && a2 && a2.name === 'Hollow Steeple' && /^[A-Za-z0-9_-]{43}$/.test(a2.secret || '') && RES.rows.some((r) => r.name === 'Hollow Steeple');
       if (okA) ok('H15a: on the wire, a claim with no hello is "unavailable" and makes no row; after the guest\'s token-less hello the same claim makes it');
       else fail('H15a: ' + JSON.stringify({ a1, rowsBare, rows0, a2 }));
       const answers = [];
@@ -1191,13 +1201,13 @@ try {
       // The claim's read of the account's row is held, and the token-less
       // hello lands while it is out.
       RES.slowUser = ANON2_ID;
-      tx(acct, { type: 'name', name: 'Ashen Spire', account: true });
+      tx(acct, { type: 'name', name: 'Ashen Steeple', account: true });
       await sleep(200);
       tx(acct, { type: 'hello' });
       const a3 = await wait(acct, (m) => m.type === 'name', 4000);
       RES.slowUser = null;
       acct.close();
-      if (a3 && a3.ok && a3.linked !== true && a3.name === 'Ashen Spire') ok('H15c: a token-less hello on a socket that has an account changes nothing: the claim in flight on it is answered (\'Ashen Spire\')');
+      if (a3 && a3.ok && a3.linked !== true && a3.name === 'Ashen Steeple') ok('H15c: a token-less hello on a socket that has an account changes nothing: the claim in flight on it is answered (\'Ashen Steeple\')');
       else fail('H15c: ' + JSON.stringify(a3));
     }
   }

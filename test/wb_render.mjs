@@ -991,6 +991,19 @@ function pageLib(lanes) {
     PAN.x = dir > 0 ? PAN.x0 : PAN.x1; PAN.dir = dir;
     return true;
   };
+  // (task C8f) the release settled before a pan is timed. The release lets go of the arena's caches (tens of MB of
+  // canvases at DPR 2) and the pan's first frame makes them again, and the collector that work starts finished its
+  // marking inside the bakes of the frames after (V8's GC trace beside the bake timer, 2026-11-21: a 2.4 and a 2.6 ms
+  // pause inside 3.1 and 3.4 ms bakes, alone and in a full suite, where a bake takes 0.2 to 0.7 ms). So one draw where
+  // the pan starts that bakes no tile (o.qaNoBake: the frame's caches made again, as the pan's first frame would make
+  // them), then window.gc() (c8's Chrome is opened with exposeGc). The bakes' own garbage is still collected wherever
+  // it falls, and a bake's own work (its canvas's first paint included) is timed as before
+  L.panSettle = () => {
+    L.draw('game', PAN.id, PAN.vw, PAN.vh, PAN.dpr, 0, L.gameO(PAN.id, PAN.W, { qaNoBake: true }), { x: PAN.x, y: 0.5, z: 1 });
+    if (typeof window.gc !== 'function') return false;
+    window.gc();
+    return true;
+  };
   L.panTurn = () => { PAN.x -= PAN.dir * PAN.dx; PAN.dir = -PAN.dir; return true; };
   L.panRun = (maxFrames, speed, extra, spy) => {
     const A = window.WB_ARENAS[PAN.id], perf = window.performance, real = perf.now.bind(perf), calls = [];
@@ -1015,7 +1028,8 @@ function pageLib(lanes) {
   L.panState = () => {
     const A = window.WB_ARENAS[PAN.id], s = PAN.bakes.slice().sort((p, q) => p[0] - q[0]), b = s.map((r) => r[0]);
     return { frames: PAN.frames, baked: A.tileStats().baked, cuts: A.tileStats().cuts, maxBaked: PAN.maxBaked, bakes: b.length, p95: b.length ? b[Math.min(b.length - 1, Math.floor(b.length * 0.95))] : 0,
-      max: b.length ? b[b.length - 1] : 0, worst: s.slice(-3).reverse().map((r) => `${r[1]} ${r[0].toFixed(1)} ms (frame ${r[2]})`).join(', '), odd: PAN.odd, canvases: PAN.canvases, waiting: PAN.sawWaiting, bytes: A.cacheBytes(), span: PAN.x1 - PAN.x0 };
+      max: b.length ? b[b.length - 1] : 0, worst: s.slice(-3).reverse().map((r) => `${r[1]} ${r[0].toFixed(1)} ms (frame ${r[2]})`).join(', '), odd: PAN.odd, canvases: PAN.canvases, waiting: PAN.sawWaiting, bytes: A.cacheBytes(), span: PAN.x1 - PAN.x0,
+      timed: PAN.bakes.map((r) => [r[0], r[1], r[2]]) };
   };
   // c8 reactions answer in the extensions
   L.react = (id) => {
@@ -1108,7 +1122,7 @@ function pageLib(lanes) {
 
 if (want('c8')) {
   const srv = await startServer();
-  const cdp = await openChrome();
+  const cdp = await openChrome({ exposeGc: true });   // window.gc for C8.panSettle (task C8f)
   const LANES = Object.fromEntries(ARENA_IDS.map((id) => [id, lanesOf(id)]));
   // a fresh page for each block, so nothing one block leaves in the art (the lanes, the caches) reaches the next
   const fresh = async () => {
@@ -1203,6 +1217,7 @@ if (want('c8')) {
 
     await t('c8 memory follows the view', async () => {
       await fresh();
+      const BAKE_PANS = 6;   // the fresh pans the bake budget's percentile is taken over (task C8f)
       for (const id of ARENA_IDS) for (const [vw, vh, cap] of [[750, 238, 48], [874, 402, 64]]) {
         const at = `${id} ${vw}x${vh} DPR 2`;
         // no bake during the merge or after the end (spec 6.13), with tiles waiting all the while
@@ -1216,6 +1231,7 @@ if (want('c8')) {
         assert.ok((await ev('C8.panState()')).baked > 0, `${at}: nothing baked once the hold was lifted`);
         // the first full pan, end to end at driving speed, then back with a spy on canvas creation
         await ev(`C8.panBegin(${JSON.stringify(id)}, ${vw}, ${vh}, 2, 1)`);
+        assert.ok(await ev('C8.panSettle()'), `${at}: the collector did not run before the pan (no window.gc: c8's Chrome is opened with exposeGc)`);
         while (!(await ev('C8.panRun(600, 1333, {}, false)')).done);
         const one = await ev('C8.panState()');
         await ev('C8.panTurn()');
@@ -1228,8 +1244,25 @@ if (want('c8')) {
         assert.equal(two.odd, 0, `${at}: a frame's bake count and the bake timer disagree`);
         assert.ok(two.bakes > 0, `${at}: no bake was timed`);
         assert.ok(two.cuts > 0, `${at}: no tile was cut, so no cut step was timed`);
-        assert.ok(two.p95 <= 2, `${at}: p95 bake ${two.p95.toFixed(2)} ms (at most 2; ${two.bakes} bakes and cut steps, the longest ${two.worst})`);
-        console.log(`  note -- ${at}: ${(two.bytes / 1048576).toFixed(1)} MB cached, ${two.bakes} bakes and cut steps (${two.cuts} cut steps since the release), p95 ${two.p95.toFixed(2)} ms, longest ${two.max.toFixed(2)} ms`);
+        // THE BAKE BUDGET (spec 6.13: a tile baked in at most 2 ms; task C8f, ruling C10-N33 (8)). One pan times 20
+        // to 26 bakes and cut steps, so its 95th percentile was its slowest or second-slowest call, and one stall of
+        // the machine inside one bake failed it: 2.7, 2.1 and 3.6 ms in three full suites, 3.4 ms alone (a bake with no
+        // collection near it, the Mac's memory under pressure), against a median bake of 0.2 ms. The percentile is taken over
+        // BAKE_PANS fresh pans instead (memory rule: percentiles over many fresh runs, never one slow call): this
+        // one, out and back, and the rest out, each from its own release, settled as above
+        const timed = two.timed.map((x) => [x[0], x[1], `pan 1 frame ${x[2]}`]);
+        for (let r = 2; r <= BAKE_PANS; r++) {
+          await ev(`C8.panBegin(${JSON.stringify(id)}, ${vw}, ${vh}, 2, 1)`);
+          assert.ok(await ev('C8.panSettle()'), `${at}: the collector did not run before fresh pan ${r}`);
+          while (!(await ev('C8.panRun(600, 1333, {}, false)')).done);
+          const p = await ev('C8.panState()');
+          assert.ok(p.maxBaked <= 1 && p.odd === 0 && p.bakes > 0, `${at}: fresh pan ${r}: ${p.maxBaked} bakes and cut steps in one frame, ${p.odd} frames where the count and the timer disagree, ${p.bakes} timed`);
+          timed.push(...p.timed.map((x) => [x[0], x[1], `pan ${r} frame ${x[2]}`]));
+        }
+        timed.sort((p, q) => p[0] - q[0]);
+        const p95 = timed[Math.min(timed.length - 1, Math.floor(timed.length * 0.95))][0], longest = timed.slice(-3).reverse().map((x) => `${x[1]} ${x[0].toFixed(1)} ms (${x[2]})`).join(', ');
+        assert.ok(p95 <= 2, `${at}: p95 bake ${p95.toFixed(2)} ms (at most 2; ${timed.length} bakes and cut steps over ${BAKE_PANS} fresh pans, the longest ${longest})`);
+        console.log(`  note -- ${at}: ${(two.bytes / 1048576).toFixed(1)} MB cached, ${two.bakes} bakes and cut steps in the first pan (${two.cuts} cut steps since the release), ${timed.length} over ${BAKE_PANS} fresh pans: p95 ${p95.toFixed(2)} ms, the longest ${longest}`);
       }
     });
 

@@ -80,7 +80,9 @@ export async function startServer({ env = {} } = {}) {
 // gpu is set: test/wb_perf.mjs times the draw as spec 6.13's harness does,
 // with Chrome's accelerated canvas, where a draw call records its work and
 // the raster is the GPU's (the approved art's own timing, ext.mjs perf).
-export async function openChrome({ gpu = false } = {}) {
+// exposeGc gives the page window.gc() (V8's --expose-gc): test/wb_render.mjs's c8
+// collects what a release let go before it times a pan's bakes (task C8f).
+export async function openChrome({ gpu = false, exposeGc = false } = {}) {
   const dbg = await freePort();
   const prof = join(tmpdir(), `cc-wb-${dbg}`);
   rmSync(prof, { recursive: true, force: true });
@@ -88,7 +90,7 @@ export async function openChrome({ gpu = false } = {}) {
   const proc = spawn(CHROME, ['--headless=new', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--remote-debugging-port=${dbg}`,
     `--user-data-dir=${prof}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--hide-scrollbars',
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-    ...(gpu ? [] : ['--disable-gpu', '--disable-accelerated-2d-canvas']), 'about:blank'], { stdio: 'ignore' });
+    ...(gpu ? [] : ['--disable-gpu', '--disable-accelerated-2d-canvas']), ...(exposeGc ? ['--js-flags=--expose-gc'] : []), 'about:blank'], { stdio: 'ignore' });
   owned.procs.add(proc);
   let wsUrl = null;
   for (let i = 0; i < 60 && !wsUrl; i++) {

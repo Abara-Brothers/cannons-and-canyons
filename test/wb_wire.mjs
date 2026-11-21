@@ -262,7 +262,17 @@ t.case('report and block from a score card handle', async () => {
   eq(rg && rg.ok, true, `the player with no account is reported: ${JSON.stringify(rg)}`);
   const line = await until(() => W1.log().split('\n').find((l) => l.startsWith('[report] guest in fight')) || null, 3000);
   eq(line, `[report] guest in fight wb ${at.ev}/${at.arena} "Copper Fox" by ${A2}`, 'the log line names the fight, the name shown and the reporter');
-  ok(!W1.log().includes(hG) && !W1.log().includes(hDev), 'and no handle is ever in the log');
+  // NO HANDLE IN THE LOG, as a whole token (task C8f, ruling C10-N34 (3)). A handle is two characters of
+  // ABCDEFGHJKMNPQRSTUVWXYZ23456789, and the log always holds 127.0.0.1 and two random ports, so a plain
+  // substring test of the whole log failed a correct server whenever a drawn handle was a pair inside them
+  // (about 4% of runs: '27' in 127.0.0.1 failed 1 of 4 alone). The server would print a handle bare, quoted, in JSON or
+  // after '=', ':' or '/': never inside a longer run of letters and digits, which is what a token is here.
+  const handleIn = (text, h) => new RegExp(`(?<![A-Za-z0-9])${h}(?![A-Za-z0-9])`).test(text);
+  ok([hG, hDev].every((h) => [h, `"${h}"`, JSON.stringify({ h }), `h: '${h}'`, `h=${h},`, `wb 1/1/${h}`].every((s) => handleIn(`[report] ${s} by x\n`, h)))
+    && !handleIn('http://127.0.0.1:51228', '27') && !handleIn('http://127.0.0.1:51228', '28'),
+    'the handle is found printed bare, quoted, in JSON or after = and /, and never inside 127.0.0.1 or a port');
+  const inLog = W1.log().split('\n').filter((l) => handleIn(l, hG) || handleIn(l, hDev));
+  ok(inLog.length === 0, `and no handle (${hG}, ${hDev}) is ever in the log: ${JSON.stringify(inLog)}`);
   const again = await ask({ type: 'report', wb: { ...at, h: hG } }, 'report');
   eq(again && again.error, 'already', 'once a day per reporter and player');
   const bg = await ask({ type: 'block', op: 'add', wb: { ...at, h: hG } }, 'block');
