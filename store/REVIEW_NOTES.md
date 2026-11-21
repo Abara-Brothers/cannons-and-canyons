@@ -50,10 +50,9 @@
 > **The game is free.** No ads, no in-app purchases, no analytics SDKs. Every cosmetic is
 > earned by playing.
 >
-> **iOS build only:** this version does not offer notifications on iOS. The "nudge me" option is
-> hidden there, so the app never asks for notification permission and no notification is sent to
-> an iOS device. The Push Notifications entitlement is in the app, and our server can deliver
-> through Apple's Push Notification service, for when that option is switched on in a later build.
+> **Notifications (iOS, from this build):** the app asks for notification permission only when the player taps one of these, and says what it sends first: the Nudges or World Boss alerts switch in Bay controls, the bell on the World Boss timer, the "Nudge me for my turn and squad invites" button, or the lobby's "Nudge me when they join" button. It never asks at launch. Nudges: your turn, and squad invites from friends. World Boss alerts: one alert 5 minutes before each day's World Boss, and at most one a day when a World Boss turns MEGA while the player is not fighting it; a "Quiet at night" choice, on by default, skips them between 22:00 and 08:00 local time.
+>
+> **World Boss:** once a day at a random time a World Boss appears for 10 minutes and anyone online can join (up to 50 per arena). Players see each other's tanks, and each fight ends with a short replay of the final blow, naming the player who landed it, and then a score card listing every player's callsign and damage. There is no chat; tapping a name on the score card (including the final-blow player's) offers Report name and Block (a player with no account can be reported, not blocked, as elsewhere in the game). Shells pass through other players' tanks and nobody can hurt another player. If no World Boss is live while you review, the home screen's timer shows when the next one starts; the rest of the game is unaffected.
 
 ## If a reviewer asks
 
@@ -87,7 +86,7 @@ our server — it is the record that lets us verify anything a player earns by p
 client can read it. Offline Vs. Computer and solo Golf never
 reach a server and leave no row. Export and deletion are both available in-app, and the deletion
 page is reachable without signing in; deletion erases everything except those ledger rows, which
-keep the random identifier once everything that could join it to a person has gone.
+keep the random identifier once everything that could join it to a person has gone. The app also collects World Boss results (for each fight and in total, written by our server) and, on iOS from this build, the device's push token if the player turns notifications on (with World Boss alerts, also the device's time zone, for Quiet at night).
 
 **Multiplayer:** matches are joined with a 4-character code from an ambiguity-free
 alphabet, shared as a link or typed in. A room is joinable only while it is waiting.
@@ -214,6 +213,7 @@ Worth knowing before a reviewer files them:
 
 ## Known limitations we would rather disclose than have found
 
+- OWNER, before the App Store submission (not TestFlight): put a review account's id in WB_REVIEW_IDS on Render and name the account here. It gets Test boss and Test crowd only, a private fight that never counts, so a reviewer can start a World Boss fight at any time without moving or ending the real one.
 - **iPhone only, deliberately, for this build.** `TARGETED_DEVICE_FAMILY` is `1` and the
   binary reports `UIDeviceFamily = [1]`, so the app installs on iPad in iPhone
   compatibility mode. This is a sequencing decision, not an omission. iPadOS 26 removed

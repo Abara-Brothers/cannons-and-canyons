@@ -1646,11 +1646,12 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     ['public/privacy.html', privacy, said('Quiet at night (on unless you turn it off)'), 'its Notifications section names Quiet at night and that it is on'],
     ['public/privacy.html', privacy, /<h2>Notifications<\/h2>/, 'its section is "Notifications", not "Turn notifications"'],
     ['public/privacy.html', privacy, /Microsoft[^<]*Windows Push Notification Services[^<]*Edge/, 'it names Microsoft (Windows Push Notification Services, for Edge) among the push operators'],
-    ['public/bay.js', bay, /\['notify', 'Nudges', notifyHidden \? '[^']*' : 'Your turn, and squad invites from friends'/, 'the Bay controls row that turns nudges on names both purposes'],
+    ['public/bay.js', bay, /'Nudges',[^\n]{0,120}'Your turn, and squad invites from friends'/, 'the Bay controls row that turns nudges on names both purposes (on iOS too, from build 10)'],
     ['public/app.js', flat('public/app.js'), /case 'pushOk': showToast\('Nudges on: your turn, and squad invites from friends\.'\)/, 'the toast that confirms the opt-in names both purposes'],
     ['public/index.html', flat('public/index.html'), /Nudge me for my turn and squad invites/, 'the legacy opt-in button names both purposes'],
     ['store/STORE_LISTING.md', store, /opt-in nudges for your turn and for squad invites from friends/, 'the store declaration names squad invites from friends'],
     ['store/STORE_LISTING.md', store, /Apple\/Google\/Microsoft\/Mozilla push services/, 'the store processors list names Microsoft'],
+    ['store/STORE_LISTING.md', store, /and, under a separate switch, World Boss alerts \(5 minutes before each World Boss; at most one MEGA alert a day\)/, 'the store declaration names World Boss alerts under a separate switch'],
     ['public/bay.js', bay, /'World Boss alerts',[^\n]{0,80}'5 minutes before each World Boss, and when one turns MEGA'/, 'the World Boss alerts row says when it alerts'],
     ['public/bay.js', bay, /'Quiet at night \(22:00-08:00\)',[^\n]{0,80}'No World Boss alerts from 22:00 to 08:00 your time'/, 'the Quiet at night row says its hours'],
     ['public/app.js', app, /'wbPushOk'[\s\S]{0,200}?World Boss alerts on: 5 minutes before each World Boss, and when one turns MEGA\./, 'the toast that confirms World Boss alerts says when they come'],
@@ -2035,6 +2036,10 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
   const LS_HIDDEN = /In build 1\.0\.0 \(8\) the opt-in is still hidden on iOS/, RN_HIDDEN = /The "nudge me" option is hidden there/;
   if (iosHidden && !(LS_HIDDEN.test(listing) && RN_HIDDEN.test(review))) bad.push('app.js hides the iOS nudge opt-in, and a store document no longer says so');
   if (!iosHidden && (LS_HIDDEN.test(listing) || RN_HIDDEN.test(review))) bad.push('app.js no longer hides the iOS nudge opt-in: the store documents still say it is hidden, and the iOS push declarations must be added');
+  // Unhidden (build 10): the documents must say the app offers both switches,
+  // and that it asks for permission only when the player taps one of them.
+  if (!iosHidden && !/From build 1\.0\.0 \(10\) the iOS app offers both switches/.test(listing)) bad.push('app.js offers the iOS nudge opt-in, and the store listing does not say the iOS app offers both switches');
+  if (!iosHidden && !/the app asks for notification permission only when the player taps one of these, and says what it sends first/.test(review)) bad.push('app.js offers the iOS nudge opt-in, and the review notes do not say when the app asks for permission');
 
   const MUST = [
     [pol, /The game asks Apple for your email address and nothing else, so Apple does not give us your name\./, 'the policy: Apple is asked for the email address only'],
@@ -2049,6 +2054,15 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     [del, /and the Apple account identifier and email or relay address held if you linked Apple/, 'the deletion page: the Apple sign-in details are deleted'],
     [del, /Your World Boss results and totals Score cards, streak, badge and achievements/, 'the deletion page: World Boss results and totals are deleted'],
     [listing, /the iOS app offers Sign in with Apple first and Google second/, 'the store listing: Sign in with Apple ships'],
+    [listing, /World Boss results \(per fight, and totals\): linked to the user, App Functionality, not tracking/, 'the store listing: World Boss results are declared'],
+    [listing, /a guest's World Boss results are held against the name-reservation key until they have an account/, 'the store listing: a guest\'s results ride on the name-reservation key'],
+    [listing, /in a World Boss fight, the tank \(position, aim, shots, health\), damage and share of the players in the same arena/, 'the store listing: what a player sees of another in a World Boss fight'],
+    [listing, /name reports and World Boss results and totals in one action/, 'the store listing: deletion erases World Boss results and totals'],
+    [listing, /World Boss fights put players who may not know each other in one arena; they cannot talk, type to or harm each other; callsigns are filtered, reportable and blockable\./, 'the store listing: the age-rating note about strangers in one arena'],
+    [review, /a "Quiet at night" choice, on by default, skips them between 22:00 and 08:00 local time/, 'the review notes: Quiet at night'],
+    [review, /World Boss:\*\* once a day at a random time a World Boss appears for 10 minutes and anyone online can join \(up to 50 per arena\)/, 'the review notes: what the World Boss is'],
+    [review, /tapping a name on the score card \(including the final-blow player's\) offers Report name and Block/, 'the review notes: Report and Block on the score card'],
+    [review, /World Boss results \(for each fight and in total, written by our server\)/, 'the review notes: World Boss results are collected'],
     [review, /the app asks Apple for the email scope only/, 'the review notes: what Apple returns'],
   ];
   const STALE = [
@@ -2064,6 +2078,7 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     [listing, /Blocked on BQ-005/, 'the store listing: Sign in with Apple blocked'],
     [listing, /before either Google entry point/, 'the store listing: a birth-year check for Google only'],
     [review, /ships \*\*without push notifications\*\*/, 'the review notes: iOS without push'],
+    [review, /this version does not offer notifications on iOS/, 'the review notes: iOS without notifications'],
     [review, /There is no APNs entitlement/, 'the review notes: no APNs entitlement'],
     [review, /Push is Android-only/, 'the review notes: push on Android only'],
     [review, /chooses to sign in with Google,/, 'the review notes: a birth-year check for Google only'],

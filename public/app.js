@@ -2889,27 +2889,9 @@ $('notifyBtn').onclick = () => { Audio.ensure(); (window.Capacitor ? enableNativ
 // serviceWorker and no PushManager, so the web path could only ever error
 // (ISSUE-020). Since 8.57 the shells have a REAL push path, so the button
 // comes back — pointed at the native plugin instead. (The markup no longer
-// carries `hidden`, so the old remove() was a no-op; the gate below is the
-// one that does something.)
+// carries `hidden`, so nothing here has to unhide it.)
 //
-// iOS is the exception, and it must stay hidden FOR NOW — but the reason has
-// changed and the old one is no longer true. The app half is done: App.entitlements
-// declares aps-environment, CODE_SIGN_ENTITLEMENTS points at it, and
-// AppDelegate.swift now forwards both APNs registration callbacks, so the
-// plugin's `registration` and `registrationError` events do fire (verified in
-// the iOS 26.5 simulator).
-//
-// What is still missing is entirely outside this file: the App ID needs the
-// Push Notifications capability in the developer portal, and the server needs
-// APNS_KEY / APNS_KEY_ID / APPLE_TEAM_ID before it can deliver anything
-// (/health reports `apns`). Until BOTH exist, an opt-in here would take the
-// permission, store a token, and then never nudge anyone — a silent no-op
-// rather than the old dead end, but still not something to put in front of a
-// player or a reviewer. Unhide in the SAME change that sets those keys.
-// Web push and Android FCM are untouched.
-if (window.Capacitor && window.Capacitor.getPlatform && window.Capacitor.getPlatform() === 'ios') {
-  $('notifyBtn').classList.add('hidden');
-}
+// APNs is live on /health since build 8, so iOS offers both switches from build 10 (house rule 24d keeps the store documents in step with this).
 
 // ---- Native turn nudges (FCM / APNs) ----------------------------------------
 // The Capacitor plugin hands back a registration token; the server stores it

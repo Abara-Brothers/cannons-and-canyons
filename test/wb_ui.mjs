@@ -3959,5 +3959,42 @@ if (want('c19')) {
   }
 }
 
+// ---- r8: the iOS app offers both switches (release plan R8) ------------------
+// WHY R8 EXISTS. Until build 10 app.js hid #notifyBtn on iOS, and the lobby's
+// "Nudge me when they join" button and the Bay controls Nudges row followed it
+// (both read the button's hidden class). APNs is live, so from build 10 a page
+// posing as the iOS shell must show all three; the store documents say so, and
+// house rule 24d fails if the code and the documents disagree.
+if (want('r8')) {
+  const srv = await startServer();
+  const cdp = await openChrome();
+  try {
+    // The shell's own stand-ins, as c19 builds them: CC_SERVER pinned null so
+    // config.js cannot aim the socket at the production host, and the plugin
+    // answering nothing (no prompt is under test here).
+    await openGame(cdp, srv.port, { init: `(() => {
+      Object.defineProperty(window, 'CC_SERVER', { get: () => null, set: () => {}, configurable: false });
+      const Push = { addListener() { return { remove: async () => {} }; }, removeAllListeners: async () => {}, checkPermissions: async () => ({ receive: 'prompt' }), requestPermissions: async () => ({ receive: 'denied' }), register: async () => {} };
+      window.Capacitor = { getPlatform: () => 'ios', isNativePlatform: () => true, Plugins: { PushNotifications: Push } };
+    })();` });
+    await t('r8 iOS shows the opt-ins', async () => {
+      assert.equal(await cdp.ev(`window.Capacitor.getPlatform()`), 'ios');
+      assert.equal(await cdp.ev(`$('notifyBtn').classList.contains('hidden')`), false, '#notifyBtn is hidden on iOS');
+      await cdp.ev(`(Bay.show('settings'), true)`);
+      const row = await cdp.ev(`(() => { const b = document.querySelector('#bay .set [data-toggle="notify"]'); const r = b && b.closest('.row'); return r ? { n: r.querySelector('.rn2').textContent, d: r.querySelector('.rd').textContent, off: b.disabled } : null; })()`);
+      assert.ok(row, 'no Nudges row');
+      assert.deepEqual([row.n, row.d, row.off], ['Nudges', 'Your turn, and squad invites from friends', false]);
+      await cdp.ev(`(handle({ type: 'created', code: 'R8AA' }), handle({ type: 'room', players: [] }), true)`).catch(() => {});
+      await cdp.ev(`(Bay.show('lobby'), true)`);
+      const lob = await cdp.ev(`(() => { const b = document.querySelector('#bay [data-old="notifyBtn"]'); return b ? { t: b.textContent, hidden: b.classList.contains('hidden') } : null; })()`);
+      assert.ok(lob, 'the lobby has no nudge button');
+      assert.equal(lob.t, 'Nudge me when they join');
+    });
+    await t('r8 no page errors', () => { assert.deepEqual(cdp.errors, []); });
+  } finally {
+    cdp.close(); srv.stop();
+  }
+}
+
 clearTimeout(watchdog);
 process.exit(failed ? 1 : 0);
