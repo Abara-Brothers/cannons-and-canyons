@@ -24,13 +24,17 @@
   stores' own privacy rules.</p>
 
   <h2>The short version</h2>
-  <p>Cannons &amp; Canyons is an online artillery game for up to four players. There are no ads,
+  <p>Cannons &amp; Canyons is an online artillery game for up to four players, with a daily World
+  Boss that everyone online can fight together. There are no ads,
   no analytics, no trackers, no chat, and nothing to buy. The game keeps a small cloud save so
   your progress can follow you between devices, and — only if you turn them on — push
-  subscriptions so we can tell you when it's your turn. The game gives you a callsign, which you
+  subscriptions so we can tell you when it's your turn, when a friend invites you to
+  their squad, or when a World Boss is about to appear. The game gives you a callsign, which you
   can change once a day, and no two players can have the same one: our server keeps yours for you. If you sign in you can add friends: the only things another player
-  sees about you are your callsign, the tank paint you are using in a match with them, and — if
-  they are a friend or in a squad with you — whether you are online. Reporting or blocking another
+  sees about you are your callsign, the tank paint you are using in a match with them (and, for your squad mates, on their home
+  screen with whether you are ready), and — if they are a friend or in a squad with you — whether
+  you are online. In a World Boss fight the players in your arena also see your tank (its
+  position, aim, shots and health) and your damage and share on that fight's score card. Reporting or blocking another
   player does not need a signed-in account. You can download
   the data attached to your account, or delete all of it, from inside the game. We never sell your data and never
   share it for anyone else's purposes.</p>
@@ -80,25 +84,27 @@
     <tr><td>Blocks (which accounts you blocked, and when)</td><td>Keeping a blocked player away from you, both ways</td><td>Our database</td></tr>
     <tr><td>Name reports (who reported whom, the callsign as it was seen, and when)</td><td>So we can act on an offensive callsign</td><td>Our database, and our game server's log</td></tr>
     <tr><td>Match results of ONLINE matches (which accounts played, who won, the mode, the player count, whether a computer opponent was involved, and when it ended)</td><td>A record of what was actually played online, so that anything you earn by playing online can be verified</td><td>Our database, kept permanently — see <a href="#keep">How long we keep it</a></td></tr>
+    <tr><td>World Boss results (for each World Boss you join: damage dealt, your share of the boss's health, rank, time in the fight, shots and hits, weak-spot hits, volleys, minions downed, times destroyed, kill credit and final blow; and your totals: fights joined, kills by level, best damage, daily streak, highest level beaten, World Boss achievements)</td><td>Your score card and the World Boss part of your Service record, kept by our server so they cannot be faked</td><td>Our database, deleted with your account (a guest's are held against the device's reserved callsign until they have an account, then move to it)</td></tr>
     <tr><td>Progression (wins, achievements, unlocks)</td><td>Your career, synced across devices</td><td>Our database</td></tr>
-    <tr><td>Push subscription (only if you enable nudges)</td><td>Delivering notifications: your turn in a match, and squad invites from friends</td><td>Our database</td></tr>
+    <tr><td>Push subscription (only if you turn on nudges or World Boss alerts), with which of the two you turned on and, for World Boss alerts, your Quiet at night choice and your device's time zone</td><td>Delivering notifications: your turn in a match, and squad invites from friends (nudges); a World Boss about to appear or turning MEGA (World Boss alerts)</td><td>Our database</td></tr>
     <tr><td>Crash reports (no account identifier, no IP)</td><td>Finding and fixing faults</td><td>Our database, 30 days</td></tr>
   </table>
   <p class="muted"><b>Legal bases.</b> Running the game and its cloud save, including sign-in:
   performance of the contract you enter into by playing. Your friend code, your friends and
   your friend requests: the same contract — they are how the feature works at all. Blocks and
   name reports: our legitimate interest, and yours, in a game free of abusive names; a block
-  exists to protect you, so we keep it for exactly as long as you want it. Notifications (your
-  turn, and squad invites from friends): your consent, which you can withdraw at any time. Crash reports: our legitimate interest in
+  exists to protect you, so we keep it for exactly as long as you want it. Notifications (your turn, and squad invites from friends; and, separately, World Boss alerts): your consent, given for each switch on its own, which you can withdraw at any time. World Boss results: performance of the contract — they are how the score card and your Service record work. Crash reports: our legitimate interest in
   keeping the game working and diagnosing faults — the data is not linked to your account and
   you can object at any time (see <a href="#rights">Your rights and controls</a>).</p>
 
   <h2>Notifications</h2>
-  <p>Off unless you turn them on, and one switch covers both kinds: a nudge when it is your turn
-  in a match, and a notification when a friend invites you to their squad while you are away
-  from the game. An invite notification shows your friend's callsign and how many are in their
-  squad. An invite from a player who is not your friend is never sent as a notification. If you
-  enable nudges, your browser or device
+  <p>Off unless you turn them on, with two switches in Bay controls. Nudges covers two kinds: a nudge
+  when it is your turn in a match, and a notification when a friend invites you to their squad
+  while you are away from the game. World Boss alerts covers a notification 5 minutes before each
+  day's World Boss and, at most once a day, one when a World Boss turns MEGA while you are not in
+  that fight. Under it, Quiet at night (on unless you turn it off) means no World Boss alerts
+  between 22:00 and 08:00 where you are. An invite notification shows your friend's callsign and how many are in their
+  squad. An invite from a player who is not your friend is never sent as a notification. If you turn either switch on, your browser or device
   issues a push subscription — on the web a delivery address plus encryption keys, in the iOS
   and Android apps a device token — which we store against
   your account so notifications work in every future match and on every device you enabled them
@@ -108,11 +114,10 @@
   Chrome, Microsoft (Windows Push Notification Services) for Edge, and Mozilla for Firefox.
   What we hand that service is the subscription or device token to deliver to and the
   notification itself: its title, its text (for your turn, the name of another player in the
-  match; for an invite, your friend's callsign and the squad's size) and a link that opens the
-  match or the squad.
+  match; for an invite, your friend's callsign and the squad's size; for a World Boss alert, only that one is coming, or the name of the mega form it became) and a link that opens the match, the squad or, for a World Boss alert, the game.
   You can revoke notifications in your browser or device
   notification settings at any time, which withdraws your consent for future ones. A
-  subscription your push service reports as expired is deleted the next time a turn nudge
+  subscription your push service reports as expired is deleted the next time a turn nudge or a World Boss alert
   finds it so (an invite never deletes one), and every subscription is deleted with your
   account.</p>
 
@@ -128,6 +133,12 @@
   the room ends or times out. A match with no other person in it — you against the computer, or
   a mode you play alone — is kept for up to 24 hours after you leave it, so you can come back to
   it.</p>
+  <p>In a World Boss fight, your callsign, tank paint, position, aim, shots and health are shown to
+  every player in your arena, who may be players you do not know; there is still no chat. The
+  fight runs in server memory, and while it runs our server saves a working copy every few seconds
+  (the boss's health, the time left, and each player's callsign and running totals) so the fight
+  can continue if the server restarts; that copy is deleted when the fight ends. If saving the
+  fight's results fails, they wait in our database for at most 24 hours while we retry.</p>
   <p>The <b>result</b> of an online match is kept. When the match ends we write one row holding the
   mode, the account identifier of every player who had one — the automatic guest account counts —
   who won, how many played, whether a computer opponent was involved, the golf card where the mode
@@ -158,14 +169,12 @@
   the invite reaches you only while you are in the game, never as a notification, and the answer
   they get never says whether you are online.</p>
   <p><b>Report a callsign.</b> Where another player is shown — your friends list, a search
-  result, a player in your squad, a squad invite from someone who is not your friend, a
-  seat in a lobby, a card in a match — there is a menu with <b>Report name</b>.
+  result, a player in your squad, a squad invite from someone who is not your friend, a seat in a lobby, a card in a match, a row on a World Boss score card — there is a menu with <b>Report name</b>.
   Reporting records the reported account, your account, and the callsign exactly as you saw it, so
   we can act on it. Nothing is emailed anywhere: the report is written to our database for us to
   read, and the same three details are also printed to our game server's log, which our hosting
   provider keeps under its ordinary log retention. A guest who has not saved any progress yet has
-  no account for a report to name, so reporting their squad seat records your account, the name
-  the seat showed and which squad and seat it was, in our game server's log only. We read new
+  no account for a report to name, so reporting their squad seat records your account, the name the seat showed and which squad and seat it was (on a World Boss score card: the name the row showed and which fight it was), in our game server's log only. We read new
   reports as part of our routine checks
   and aim to act within 7 days. You can also write to
   <a href="mailto:support@abarabrothers.com">support@abarabrothers.com</a>.</p>
@@ -189,7 +198,11 @@
   it knows the callsign it keeps for you (our server stores only a scrambled copy of that key, never
   the key itself), preferences (paint, mute, difficulty,
   tees), your progression, a match-resume token, the menu screen you were last on and when you
-  left it (so a quick reopen opens there), and your sign-in session. Your callsign and
+  left it (so a quick reopen opens there), your Arena detail choice and the level picked for this device,
+  whether you have seen the World Boss's first-time card, the last copy of your World Boss record
+  (so the Service record shows it offline), for at most 10 minutes while a guest signs in to
+  another account a one-time key that carries their World Boss record across, and your sign-in
+  session. Your callsign and
   progression are also sent to us as described above, and your sign-in session is exchanged
   with our sign-in provider; your preferences and last screen stay on your device, and your
   resume token is only ever sent back to our game server, which issued it.</p>
@@ -200,10 +213,9 @@
     <li>No analytics or third-party trackers</li>
     <li>No selling of personal data, and no sharing of it for anyone else's purposes — the
       providers named below act only on our instructions</li>
-    <li>No location data, contacts, photos, or device files</li>
+    <li>No location data, contacts, photos, or device files (if you turn on World Boss alerts, your device's time zone — not your location — is kept with them, only for Quiet at night)</li>
     <li>No chat, no messages, and no message field of any kind — the only things other players see
-      about you are your callsign, the tank paint you are using in a match with them, and, if they
-      are a friend or in a squad with you, whether you are online</li>
+      about you are your callsign, the tank paint you are using in a match with them (and, for your squad mates, on their home screen with whether you are ready), if they are a friend or in a squad with you whether you are online, and, in a World Boss fight, your tank's position, aim, shots and health to the players in your arena and your damage and share on that fight's score card</li>
     <li>No payment details — the game is free, with nothing to buy</li>
   </ul>
 
@@ -238,7 +250,7 @@
   <h2 id="keep">How long we keep it</h2>
   <p>Your account and everything attached to it exist until you delete them — deleting your
   account (below) removes the account, cloud save, sign-in identity, push subscriptions, reserved
-  callsign, friend code, friends, friend requests, blocks and name reports immediately, in one
+  callsign, friend code, friends, friend requests, blocks, name reports, and World Boss results and totals immediately, in one
   action. A callsign reserved for a player who has not linked an account is deleted when they have not
   connected for 90 days, and the name is then free for anyone to use. If a very large number of
   callsigns are reserved, one reserved by a player who has not linked an account and who has not
@@ -246,7 +258,7 @@
   friendship, a friend request or a block lasts until you remove it or delete your account,
   whichever comes first; a friend request nobody answers stops counting after 30 days and is
   deleted. A name report is kept while we may still need to act on it, and is erased when either
-  account involved is deleted. Crash reports are deleted after 30 days. Match state disappears
+  account involved is deleted. World Boss results and your World Boss totals are kept until you delete your account (for a guest without an account, until the reserved callsign is removed). Crash reports are deleted after 30 days. Match state disappears
   with the room — for a match with no other person in it, at most 24 hours after you leave it.
   Ordinary infrastructure logs (such as connection logs, and the line a name report
   writes to our game server's log) are kept only for as long as our hosting provider's ordinary log
@@ -273,14 +285,14 @@
       <a href="https://abarabrothers.com/support">support page</a> and we will provide it.</li>
     <li><b>Delete my account</b> — in the same panel: erases the account, cloud save, sign-in
       identity, push subscriptions, reserved callsign, friend code, friends, friend requests, blocks,
-      name reports and this device's local progress. It cannot be undone. The match-result rows described under
+      name reports, World Boss results and totals, and this device's local progress. It cannot be undone. The match-result rows described under
       <a href="#keep">How long we keep it</a> are the one thing it leaves behind, holding the random
       account identifier and nothing that can be joined back to you. If you no longer have the app,
       you can request the same deletion at
       <a href="delete-account.html">this page</a>.</li>
     <li><b>Correct or restrict</b> — ask us through the support page.</li>
     <li><b>Object</b> — to the crash reporting we run on legitimate interests, at any time.</li>
-    <li><b>Withdraw consent</b> — turn off notifications in your browser or device settings;
+    <li><b>Withdraw consent</b> — turn off Nudges or World Boss alerts in Bay controls, or notifications in your browser or device settings;
       withdrawing does not affect notifications already sent.</li>
     <li><b>Sign out</b> — any time; your account keeps its progress for your next sign-in.</li>
     <li><b>Change your callsign</b> — set one of your own in Bay controls, signed in or not, and

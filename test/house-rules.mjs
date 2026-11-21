@@ -1640,7 +1640,10 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
   const said = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "(?:'|\\\\'|&rsquo;|\u2019)"));
   const MUST = [
     ['public/privacy.html', privacy, /<tr><td>Push subscription[^<]*<\/td><td>[^<]*squad invites from friends/, 'its data table says a push subscription also delivers squad invites from friends'],
-    ['public/privacy.html', privacy, /Notifications \(your turn, and squad invites from friends\): your consent/, 'its legal bases name both purposes under consent'],
+    ['public/privacy.html', privacy, /Notifications \(your turn, and squad invites from friends; and, separately, World Boss alerts\): your consent, given for each switch on its own/, 'its legal bases name both purposes, and World Boss alerts separately, under consent'],
+    ['public/privacy.html', privacy, /<tr><td>Push subscription[^<]*<\/td><td>[^<]*a World Boss about to appear or turning MEGA \(World Boss alerts\)/, 'its data table says a push subscription also delivers a World Boss about to appear or turning MEGA'],
+    ['public/privacy.html', privacy, said('World Boss alerts covers a notification 5 minutes before each day\'s World Boss'), 'its Notifications section says when a World Boss alert comes'],
+    ['public/privacy.html', privacy, said('Quiet at night (on unless you turn it off)'), 'its Notifications section names Quiet at night and that it is on'],
     ['public/privacy.html', privacy, /<h2>Notifications<\/h2>/, 'its section is "Notifications", not "Turn notifications"'],
     ['public/privacy.html', privacy, /Microsoft[^<]*Windows Push Notification Services[^<]*Edge/, 'it names Microsoft (Windows Push Notification Services, for Edge) among the push operators'],
     ['public/bay.js', bay, /\['notify', 'Nudges', notifyHidden \? '[^']*' : 'Your turn, and squad invites from friends'/, 'the Bay controls row that turns nudges on names both purposes'],
@@ -1881,18 +1884,41 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     // your squad", since every named squad seat has the menu, a guest's
     // included (server/social.js guestNoAcct); the next two pin what a report
     // and a block do on the seat of a guest with no account.
-    [/your friends list, a search result, a player in your squad, a squad invite from someone who is not your friend, a seat in a lobby, a card in a match — there is a menu with Report name/, 'Report a callsign: every place the menu is'],
-    [/A guest who has not saved any progress yet has no account for a report to name, so reporting their squad seat records your account, the name the seat showed and which squad and seat it was, in our game server's log only\./, 'Report a callsign: a guest with no account is reported in the log'],
+    [/your friends list, a search result, a player in your squad, a squad invite from someone who is not your friend, a seat in a lobby, a card in a match, a row on a World Boss score card — there is a menu with Report name/, 'Report a callsign: every place the menu is'],
+    [/A guest who has not saved any progress yet has no account for a report to name, so reporting their squad seat records your account, the name the seat showed and which squad and seat it was \(on a World Boss score card: the name the row showed and which fight it was\), in our game server's log only\./, 'Report a callsign: a guest with no account is reported in the log'],
     [/A guest who has no account yet cannot be blocked, because a block is kept against an account: their squad seat's menu says so instead of offering Block, and the squad's leader can still remove them from the squad\./, 'Block a player: a guest with no account has no Block'],
     [/cannot send you a friend request, cannot invite you to a squad, cannot see whether you are online/, 'Block a player: a block stops a squad invite'],
     [/Using friends needs a signed-in account; reporting and blocking do not/, 'sign-in: only friends need it, not a callsign'],
     [/your callsign \(and, if you play as a guest, when you last changed it, so a name changes at most once a day\)/, 'On your device: a guest\'s name-change time'],
     [/the menu screen you were last on and when you left it \(so a quick reopen opens there\)/, 'On your device: the quick reopen\'s record of the last screen'],
     [/your preferences and last screen stay on your device, and your resume token is only ever sent back to our game server, which issued it\./, 'On your device: where the resume token goes'],
-    [/and, if they are a friend or in a squad with you, whether you are online/, 'What we do NOT do: a squad\'s members see whether you are online'],
+    [/if they are a friend or in a squad with you whether you are online, and, in a World Boss fight,/, 'What we do NOT do: a squad\'s members see whether you are online, and a World Boss fight\'s arena sees the tank'],
     [/Match state disappears with the room — for a match with no other person in it, at most 24 hours after you leave it\./, 'How long we keep it: the held match\'s day'],
     [/as one JSON file; in the iOS and Android apps the same data opens on screen instead, with a Copy button\./, 'Download my data: on screen in the app'],
     [/Change your callsign — set one of your own in Bay controls, signed in or not, and change it again a day later\./, 'Your rights: changing a callsign'],
+    // BUILD 10 (World Boss; spec 10.1, task R7): each new or changed sentence,
+    // verbatim, read the way the rest of this rule reads the page.
+    ...[
+      ['the short version names the daily World Boss', 'Cannons & Canyons is an online artillery game for up to four players, with a daily World Boss that everyone online can fight together.'],
+      ['the short version: a push also tells you of a squad invite or a World Boss', 'push subscriptions so we can tell you when it\'s your turn, when a friend invites you to their squad, or when a World Boss is about to appear.'],
+      ['the short version: what others see, a mate\'s home screen and a World Boss arena', 'the only things another player sees about you are your callsign, the tank paint you are using in a match with them (and, for your squad mates, on their home screen with whether you are ready), and — if they are a friend or in a squad with you — whether you are online. In a World Boss fight the players in your arena also see your tank (its position, aim, shots and health) and your damage and share on that fight\'s score card.'],
+      ['the data table: World Boss results (its three cells)', 'World Boss results (for each World Boss you join: damage dealt, your share of the boss\'s health, rank, time in the fight, shots and hits, weak-spot hits, volleys, minions downed, times destroyed, kill credit and final blow; and your totals: fights joined, kills by level, best damage, daily streak, highest level beaten, World Boss achievements) Your score card and the World Boss part of your Service record, kept by our server so they cannot be faked Our database, deleted with your account (a guest\'s are held against the device\'s reserved callsign until they have an account, then move to it)'],
+      ['the data table: the push row names both switches, the Quiet at night choice and the time zone', 'Push subscription (only if you turn on nudges or World Boss alerts), with which of the two you turned on and, for World Boss alerts, your Quiet at night choice and your device\'s time zone Delivering notifications: your turn in a match, and squad invites from friends (nudges); a World Boss about to appear or turning MEGA (World Boss alerts)'],
+      ['the legal bases: World Boss results are performance of the contract', 'World Boss results: performance of the contract — they are how the score card and your Service record work.'],
+      ['Notifications: two switches, and what each covers', 'Off unless you turn them on, with two switches in Bay controls. Nudges covers two kinds: a nudge when it is your turn in a match, and a notification when a friend invites you to their squad while you are away from the game. World Boss alerts covers a notification 5 minutes before each day\'s World Boss and, at most once a day, one when a World Boss turns MEGA while you are not in that fight. Under it, Quiet at night (on unless you turn it off) means no World Boss alerts between 22:00 and 08:00 where you are.'],
+      ['Notifications: either switch issues the subscription', 'If you turn either switch on, your browser or device issues a push subscription'],
+      ['Notifications: what a World Boss alert carries', 'for an invite, your friend\'s callsign and the squad\'s size; for a World Boss alert, only that one is coming, or the name of the mega form it became)'],
+      ['Notifications: the link opens the match, the squad or the game', 'and a link that opens the match, the squad or, for a World Boss alert, the game.'],
+      ['Notifications: an expired subscription is found by a nudge or a World Boss alert', 'is deleted the next time a turn nudge or a World Boss alert finds it so'],
+      ['During a match: the World Boss arena, the working copy and the 24-hour wait', 'In a World Boss fight, your callsign, tank paint, position, aim, shots and health are shown to every player in your arena, who may be players you do not know; there is still no chat. The fight runs in server memory, and while it runs our server saves a working copy every few seconds (the boss\'s health, the time left, and each player\'s callsign and running totals) so the fight can continue if the server restarts; that copy is deleted when the fight ends. If saving the fight\'s results fails, they wait in our database for at most 24 hours while we retry.'],
+      ['On your device: Arena detail, the first-time card, the record copy and the carry key', '(so a quick reopen opens there), your Arena detail choice and the level picked for this device, whether you have seen the World Boss\'s first-time card, the last copy of your World Boss record (so the Service record shows it offline), for at most 10 minutes while a guest signs in to another account a one-time key that carries their World Boss record across, and your sign-in session.'],
+      ['What we do NOT do: the time zone is kept, not a location', 'No location data, contacts, photos, or device files (if you turn on World Boss alerts, your device\'s time zone — not your location — is kept with them, only for Quiet at night)'],
+      ['What we do NOT do: the chat bullet names the squad mates\' home screen and the arena', 'the only things other players see about you are your callsign, the tank paint you are using in a match with them (and, for your squad mates, on their home screen with whether you are ready), if they are a friend or in a squad with you whether you are online, and, in a World Boss fight, your tank\'s position, aim, shots and health to the players in your arena and your damage and share on that fight\'s score card'],
+      ['How long we keep it: World Boss results and totals go with the account', 'World Boss results and your World Boss totals are kept until you delete your account (for a guest without an account, until the reserved callsign is removed).'],
+      ['How long we keep it: deleting the account removes World Boss results at once', 'blocks, name reports, and World Boss results and totals immediately'],
+      ['Delete my account: it erases World Boss results and totals', 'erases the account, cloud save, sign-in identity, push subscriptions, reserved callsign, friend code, friends, friend requests, blocks, name reports, World Boss results and totals, and this device\'s local progress.'],
+      ['Withdraw consent: Nudges or World Boss alerts in Bay controls', 'turn off Nudges or World Boss alerts in Bay controls, or notifications in your browser or device settings;'],
+    ].map(([why, t]) => [new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), why]),
   ];
   const STALE = [
     [/\brol(?:l|ls|led|ling)\b/i, 'a Roll, which 9239c11 removed'],
@@ -1902,6 +1928,21 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     [/if they are a friend\s*[—,]\s*whether you are online/, 'presence for friends only'],
     [/resume token[^.]*stays? on your device/, 'the resume token never leaving the device'],
     [/a signed-in player in your squad/, 'the squad menu for signed-in players only'],
+    // BUILD 10 (task R7): the pre-World Boss sentences, none of which may return.
+    [/online artillery game for up to four players\./, 'a short version with no World Boss'],
+    [/push subscriptions so we can tell you when it's your turn\./, 'a push for your turn only'],
+    [/the tank paint you are using in a match with them, and — if they are a friend/, 'what others see, without the squad home screen and the arena'],
+    [/Push subscription \(only if you enable nudges\)/, 'a push subscription for nudges only'],
+    [/one switch covers both kinds/, 'one switch for every notification'],
+    [/If you enable nudges, your browser or device/, 'only nudges issue a subscription'],
+    [/your friend's callsign and the squad's size\)/, 'a notification content with no World Boss alert'],
+    [/a seat in a lobby, a card in a match — there is a menu/, 'a report menu with no World Boss score card row'],
+    [/which squad and seat it was, in our game server's log only/, 'a guest report with no World Boss score card case'],
+    [/\(so a quick reopen opens there\), and your sign-in session\./, 'a device list with no World Boss keys'],
+    [/No location data, contacts, photos, or device files(?!\s*\()/, 'no location data, with no word on the time zone'],
+    [/the tank paint you are using in a match with them, and, if they are a friend/, 'the chat bullet without the squad home screen and the arena'],
+    [/name reports and this device's local progress/, 'a deletion that leaves out World Boss results and totals'],
+    [/Withdraw consent — turn off notifications in your browser/, 'withdrawing consent without the two switches'],
   ];
   const missing = MUST.filter(([re]) => !re.test(text)).map(([, why]) => `missing — ${why}`);
   const stale = STALE.filter(([re]) => re.test(text)).map(([re, why]) => `stale — ${why}: "${(text.match(re) || [''])[0]}"`);
@@ -2006,6 +2047,7 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     [pol, /What we hand that service is the subscription or device token to deliver to and the notification itself/, 'the policy: what a push service is handed'],
     [del, /sign in with Google or Apple, if you linked one/, 'the deletion page: the Apple email is a way to find the account'],
     [del, /and the Apple account identifier and email or relay address held if you linked Apple/, 'the deletion page: the Apple sign-in details are deleted'],
+    [del, /Your World Boss results and totals Score cards, streak, badge and achievements/, 'the deletion page: World Boss results and totals are deleted'],
     [listing, /the iOS app offers Sign in with Apple first and Google second/, 'the store listing: Sign in with Apple ships'],
     [review, /the app asks Apple for the email scope only/, 'the review notes: what Apple returns'],
   ];
