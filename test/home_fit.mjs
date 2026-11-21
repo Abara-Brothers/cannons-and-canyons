@@ -22,6 +22,11 @@
 //      the player to scroll through the challenges." Every word on the screen
 //      is on the screen, every challenge a whole row in a list that scrolls by
 //      touch, fades where there is more, and reaches all twelve.
+//   6. The squad on home (build 10, owner answers 51, 62 and 64): your mates'
+//      tanks beside yours, their names on the top layer, a faint plus on each
+//      empty seat. The picked layout (option C) keeps the private preview's
+//      rules G1-G12 at every viewport here, with the World Boss timer hidden
+//      and live (check 10). HOME_FIT_ONLY=squad runs check 10 alone.
 // Headless Chrome has no safe-area insets, so the iPhone 17 is emulated the
 // way the task brief says: a stylesheet sets --sa-l/--sa-r/--sa-b, from which
 // the app derives every inset.
@@ -353,8 +358,357 @@ async function open(v) {
   await sleep(150);
 }
 
+// ---- 10. the squad on home --------------------------------------------------
+// THE PICKED LAYOUT HOLDS AT EVERY VIEWPORT (build 10, task Q5; World Boss spec
+// 9.2 and 6.11; owner answers 51, 62 and 64: option C, "You in front, mates a
+// step back"). test/squad_home.mjs pins the seats' markup, the morph and the
+// size table, at three viewports; this holds the layout to the private
+// preview's rules (task Q1, G1-G12) at all eight, for every squad the preview
+// checked -- no squad, the squads of two, three and four it showed, Q5's four
+// (a 15-W guest name, a missing callsign, a dropped mate) and, at each size,
+// every mate a 16-W name and ready -- with the World Boss timer hidden (every
+// tank at its layout size) and live (its tallest state, TEMPEST STORMWING,
+// and every tank at the one cap of ruling C10-N26 (1)).
+// A MATE ELEMENT is a mate's drawn sprite pixels at both ends of its 7u bob,
+// its disc, its name and tick, and an empty seat's plus with its 44 px target;
+// in a squad, your own (smaller) tank at both ends of its bob joins them for
+// G1-G5 (owner answer 62: all the tanks fit). Alone, your tank is today's:
+// checks 4 and 8 hold it, and test/wb_ui.mjs c17 under the timer.
+
+// THE SOCKET BECOMES A RECORDER, and the account is set the way app.js reads
+// it: test/squad_ui.mjs's stubSocket and setWho, copied as the plan mandates
+// (ruling RL-31: one self-contained harness per CDP suite). Nothing reaches a
+// real squad server. Synthetic ids only (house rule 27).
+const ME = '00000000-0000-4000-8000-000000000006';
+const LINKED = `{ id: '${ME}', anonymous: false, google: true, apple: false, email: 'me@example.com', accounts: [{ provider: 'google', email: 'me@example.com' }] }`;
+const GUEST  = `{ id: '00000000-0000-4000-8000-000000000007', anonymous: true, google: false, apple: false, email: null, accounts: [] }`;
+const ACC = { in: LINKED, guest: GUEST, out: 'null' };
+const stubSocket = () => ev(`(() => {
+  const real = S.ws;
+  if (real) { try { real.onclose = null; real.onmessage = null; real.onerror = null; real.close(); } catch {} }
+  window.__connect = window.__connect || connect;
+  window.connect = () => {};
+  window.__tx = [];
+  S.ws = { readyState: 1, send(s) { window.__tx.push(JSON.parse(s)); } };
+  S.connected = true; S.local = false;
+  window.CC_SOCIAL = null; window.CC_SOCIAL_ERR = ''; window.CC_SOCIAL_ASKING = false;
+  return true;
+})()`);
+const setWho = (who, hidden = false) => ev(`(() => {
+  const b = $('accountBtn'); b.classList.toggle('hidden', ${hidden}); b.dataset.state = ${JSON.stringify(who)};
+  window.CC_ACCOUNT = ${ACC[who]}; document.dispatchEvent(new CustomEvent('cc:account'));
+  for (const f of window.__tx.filter((x) => x.type === 'friends')) handle({ type: 'friends', error: 'unavailable', id: f.id });
+  window.CC_SOCIAL_ERR = '';
+  return true; })()`);
+
+// THE SQUADS, as the preview checked them (task Q1, answer 62), you first. A
+// roster row carries the paint the server sends since task Q2 (`skin`).
+const SQ_ID = (n) => '00000000-0000-4000-8000-0000000000' + n;
+let sqRid = 0;
+const SQM = (o) => Object.assign({ id: null, rid: ('f' + (++sqRid).toString(16) + '0'.repeat(32)).slice(0, 32), callsign: null, guest: false, online: true, ready: false, dropped: false, skin: 'olive' }, o);
+const SQ_LONG = 'WWWWWWWWWWWWWWWi', SQ_WIDE = 'W'.repeat(16);
+const SQ_YOU = SQM({ id: ME, callsign: 'Dusty Crag' });
+const SQ_ARCTIC = SQM({ id: SQ_ID(11), callsign: SQ_LONG, skin: 'arctic', ready: true });
+const SQ_MULE = SQM({ id: SQ_ID(12), callsign: 'Steel Mule', skin: 'desert' });
+const SQ_GONE = SQM({ id: SQ_ID(13), callsign: null, skin: 'gold', dropped: true });
+const SQ_WORST = (n) => [SQ_YOU, ...[[14, 'arctic'], [15, 'desert'], [16, 'gold']].slice(0, n - 1).map(([i, skin]) => SQM({ id: SQ_ID(i), callsign: SQ_WIDE, skin, ready: true }))];
+const SQUADS = [
+  ['no squad', null, 'duel'],
+  ['a squad of two', [SQ_YOU, SQM({ id: SQ_ID(12), callsign: 'Steel Mule', skin: 'desert', ready: true })], 'duel'],
+  ['two, a 16-W name, ready', SQ_WORST(2), 'duel'],
+  ['a squad of three', [SQ_YOU, SQ_ARCTIC, SQ_MULE], 'ffa'],
+  ['three, 16-W names, ready', SQ_WORST(3), 'ffa'],
+  ['a squad of four', [SQ_YOU, SQ_ARCTIC, SQ_MULE, SQ_GONE], 'ffa'],
+  ['Q5\'s four: a 15-W guest, no callsign, dropped', [SQ_YOU, SQ_ARCTIC, SQM({ guest: true, callsign: 'W'.repeat(15), skin: 'desert' }), SQ_GONE], 'ffa'],
+  ['four, 16-W names, ready', SQ_WORST(4), 'ffa'],
+];
+// server/social.js fitsFor, by the squad's size.
+const SQ_FITS = { 2: { duel: true, ffa: true, boss: true, aliens: true, golf: true }, 3: { duel: false, ffa: true, boss: false, aliens: false, golf: true }, 4: { duel: false, ffa: true, boss: false, aliens: false, golf: true } };
+// A roster push through app.js's real handle(), so the real CC_SQUAD write and
+// the real repaint of home are what is measured; or the squad gone.
+const SQ_ROSTER = (members, mode) => `(() => { handle(${members ? JSON.stringify({ type: 'squad', op: 'state', code: 'QK7T', leader: ME, mode, tees: null, max: null, you: 0, held: true, members, fits: SQ_FITS[members.length] }) : "{ type: 'squad', op: 'gone' }"});
+  ccMode = 'duel'; Bay.show('home'); return true; })()`;
+// THE WORLD BOSS TIMER, hidden, or live in its tallest state: the longest
+// name (TEMPEST STORMWING, the Stormwing fused) on a row of its own.
+const SQ_TIMER = (live) => `(() => { const n = Date.now();
+  handle({ type: 'wb', op: 'state', on: ${live}, dev: null, now: n, next: null, live: ${live ? "{ lv: 4, boss: 'stormwing', arena: 'citadel', mega: true, ends: n + 462000, players: 23, full: false }" : 'null'} });
+  Bay.show('home'); return true; })()`;
+// Home is settled when your tank has one image (a change of size crossfades
+// the old sprite out over 500 ms, bay.js crossfade) and every sprite is loaded.
+const SQ_SETTLED = `(() => document.querySelectorAll('#bay .stage > .tankw img').length === 1 && !document.querySelector('#bay .stage .xf-in')
+  && [...document.querySelectorAll('#bay .stage img')].every((i) => !i.getAttribute('src') || i.complete))()`;
+const sqSettle = async () => { for (let i = 0; i < 60; i++) { if (await ev(SQ_SETTLED)) return true; await sleep(50); } return false; };
+const sqStyle = (css) => ev(`(() => { let s = document.getElementById('hf-sq'); if (!s) { s = document.createElement('style'); s.id = 'hf-sq'; document.head.appendChild(s); } s.textContent = ${JSON.stringify(css)}; return true; })()`);
+
+// THE SQUAD AS IT IS DRAWN, in CSS px. Your tank: its wrapper, its platform,
+// what the timer's cap reads (data-tk, data-at), the scale it is drawn at, and
+// its frame as drawn (the image less the pad above and to its right that holds
+// the gun, scaled with it). Each seat in order: its box, disc, whether a tank
+// is drawn and at what scale, its plus, and its name as it reads (size in u,
+// cut, lines, colours, its opacity down from the stage) with its tick. The
+// stage, the order of the layers, the timer's box and the scale on #bay.
+const SQ_SCENE = `(() => {
+  const q = (s) => document.querySelector(s), stg = q('#bay .stage');
+  const R = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom, w: b.width, h: b.height }; };
+  const vis = (e) => !!e && !e.closest('.hidden') && e.getClientRects().length > 0;
+  const len = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:absolute;left:-9999px;top:0;height:0;width:' + css; document.body.appendChild(d); const w = d.getBoundingClientRect().width; d.remove(); return w; };
+  const u = len('calc(var(--u) * 1000)') / 1000;
+  const scl = (e) => { const s = getComputedStyle(e).scale; return s === 'none' ? 1 : parseFloat(s); };
+  const op = (e) => { let o = 1; for (let x = e; x && x !== stg; x = x.parentElement) o *= parseFloat(getComputedStyle(x).opacity); return o; };
+  const tw = q('#bay .stage > .tankw'), yi = [...tw.querySelectorAll('img')].filter((i) => !i.classList.contains('xf-out')).pop();
+  const yb = yi.getBoundingClientRect(), ow = yi.offsetWidth, oh = yi.offsetHeight, pad = -parseFloat(getComputedStyle(yi).marginTop) || 0;
+  const names = [...document.querySelectorAll('#bay .stage > .hsqnl > .hsqn')];
+  const wb = q('#bay .wbt');
+  return {
+    u, stage: R(stg), scr: q('#bay').dataset.scr, tks: q('#bay').style.getPropertyValue('--tks'),
+    order: [...stg.children].map((c) => c.classList[0]).filter((c) => ['hsq', 'plat', 'refl', 'tankw', 'hsqnl'].includes(c)),
+    you: { box: R(tw), plat: R(q('#bay .stage > .plat')), tk: tw.getAttribute('data-tk'), at: tw.getAttribute('data-at'), scale: scl(yi),
+      frame: { l: yb.left, r: yb.left + yb.width * (ow - pad) / ow, t: yb.top + yb.height * pad / oh, b: yb.bottom } },
+    seats: [...document.querySelectorAll('#bay .stage > .hsq > .hsqs')].map((s, i) => {
+      const t = s.querySelector(':scope > .hsqt'), img = t && t.querySelector('img'), e = s.querySelector(':scope > .hsqe'), n = names[i];
+      const nt = n && n.querySelector('.hsqnt'), k = n && n.querySelector('.hsqk'), fs = nt ? parseFloat(getComputedStyle(nt).fontSize) : 0;
+      return { spot: s.getAttribute('data-spot'), box: R(s), disc: R(s.querySelector(':scope > .hsqp')),
+        tank: vis(t) && img ? { scale: scl(img), w: img.getBoundingClientRect().width } : null,
+        plus: vis(e) ? Object.assign(R(e), { go: e.getAttribute('data-go') }) : null,
+        name: vis(n) ? Object.assign(R(n), { spot: n.getAttribute('data-spot'), text: nt.textContent, fu: fs / u, lines: Math.round(nt.offsetHeight / (fs * 1.1)),
+          cut: Math.max(n.scrollWidth - n.clientWidth, nt.scrollWidth - nt.clientWidth, n.scrollHeight - n.clientHeight), ell: getComputedStyle(nt).textOverflow,
+          fg: getComputedStyle(nt).color, bg: getComputedStyle(n).backgroundColor, op: op(n), tick: vis(k) ? R(k) : null }) : null };
+    }),
+    timer: vis(wb) ? R(wb) : null,
+  };
+})()`;
+// Where a tap at each visible plus's centre lands (G8).
+const SQ_PLUS_TAPS = `(() => [...document.querySelectorAll('#bay .stage > .hsq > .hsqs')].map((s) => {
+  const e = s.querySelector(':scope > .hsqe'); if (!e || e.closest('.hidden') || !e.getClientRects().length) return null;
+  const b = e.getBoundingClientRect(), at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+  return { spot: s.getAttribute('data-spot'), ok: !!at && at.closest('.hsqe') === e, what: at ? (typeof at.className === 'string' && at.className) || at.tagName : null };
+}).filter(Boolean))()`;
+// THE NAMES ARE ON TOP (G11): tanks and names made tappable for this test only
+// (sqStyle), a tap at each name's centre, its four edge middles and its four
+// corners -- inset past the pill's 6u rounded corner -- must find that name.
+const SQ_TAPPABLE = '#bay .stage > .hsqnl .hsqn,#bay .stage > .hsqnl .hsqn *,#bay .stage > .tankw,#bay .stage > .tankw img,#bay .stage > .hsq .hsqt,#bay .stage > .hsq .hsqt img{pointer-events:auto !important}';
+const SQ_NAME_TAPS = `(() => {
+  const u = document.querySelector('#bay .stage').getBoundingClientRect().width / 932, ins = 6 * u * 0.3 + 1, out = [];
+  for (const n of document.querySelectorAll('#bay .stage > .hsqnl > .hsqn:not(.hidden)')) {
+    const b = n.getBoundingClientRect(), cx = (b.left + b.right) / 2, cy = (b.top + b.bottom) / 2;
+    for (const [x, y] of [[cx, cy], [b.left + 1, cy], [b.right - 1, cy], [cx, b.top + 1], [cx, b.bottom - 1], [b.left + ins, b.top + ins], [b.right - ins, b.top + ins], [b.left + ins, b.bottom - ins], [b.right - ins, b.bottom - ins]]) {
+      const at = document.elementFromPoint(x, y);
+      if (!at || at.closest('.hsqn') !== n) out.push('S' + n.getAttribute('data-spot') + '\\'s name at ' + x.toFixed(1) + ',' + y.toFixed(1) + ' reaches ' + (at ? (typeof at.className === 'string' && at.className) || at.tagName : 'nothing'));
+    }
+  }
+  return out;
+})()`;
+// What moves if anything on the stage moves: arming a board must move none of it.
+const SQ_SIG = `(() => [...document.querySelectorAll('#bay .stage > .tankw img, #bay .stage > .plat, #bay .stage > .hsq .hsqs, #bay .stage > .hsq .hsqt img, #bay .stage > .hsq .hsqe, #bay .stage > .hsqnl .hsqn, #bay .wbt')]
+  .map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map((x) => Math.round(x * 10)).join(','); }).join(';'))()`;
+
+// SHAPES, in CSS px: a rectangle, a convex polygon, or a sprite's drawn
+// columns (each a rectangle). Touching is not overlapping (EPS).
+const sqBB = (pts) => ({ l: Math.min(...pts.map((p) => p[0])), t: Math.min(...pts.map((p) => p[1])), r: Math.max(...pts.map((p) => p[0])), b: Math.max(...pts.map((p) => p[1])) });
+const Rect = (r) => ({ k: 'rect', r, bb: r });
+const Poly = (pts) => ({ k: 'poly', pts, bb: sqBB(pts) });
+const Ellipse = (r, n = 32) => { const cx = (r.l + r.r) / 2, cy = (r.t + r.b) / 2, a = (r.r - r.l) / 2, b = (r.b - r.t) / 2; return Poly([...Array(n)].map((_, i) => [cx + a * Math.cos(2 * Math.PI * i / n), cy + b * Math.sin(2 * Math.PI * i / n)])); };
+const Cols = (cols, dy = 0) => { const rs = cols.map(([l, r, t, b]) => ({ l, r, t: t + dy, b: b + dy }));
+  return { k: 'cols', rs, bb: rs.length ? { l: Math.min(...rs.map((c) => c.l)), t: Math.min(...rs.map((c) => c.t)), r: Math.max(...rs.map((c) => c.r)), b: Math.max(...rs.map((c) => c.b)) } : { l: 0, t: 0, r: 0, b: 0 } }; };
+const bbHit = (a, b) => a.l < b.r - EPS && b.l < a.r - EPS && a.t < b.b - EPS && b.t < a.b - EPS;
+function overlap(a, b) {
+  if (!bbHit(a.bb, b.bb)) return false;
+  if (a.k === 'cols' && b.k === 'cols') return a.rs.some((c) => bbHit(c, b.bb) && b.rs.some((d) => bbHit(c, d)));
+  if (a.k === 'cols' || b.k === 'cols') { const [c, o] = a.k === 'cols' ? [a, b] : [b, a]; return c.rs.some((r) => bbHit(r, o.bb) && overlap(Rect(r), o)); }
+  if (a.k === 'rect' && b.k === 'rect') return true;
+  return polysOverlap(a.k === 'rect' ? rectPts(a.r) : a.pts, b.k === 'rect' ? rectPts(b.r) : b.pts);
+}
+// A target of at least 44 CSS px each way, centred on the box.
+const target44 = (r) => { const w = Math.max(44, r.r - r.l), h = Math.max(44, r.b - r.t), cx = (r.l + r.r) / 2, cy = (r.t + r.b) / 2; return { l: cx - w / 2, r: cx + w / 2, t: cy - h / 2, b: cy + h / 2 }; };
+const fb = (r) => '[' + [r.l, r.t, r.r, r.b].map(f1).join(',') + ']';
+const rgbaOf = (s) => { const n = (String(s).match(/[\d.]+/g) || []).map(Number); return { c: n.slice(0, 3), a: n.length > 3 ? n[3] : 1 }; };
+
+const SQ_RULES = [
+  ['G1', 'clear of every board, each mode armed in turn (names included)'],
+  ['G2', 'clear of the top row: chips, their 44 px targets, the brand mark'],
+  ['G3', 'clear of the Squad box and Bay stations'],
+  ['G4', 'clear of the Launch ribbon'],
+  ['G5', 'clear of the live World Boss timer and its 44 px tap box'],
+  ['G6', 'clear of your own gun and pennant, both tanks at both ends of their bob'],
+  ['G7', 'no two names overlap, and every name is whole inside the stage'],
+  ['G8', 'every plus at least 44 x 44 px, a tap at its centre reaches it, and it opens Manage squad'],
+  ['G9', 'every name at least 13u, never cut, at most two lines, at full strength and at least 7:1'],
+  ['G10', 'no two tanks share a pixel, and no plus lies over a tank or another plus'],
+  ['G11', 'every name on the top layer: no tank, barrel, disc, platform or plus under it, and a tap finds the name on top'],
+  ['G12', 'the size rule: alone today\'s tank (capped while the timer shows), in a squad one shared factor, yours never smaller and in front, never growing with the squad'],
+];
+
+// G12 OVER THE TABLE (no page needed): option C; alone, today's tank exactly;
+// in a squad of n, your width round(204 f), at (466, 320) and sunk to match,
+// every mate nine tenths of you and behind you, an empty seat the full
+// squad's mate size; the factor never grows with the squad.
+function sqSizeRule(H) {
+  const out = [];
+  if (!H || H.name !== 'You in front, mates a step back') return [`the layout is ${H && JSON.stringify(H.name)}, not option C`];
+  if (JSON.stringify(H.sizes[1].you) !== JSON.stringify({ cx: 466, cy: 320, w: 204, sink: 20 })) out.push(`alone, your tank is ${JSON.stringify(H.sizes[1].you)}, not today's`);
+  const w4 = Math.round(0.9 * H.sizes[4].you.w);
+  let prev = 2;
+  for (const n of [1, 2, 3, 4]) {
+    const T = H.sizes[n], f = H.factor[n], W = Math.round(204 * f);
+    if (!(f <= prev)) out.push(`size ${n}: factor ${f} is above the smaller squad's ${prev}`);
+    prev = f;
+    if (T.you.w !== W || T.you.cx !== 466 || T.you.cy !== 320 || T.you.sink !== Math.round(W * 20 / 204)) out.push(`size ${n}: your tank ${JSON.stringify(T.you)} at factor ${f}`);
+    T.spots.forEach((s, i) => {
+      const full = i + 2 <= n, want = full ? Math.round(0.9 * T.you.w) : w4;
+      if (s.w !== want) out.push(`size ${n}: S${i + 2} is ${s.w}u wide, not ${want}u (${full ? 'one shared mate size' : 'the full squad\'s mate size'})`);
+      if (full && !(s.w <= T.you.w && s.cy < T.you.cy)) out.push(`size ${n}: S${i + 2} is bigger than you or level with or in front of you`);
+    });
+  }
+  if (JSON.stringify(H.spots) !== JSON.stringify(H.sizes[4].spots)) out.push('spots is not the full squad\'s');
+  return out;
+}
+
+// CHECK 10 AT ONE VIEWPORT, on the page open() just opened.
+async function squadOnHome(v) {
+  const V = v.name;
+  const bad = Object.fromEntries(SQ_RULES.map(([r]) => [r, []]));
+  await stubSocket(); await setWho('in');
+  const H = await ev('Bay.hsqSpots'), skin = await ev('Bay.state().skinId');
+  bad.G12.push(...sqSizeRule(H));
+  const scales = {};                                  // size -> every scale drawn under the live timer
+  for (const [label, members, mode] of SQUADS) {
+    const N = members ? members.length : 1, T = H.sizes[N];
+    await ev(SQ_ROSTER(members, mode));
+    for (const live of [false, true]) {
+      await ev(SQ_TIMER(live));
+      if (live) for (let i = 0; i < 30 && !(await ev(`!!document.querySelector('#bay .wbt:not(.hidden)')`)); i++) await sleep(50);
+      const settled = await sqSettle();
+      await ev('document.fonts.ready.then(() => true)');
+      await sleep(60);
+      const where = `${label}, timer ${live ? 'live' : 'hidden'}`;
+      const sc = await ev(SQ_SCENE), u = sc.u, bob = -7 * u;
+      const [yours] = await ev(SPRITES('#bay .stage > .tankw img:not(.xf-out)'));
+      const mates = await ev(SPRITES('#bay .stage > .hsq .hsqt:not(.hidden) img'));
+      const g = await ev(PROBE), sig = await ev(SQ_SIG);
+      const plusTaps = await ev(SQ_PLUS_TAPS);
+      await sqStyle(SQ_TAPPABLE);
+      const nameTaps = await ev(SQ_NAME_TAPS);
+      await sqStyle('');
+      if (sc.scr !== 'home' || !settled || !yours) { bad.G12.push(`${where}: home never settled (screen ${sc.scr}, settled ${settled})`); continue; }
+
+      // Every element, as shapes. Mates' sprites are matched to the seats that draw a tank, in order.
+      const drawn = sc.seats.filter((s) => s.tank);
+      const els = [];
+      drawn.forEach((s, i) => { if (mates[i]) els.push({ who: `S${s.spot}'s tank`, kind: 'tank', s: Cols(mates[i].cols) }, { who: `S${s.spot}'s tank at the top of its bob`, kind: 'tank', s: Cols(mates[i].cols, bob) }); });
+      for (const s of sc.seats) {
+        els.push({ who: `S${s.spot}'s disc`, kind: 'disc', s: Ellipse(s.disc), box: s.disc });
+        if (s.plus) els.push({ who: `S${s.spot}'s plus`, kind: 'plus', s: Rect(target44(s.plus)), box: s.plus });
+        if (s.name) els.push({ who: `S${s.spot}'s name`, kind: 'name', s: Rect(s.name), box: s.name });
+        if (s.name && s.name.tick) els.push({ who: `S${s.spot}'s tick`, kind: 'name', s: Rect(s.name.tick), box: s.name.tick });
+      }
+      const yourTank = [{ who: 'your tank', kind: 'tank', you: true, s: Cols(yours.cols) }, { who: 'your tank at the top of its bob', kind: 'tank', you: true, s: Cols(yours.cols, bob) }];
+      const held = N >= 2 ? [...els, ...yourTank] : els;            // what G1-G5 hold
+      const at = (e) => (e.box ? ' ' + fb(e.box) : '');
+      const clear = (rule, obstacles, list = held) => {
+        for (const [name, shape] of obstacles) for (const e of list) if (overlap(e.s, shape)) bad[rule].push(`${where}: ${e.who}${at(e)} over ${name}`);
+      };
+
+      // G1 BOARDS, each mode armed in turn as check 4 arms them (the armed
+      // board lifts; one a squad cannot play stays still).
+      for (const m of MODES) {
+        await ev(`(() => { ccMode = ${JSON.stringify(m)}; Bay.show('home'); return true; })()`);
+        await sleep(40);
+        const qd = await ev(QUADS), sg = await ev(SQ_SIG);
+        if (!qd.some((b) => b.on && b.mode === m)) { bad.G1.push(`${where}: ${m} would not arm`); continue; }
+        if (sg !== sig) bad.G1.push(`${where}: arming ${m} moved something on the stage`);
+        clear('G1', qd.map((b) => [`the ${b.mode} board${b.on ? ' (armed)' : ''} with ${m} armed`, Poly(b.pts)]));
+      }
+      await ev(`(() => { ccMode = 'duel'; Bay.show('home'); return true; })()`);
+      // G2 TOP ROW, G3 PANELS, G4 RIBBON.
+      clear('G2', [...g.chips.map((c, i) => [`chip ${i + 1}`, Rect(c)]), ...g.chips.map((c, i) => [`chip ${i + 1}'s 44 px target`, Rect(targetOf(c))]), ['the brand mark', Rect(g.mark)]]);
+      clear('G3', [['the Squad box', Rect(g.box)], ['Bay stations', Rect(g.stn)]]);
+      clear('G4', [['the Launch ribbon', Rect(g.lbar)]]);
+      // G5 THE TIMER: live, it must be there to be cleared -- never a skip.
+      if (live) {
+        if (!sc.timer) bad.G5.push(`${where}: no #bay .wbt drawn after the injected LIVE frame`);
+        else clear('G5', [[`the World Boss timer ${fb(sc.timer)} (its 44 px tap box)`, Rect(target44(sc.timer))]]);
+      }
+      // G6 YOUR GUN: every pixel your sprite draws outside its frame (the gun
+      // and the pennant, in the pad above and to the right), at both ends of
+      // your bob, against every mate element at both ends of its own.
+      const fr = sc.you.frame;
+      const gun = yours.cols.map(([l, r, t, b]) => (l >= fr.r - 0.5 ? [l, r, t, b] : t < fr.t - 0.01 ? [l, r, t, Math.min(b, fr.t)] : null)).filter(Boolean);
+      if (!gun.length) bad.G6.push(`${where}: your sprite draws nothing outside its frame ${fb(fr)}: the frame was misread`);
+      else clear('G6', [['your gun at rest', Cols(gun)], ['your gun at the top of your bob', Cols(gun, bob)]], els);
+      // G7 NAMES: none over another (C10-N30 (5)), each whole inside the stage.
+      const pills = sc.seats.filter((s) => s.name);
+      for (let i = 0; i < pills.length; i++) for (let j = i + 1; j < pills.length; j++)
+        if (bbHit(pills[i].name, pills[j].name)) bad.G7.push(`${where}: S${pills[i].spot}'s name ${fb(pills[i].name)} over S${pills[j].spot}'s ${fb(pills[j].name)}`);
+      for (const p of pills) { const n = p.name, s = sc.stage; if (n.l < s.l - 0.05 || n.r > s.r + 0.05 || n.t < s.t - 0.05 || n.b > s.b + 0.05) bad.G7.push(`${where}: S${p.spot}'s name ${fb(n)} leaves the stage ${fb(s)}`); }
+      // G8 THE PLUS.
+      for (const s of sc.seats) if (s.plus) {
+        if (s.plus.w < 44 - 0.01 || s.plus.h < 44 - 0.01) bad.G8.push(`${where}: S${s.spot}'s plus is ${f1(s.plus.w)} x ${f1(s.plus.h)} px`);
+        if (s.plus.go !== 'squad') bad.G8.push(`${where}: S${s.spot}'s plus does not open Manage squad (data-go ${s.plus.go})`);
+      }
+      for (const t of plusTaps) if (!t.ok) bad.G8.push(`${where}: a tap at the centre of S${t.spot}'s plus reaches ${t.what}`);
+      if (plusTaps.length !== sc.seats.filter((s) => s.plus).length) bad.G8.push(`${where}: ${plusTaps.length} plus taps for ${sc.seats.filter((s) => s.plus).length} pluses`);
+      // G9 TYPE: 13u at least, whole (never cut, never dots, the callsign or
+      // "No callsign" as it is), two lines at most, at full strength and at
+      // least 7:1 against its pill laid over white, the brightest backdrop.
+      const rows = members ? members.slice(1) : [];
+      sc.seats.forEach((s, i) => {
+        const p = rows[i], want = p ? (typeof p.callsign === 'string' && p.callsign ? p.callsign : 'No callsign') : null, n = s.name;
+        if (!want) { if (n) bad.G9.push(`${where}: S${s.spot} is empty and shows a name`); return; }
+        if (!n) { bad.G9.push(`${where}: S${s.spot} shows no name for ${want}`); return; }
+        const bg = rgbaOf(n.bg), over = bg.c.map((c) => bg.a * c + (1 - bg.a) * 255), cr = contrast(rgbaOf(n.fg).c, over);
+        if (n.text !== want) bad.G9.push(`${where}: S${s.spot}'s name reads ${JSON.stringify(n.text)}, not ${JSON.stringify(want)}`);
+        if (n.fu < 13 - 0.01) bad.G9.push(`${where}: S${s.spot}'s name is ${f1(n.fu)}u`);
+        if (n.cut > 0.5 || n.ell === 'ellipsis') bad.G9.push(`${where}: S${s.spot}'s name is cut (${f1(n.cut)} px over, text-overflow ${n.ell})`);
+        if (n.lines > 2) bad.G9.push(`${where}: S${s.spot}'s name runs to ${n.lines} lines`);
+        if (n.op < 0.999) bad.G9.push(`${where}: S${s.spot}'s name is drawn at opacity ${f1(n.op)}`);
+        if (cr < 7) bad.G9.push(`${where}: S${s.spot}'s name is ${f1(cr)}:1`);
+      });
+      // G10 TANKS APART: no two tanks, yours included, share a drawn pixel at
+      // any pair of their bob ends; no plus target over any tank or another plus.
+      const tanks = [...els.filter((e) => e.kind === 'tank'), ...yourTank], plus = els.filter((e) => e.kind === 'plus');
+      const owner = (e) => e.who.split(' tank')[0];
+      const pairs = new Set();
+      for (let i = 0; i < tanks.length; i++) for (let j = i + 1; j < tanks.length; j++) {
+        const key = owner(tanks[i]) + ' and ' + owner(tanks[j]);
+        if (owner(tanks[i]) !== owner(tanks[j]) && !pairs.has(key) && overlap(tanks[i].s, tanks[j].s)) { pairs.add(key); bad.G10.push(`${where}: ${tanks[i].who} and ${tanks[j].who} share a pixel`); }
+      }
+      for (const p of plus) {
+        for (const t of tanks) if (overlap(p.s, t.s)) { bad.G10.push(`${where}: ${p.who}${at(p)} over ${t.who}`); break; }
+        for (const o of plus) if (o !== p && o.who > p.who && overlap(p.s, o.s)) bad.G10.push(`${where}: ${p.who} over ${o.who}`);
+      }
+      // G11 NAMES ON TOP: no tank pixel (any tank, both ends of its bob), disc,
+      // your platform or plus target under any name or tick; the tap test; and
+      // the names layer drawn right after your tank, the seats before your platform.
+      const covers = [...tanks, ...els.filter((e) => e.kind === 'disc' || e.kind === 'plus'), { who: 'your platform', s: Ellipse(sc.you.plat) }];
+      for (const n of els.filter((e) => e.kind === 'name')) for (const c of covers) if (overlap(n.s, c.s)) bad.G11.push(`${where}: ${c.who} lies under ${n.who}${at(n)}`);
+      for (const t of nameTaps) bad.G11.push(`${where}: ${t}`);
+      if (sc.order.join(',') !== 'hsq,plat,refl,tankw,hsqnl') bad.G11.push(`${where}: the layers stand ${sc.order.join(', ')}`);
+      // G12 THE SIZE RULE AS DRAWN: your tank at this size's place and width
+      // (today's alone), every seat at its table width, N - 1 mates drawn; the
+      // timer hidden, every tank at its layout size; live, every tank at one
+      // shared scale, at most 1 and never under 0.60 (C10-N26 (1)), and no
+      // mate drawn bigger than you.
+      const yw = T.you.w, yh = Math.round(yw * 246 / 300), wantAt = `${T.you.cx - yw / 2},${T.you.cy - 3 - yh + T.you.sink}`;
+      if (sc.you.tk !== `${skin}@${yw}` || sc.you.at !== wantAt || !near(sc.you.box.w, yw * u, 0.5)) bad.G12.push(`${where}: your tank ${sc.you.tk} at ${sc.you.at}, ${f1(sc.you.box.w / u)}u wide (want @${yw} at ${wantAt})`);
+      sc.seats.forEach((s, i) => { if (!near(s.box.w, T.spots[i].w * u, 0.5)) bad.G12.push(`${where}: S${s.spot} is ${f1(s.box.w / u)}u wide, not ${T.spots[i].w}u`); });
+      if (drawn.length !== N - 1 || mates.length !== N - 1) bad.G12.push(`${where}: ${drawn.length} mates' tanks drawn (${mates.length} sprites) in a squad of ${N}`);
+      const ks = [sc.you.scale, ...drawn.map((s) => s.tank.scale)];
+      if (live) scales[N] = [...new Set([...(scales[N] || []), ...ks])];
+      if (!live && ks.some((k) => Math.abs(k - 1) > 1e-6)) bad.G12.push(`${where}: with no timer the tanks are drawn at ${ks.join(', ')}, not their layout size`);
+      if (live && (ks.some((k) => Math.abs(k - ks[0]) > 1e-6) || !(ks[0] <= 1 && ks[0] >= 0.6 - 1e-6))) bad.G12.push(`${where}: under the timer the tanks are drawn at ${ks.join(', ')}, not one scale in 0.60-1`);
+      for (const s of drawn) if (s.tank.scale * T.spots[sc.seats.indexOf(s)].w > sc.you.scale * yw + 1e-6) bad.G12.push(`${where}: S${s.spot} is drawn bigger than you`);
+    }
+  }
+  await ev(SQ_ROSTER(null, 'duel'));
+  await ev(SQ_TIMER(false));
+  console.log(`      [${V}] the tanks' scale under the live timer, by squad size: ${Object.entries(scales).map(([n, k]) => `${n}: ${k.join('/')}`).join(', ')}`);
+  for (const [r, words] of SQ_RULES) check(`[${V}] squad on home: ${r} ${words}`, bad[r].length === 0, bad[r].slice(0, 4).join('; ') + (bad[r].length > 4 ? ` (and ${bad[r].length - 4} more)` : ''));
+}
+
+const HOME_FIT_ONLY = process.env.HOME_FIT_ONLY || '';
 for (const v of VIEWS) {
   await open(v);
+  if (HOME_FIT_ONLY === 'squad') { await squadOnHome(v); continue; }
   const g = await ev(PROBE);
   const V = v.name, u = g.u;
   const aw = g.iw - g.sa.l - g.sa.r, ah = g.ih - g.sa.t - g.sa.b;
@@ -647,12 +1001,15 @@ for (const v of VIEWS) {
     JSON.stringify(rewards) === JSON.stringify(['Untouchable: Unlocks the Arctic paint', 'Under Par: Unlocks the Gold paint'])
       && JSON.stringify(after) === JSON.stringify(['Untouchable (earned): Arctic paint unlocked', 'Under Par: Unlocks the Gold paint']),
     JSON.stringify({ rewards, after }));
+
+  // 10. THE SQUAD ON HOME holds the picked layout's rules (squadOnHome, above).
+  await squadOnHome(v);
 }
 
 // ---- two linked accounts still fit the Account row ---------------------------
 // The Account row's line is one line per linked provider (bay.js accDesc):
 // with both linked it is two lines of 13u under the name, inside the 52u row.
-{
+if (HOME_FIT_ONLY !== 'squad') {
   await open(VIEWS[0]);
   const fit = await ev(`(() => {
     const b = $('accountBtn'); b.classList.remove('hidden'); b.dataset.state = 'in';

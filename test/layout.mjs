@@ -231,6 +231,14 @@ const PROBE = (screen) => `(() => {
     if (!b.width && !b.height) return 'hidden';
     return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
   };
+  // EVERY match, in document order, each as r() reads one ('hidden' when not
+  // drawn), and none at all on a screen without them: the squad on home's
+  // three seats, their plus and their names (task Q5).
+  const rs = (sel) => [...document.querySelectorAll(sel)].map((e) => {
+    const b = e.getBoundingClientRect();
+    if (!b.width && !b.height) return 'hidden';
+    return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
+  });
   const cs = getComputedStyle(document.documentElement);
   const v = (n) => cs.getPropertyValue(n).trim();
   // getPropertyValue on a custom property returns the SPECIFIED value, so --u
@@ -279,6 +287,13 @@ const PROBE = (screen) => `(() => {
       // (data-launch) until 2026-10-06, and is Done (the footer's data-back)
       // since the Armoury stopped being a launch step.
       launch:   r('#bay .launch, #bay [data-launch], #bay .pfoot .go[data-back]'),
+      // The squad on home (task Q5; owner answers 51, 62 and 64): the three
+      // seats (.hsqs, each its tank's frame), their faint plus (.hsqe) and
+      // their names on the top layer (.hsqnl). Here there is no squad, so
+      // three empty seats: three boxes, three pluses, three hidden names.
+      hsq:      rs('#bay .hsqs'),
+      hsqe:     rs('#bay .hsqe'),
+      hsqnl:    rs('#bay .hsqnl .hsqn'),
     },
     // Type size is the thing that degrades invisibly when a design frame is
     // scaled down: the boxes can all be in proportion while the words become

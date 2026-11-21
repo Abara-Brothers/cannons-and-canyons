@@ -71,6 +71,51 @@
             377,
             151,
             42
+          ],
+          "hsq": [
+            [
+              283,
+              262,
+              81,
+              66
+            ],
+            [
+              569,
+              262,
+              81,
+              66
+            ],
+            [
+              606,
+              184,
+              81,
+              66
+            ]
+          ],
+          "hsqe": [
+            [
+              301,
+              280,
+              44,
+              44
+            ],
+            [
+              587,
+              280,
+              44,
+              44
+            ],
+            [
+              624,
+              202,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -119,7 +164,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -177,7 +225,10 @@
             376,
             85,
             40
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -225,7 +276,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -278,7 +332,10 @@
             286,
             0
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -326,7 +383,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -475,6 +535,51 @@
             342,
             137,
             38
+          ],
+          "hsq": [
+            [
+              256,
+              238,
+              73,
+              60
+            ],
+            [
+              515,
+              238,
+              73,
+              60
+            ],
+            [
+              548,
+              167,
+              73,
+              60
+            ]
+          ],
+          "hsqe": [
+            [
+              270,
+              251,
+              44,
+              44
+            ],
+            [
+              529,
+              251,
+              44,
+              44
+            ],
+            [
+              563,
+              181,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -523,7 +628,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -581,7 +689,10 @@
             340,
             77,
             36
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -629,7 +740,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -682,7 +796,10 @@
             259,
             0
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -730,7 +847,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -879,6 +999,51 @@
             337,
             108,
             30
+          ],
+          "hsq": [
+            [
+              202,
+              245,
+              58,
+              47
+            ],
+            [
+              407,
+              245,
+              58,
+              47
+            ],
+            [
+              433,
+              190,
+              58,
+              47
+            ]
+          ],
+          "hsqe": [
+            [
+              209,
+              252,
+              44,
+              44
+            ],
+            [
+              414,
+              252,
+              44,
+              44
+            ],
+            [
+              440,
+              196,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -927,7 +1092,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -985,7 +1153,10 @@
             303,
             61,
             29
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1033,7 +1204,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1086,7 +1260,10 @@
             205,
             0
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1134,7 +1311,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1283,6 +1463,51 @@
             288,
             92,
             26
+          ],
+          "hsq": [
+            [
+              172,
+              210,
+              49,
+              40
+            ],
+            [
+              346,
+              210,
+              49,
+              40
+            ],
+            [
+              369,
+              162,
+              49,
+              40
+            ]
+          ],
+          "hsqe": [
+            [
+              175,
+              212,
+              44,
+              44
+            ],
+            [
+              349,
+              212,
+              44,
+              44
+            ],
+            [
+              372,
+              164,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -1331,7 +1556,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1389,7 +1617,10 @@
             258,
             52,
             24
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1437,7 +1668,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1490,7 +1724,10 @@
             174,
             0
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1538,7 +1775,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1687,6 +1927,51 @@
             679,
             38,
             137
+          ],
+          "hsq": [
+            [
+              93,
+              256,
+              60,
+              73
+            ],
+            [
+              93,
+              515,
+              60,
+              73
+            ],
+            [
+              163,
+              548,
+              60,
+              73
+            ]
+          ],
+          "hsqe": [
+            [
+              95,
+              270,
+              44,
+              44
+            ],
+            [
+              95,
+              529,
+              44,
+              44
+            ],
+            [
+              165,
+              563,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -1735,7 +2020,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1793,7 +2081,10 @@
             751,
             36,
             77
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1841,7 +2132,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1894,7 +2188,10 @@
             0,
             259
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -1942,7 +2239,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2091,6 +2391,51 @@
             769,
             43,
             155
+          ],
+          "hsq": [
+            [
+              104,
+              290,
+              68,
+              83
+            ],
+            [
+              104,
+              583,
+              68,
+              83
+            ],
+            [
+              184,
+              621,
+              68,
+              83
+            ]
+          ],
+          "hsqe": [
+            [
+              109,
+              310,
+              44,
+              44
+            ],
+            [
+              109,
+              602,
+              44,
+              44
+            ],
+            [
+              189,
+              640,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -2139,7 +2484,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2197,7 +2545,10 @@
             850,
             41,
             87
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2245,7 +2596,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2298,7 +2652,10 @@
             0,
             293
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2346,7 +2703,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2495,6 +2855,51 @@
             867,
             135,
             38
+          ],
+          "hsq": [
+            [
+              253,
+              753,
+              72,
+              59
+            ],
+            [
+              509,
+              753,
+              72,
+              59
+            ],
+            [
+              542,
+              683,
+              72,
+              59
+            ]
+          ],
+          "hsqe": [
+            [
+              267,
+              766,
+              44,
+              44
+            ],
+            [
+              523,
+              766,
+              44,
+              44
+            ],
+            [
+              556,
+              696,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -2543,7 +2948,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2601,7 +3009,10 @@
             741,
             76,
             36
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2649,7 +3060,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2702,7 +3116,10 @@
             256,
             0
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2750,7 +3167,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -2904,6 +3324,51 @@
             766,
             194,
             54
+          ],
+          "hsq": [
+            [
+              362,
+              602,
+              104,
+              85
+            ],
+            [
+              728,
+              602,
+              104,
+              85
+            ],
+            [
+              776,
+              502,
+              104,
+              85
+            ]
+          ],
+          "hsqe": [
+            [
+              388,
+              627,
+              52,
+              52
+            ],
+            [
+              754,
+              627,
+              52,
+              52
+            ],
+            [
+              802,
+              527,
+              52,
+              52
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -2952,7 +3417,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3010,7 +3478,10 @@
             622,
             109,
             51
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3058,7 +3529,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3111,7 +3585,10 @@
             366,
             0
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3159,7 +3636,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3313,6 +3793,51 @@
             1015,
             166,
             46
+          ],
+          "hsq": [
+            [
+              310,
+              874,
+              89,
+              73
+            ],
+            [
+              625,
+              874,
+              89,
+              73
+            ],
+            [
+              665,
+              788,
+              89,
+              73
+            ]
+          ],
+          "hsqe": [
+            [
+              333,
+              895,
+              44,
+              44
+            ],
+            [
+              647,
+              895,
+              44,
+              44
+            ],
+            [
+              688,
+              810,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -3361,7 +3886,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3419,7 +3947,10 @@
             859,
             93,
             44
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3467,7 +3998,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3520,7 +4054,10 @@
             314,
             0
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3568,7 +4105,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3722,6 +4262,51 @@
             856,
             133,
             37
+          ],
+          "hsq": [
+            [
+              249,
+              743,
+              71,
+              58
+            ],
+            [
+              500,
+              743,
+              71,
+              58
+            ],
+            [
+              533,
+              674,
+              71,
+              58
+            ]
+          ],
+          "hsqe": [
+            [
+              262,
+              756,
+              44,
+              44
+            ],
+            [
+              514,
+              756,
+              44,
+              44
+            ],
+            [
+              546,
+              687,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -3770,7 +4355,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3828,7 +4416,10 @@
             731,
             75,
             35
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3876,7 +4467,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3929,7 +4523,10 @@
             252,
             0
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -3977,7 +4574,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4131,6 +4731,51 @@
             808,
             121,
             34
+          ],
+          "hsq": [
+            [
+              226,
+              705,
+              65,
+              53
+            ],
+            [
+              454,
+              705,
+              65,
+              53
+            ],
+            [
+              483,
+              643,
+              65,
+              53
+            ]
+          ],
+          "hsqe": [
+            [
+              236,
+              715,
+              44,
+              44
+            ],
+            [
+              464,
+              715,
+              44,
+              44
+            ],
+            [
+              494,
+              653,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -4179,7 +4824,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4237,7 +4885,10 @@
             695,
             68,
             32
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4285,7 +4936,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4338,7 +4992,10 @@
             228,
             0
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4386,7 +5043,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4540,6 +5200,51 @@
             761,
             82,
             23
+          ],
+          "hsq": [
+            [
+              154,
+              692,
+              44,
+              36
+            ],
+            [
+              309,
+              692,
+              44,
+              36
+            ],
+            [
+              329,
+              649,
+              44,
+              36
+            ]
+          ],
+          "hsqe": [
+            [
+              154,
+              691,
+              44,
+              44
+            ],
+            [
+              309,
+              691,
+              44,
+              44
+            ],
+            [
+              329,
+              649,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -4588,7 +5293,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4646,7 +5354,10 @@
             685,
             46,
             22
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4694,7 +5405,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4747,7 +5461,10 @@
             156,
             0
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4795,7 +5512,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -4949,6 +5669,51 @@
             808,
             31,
             112
+          ],
+          "hsq": [
+            [
+              72,
+              460,
+              49,
+              60
+            ],
+            [
+              72,
+              673,
+              49,
+              60
+            ],
+            [
+              130,
+              701,
+              49,
+              60
+            ]
+          ],
+          "hsqe": [
+            [
+              69,
+              469,
+              44,
+              44
+            ],
+            [
+              69,
+              681,
+              44,
+              44
+            ],
+            [
+              127,
+              709,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -4997,7 +5762,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -5055,7 +5823,10 @@
             867,
             30,
             63
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -5103,7 +5874,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -5156,7 +5930,10 @@
             0,
             213
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -5204,7 +5981,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -5353,6 +6133,51 @@
             442,
             25,
             89
+          ],
+          "hsq": [
+            [
+              83,
+              167,
+              39,
+              48
+            ],
+            [
+              83,
+              335,
+              39,
+              48
+            ],
+            [
+              129,
+              357,
+              39,
+              48
+            ]
+          ],
+          "hsqe": [
+            [
+              77,
+              169,
+              44,
+              44
+            ],
+            [
+              77,
+              337,
+              44,
+              44
+            ],
+            [
+              123,
+              359,
+              44,
+              44
+            ]
+          ],
+          "hsqnl": [
+            "hidden",
+            "hidden",
+            "hidden"
           ]
         },
         "type": {
@@ -5401,7 +6226,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -5459,7 +6287,10 @@
             489,
             24,
             50
-          ]
+          ],
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -5507,7 +6338,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -5560,7 +6394,10 @@
             0,
             169
           ],
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
@@ -5608,7 +6445,10 @@
           "pnl": null,
           "pnlR": null,
           "tankw": null,
-          "launch": null
+          "launch": null,
+          "hsq": [],
+          "hsqe": [],
+          "hsqnl": []
         },
         "type": {
           "title": null,
