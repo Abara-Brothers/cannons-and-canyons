@@ -479,6 +479,50 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
   else ok(`the ${cards.length * 3} mode-card stills are WebP, within 120 KB, and precached under bay.js's ?v=${stamp}`);
 }
 
+// ---- 7f. EVERY WORLD BOSS FILE IS PRECACHED UNDER THE URL THE CLIENT ASKS FOR ----
+// The World Boss loads lazily (loadWB, rule 7g), so index.html cannot carry its
+// files and rule 7b cannot see them: a file missing from SHELL passes every
+// other rule and then fails offline, on the first fight after a cold launch.
+// A cache answers only the exact URL it holds, so the entry must be the bare
+// path (the ES modules, which the loader asks for with no query) or the path
+// with the stamp index.html loads app.js with (the art scripts, which the
+// loader asks for with host.assetV). One entry per file, none under wb/ with a
+// stale stamp. Entries are read by quoted string, as 7 and 7b read them.
+{
+  const dir = path.join(ROOT, 'public/wb');
+  const files = [];
+  const walk = (d, rel) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(path.join(d, e.name), `${rel}${e.name}/`);
+      else if (e.isFile()) files.push(`${rel}${e.name}`);
+    }
+  };
+  if (existsSync(dir)) walk(dir, 'wb/');
+  if (existsSync(path.join(ROOT, 'public/camera-follow.js'))) files.push('camera-follow.js');
+  if (!existsSync(dir)) ok('public/wb/ does not exist yet, so there is nothing for the offline shell to hold (rule 7f)');
+  else {
+    const sw = read('public/sw.js');
+    const block = sw.match(/const SHELL = \[([\s\S]*?)\]/);
+    const shell = block ? (block[1].match(/'([^']+)'/g) || []).map(s => s.slice(1, -1)) : [];
+    const stampM = read('public/index.html').match(/\bsrc="app\.js\?v=(\d+)"/);
+    const stamp = stampM ? stampM[1] : null;
+    const bad = [];
+    if (!stamp) bad.push('index.html loads no app.js?v=<n>, so the stamp to hold the art scripts to is unknown');
+    for (const f of files) {
+      const own = shell.filter(e => e.split('?')[0] === f);
+      if (own.length !== 1) bad.push(`${f} has ${own.length} SHELL entries, not exactly one`);
+      else if (own[0] !== f && stamp && own[0] !== `${f}?v=${stamp}`) bad.push(`${own[0]} carries the wrong stamp (index.html loads app.js with ?v=${stamp})`);
+    }
+    for (const e of shell) {
+      if (!e.startsWith('wb/')) continue;
+      if (!files.includes(e.split('?')[0])) bad.push(`${e} is precached but is not a file under public/wb/`);
+      else if (e.includes('?') && stamp && !e.endsWith(`?v=${stamp}`)) bad.push(`${e} carries a stale stamp (current ?v=${stamp})`);
+    }
+    if (bad.length) fail(`the offline shell and public/wb/ disagree:\n      ${[...new Set(bad)].join('\n      ')}`);
+    else ok(`all ${files.length} World Boss files (public/wb/ and camera-follow.js) are precached once, under the URL the client asks for`);
+  }
+}
+
 // ---- 7g. THE WORLD BOSS FILES ARE WHERE THE LOADER ASKS FOR THEM ------------
 // The fight is an ES-module world under public/wb/ that app.js loads on demand
 // (loadWB, task C13), and its art is classic scripts under public/wb/art/ that

@@ -31,6 +31,37 @@ const SHELL = [
   'camera-follow.js?v=15',  // the shot-follow camera, which app.js calls every frame
   'game-core.js',        // the authoritative simulation — offline play needs it
   'room-engine.js',      // rooms/turns/bots — the other half of an offline match
+  // The World Boss loads lazily (loadWB in app.js), so index.html cannot carry
+  // these and house rule 7b cannot see them: rule 7f is what keeps this block
+  // whole. The ES modules are asked for bare, so they are listed bare; the art
+  // scripts are asked for with host.assetV, the app stamp, so they carry it and
+  // move with it every release. (No apostrophes in this block, as above.)
+  'wb/wb.js',
+  'wb/wb-clock.js',
+  'wb/wb-world.js',
+  'wb/wb-state.js',
+  'wb/wb-shells.js',
+  'wb/wb-camera.js',
+  'wb/wb-markers.js',
+  'wb/wb-detail.js',
+  'wb/wb-sprites.js',
+  'wb/wb-draw.js',
+  'wb/wb-hud.js',
+  'wb/wb-cinema.js',
+  'wb/wb-card.js',
+  'wb/wb-const.js',
+  'wb/arena-ground.js',
+  'wb/boss-script.js',
+  'wb/hit-volumes.js',
+  'wb/shot-state.js',
+  'wb/art/wb-geom.js?v=15',
+  'wb/art/arenas.js?v=15',
+  'wb/art/wb-kit.js?v=15',
+  'wb/art/boss-cratermaw.js?v=15',
+  'wb/art/boss-scorpion.js?v=15',
+  'wb/art/boss-hydra.js?v=15',
+  'wb/art/boss-stormwing.js?v=15',
+  'wb/art/boss-warden.js?v=15',
   'styles.css?v=15',
   'bay.js?v=15',          // the Launch Bay front end
   'intro.js?v=15',        // the cold-start intro: an offline launch plays it too
