@@ -20,7 +20,8 @@
 // rulings that name S23: the guard on the boss's geometry, in the fight and
 // in a bot (C10-N3, C10-N13 section 6 S23 (2)); a blast under a sinking
 // Cratermaw (C10-N13 S23 (3)); a bot that holds its fire while Cratermaw is
-// burrowed (ruling C10-N36, task S24b);
+// burrowed (ruling C10-N36, task S24b); the bosses whose weak spot is never
+// exposed, which bots.js's ALWAYS_OPEN names (ruling C10-N37, task S24d);
 // the pose generation a client rebuilds after a size step (RL-7); a real
 // damage stage in the bots' copy of the boss (C10-N16 (2), C10-N18 (5));
 // MOVES for all five bosses (C9-F10); and a tracking attack's lock record in
@@ -38,11 +39,11 @@ import { makeSuite, makeClock } from './wb/kit.mjs';
 import { startWbMockDb } from './fixtures/wb-mock-db.mjs';
 import { brisbaneDay } from '../server/worldboss/schedule.js';
 import { createFight } from '../server/worldboss/fight.js';
-import { createBot } from '../server/worldboss/bots.js';
+import { createBot, ALWAYS_OPEN } from '../server/worldboss/bots.js';
 import { makeRng } from '../server/worldboss/rng.js';
 import { solveAim } from '../server/worldboss/aim.js';
 import { snapFrame } from '../server/worldboss/protocol.js';
-import { WEAPONS } from '../server/worldboss/bosses.js';
+import { WEAPONS, BOSSES as BOSS_AI } from '../server/worldboss/bosses.js';
 import * as SCRIPT from '../public/wb/boss-script.js';
 import { HIT } from '../public/wb/hit-volumes.js';
 import { bossCirclesAt, hitBoss, shotState } from '../public/wb/shot-state.js';
@@ -720,6 +721,105 @@ t.case('a joiner\'s snap carries a tracking attack\'s lock record (C9-F7)', () =
     const s = SCRIPT.createScript({ bossId: 'cratermaw', seed: snap.seed, openAt: A.fight.rec.openAt }, snap.boss.script);
     eq(s.records.gen, A.fight.rec.gen, 'and a joiner rebuilds the fight\'s generation from it');
   }
+});
+
+
+// ---- Which bosses' weak spots are never exposed (spec 2.8, 4.4; ruling C10-N37, task S24d) -------
+// bots.js's ALWAYS_OPEN is DERIVED from the boss script: the bosses whose weakSpotAt never says
+// exposed, at which a skilled bot uses its specials on every shot. Each boss is driven here through
+// every phase and its mega form in a real fight on the real script (a developer's test arena, so
+// the merge can be called), twice: merged in phase 3, and merged in phase 1 and then on through
+// phases 2 and 3 in the mega form. Three typical bots fire at it; the bar's maximum is set low to
+// cross into the next phase and high to hold it there (setMax keeps the bar's percentage). In each
+// phase the boss throws each of that phase's weapons in turn (forceAttack), in the mega form each
+// of the mega form's weapons too, besides the attacks it picks itself. The boss as the bots see it
+// (bots.js's copy: the fight's records without the minions') is then sampled every 50 ms from the
+// opening to 5 s after the last weapon landed.
+const HOLD_MAX = 1e6, CROSS_MAX = 300;
+const weaponsOf = (boss, k, mega) => [...new Set([...BOSS_AI[boss].phases[k], ...(mega ? BOSS_AI[boss].mega : [])].map((x) => x.w))];
+function everyPhase(boss, mergeIn) {
+  const clock = makeClock();
+  const fight = createFight({
+    level: BOSSES[boss].level, idx: 1, seed: 1, openAt: clock.now(), tuning: TUNING, script: SCRIPT, volumes: HIT, out: () => {}, test: true,
+  });
+  const ids = [ID(51), ID(52), ID(53)];
+  ids.forEach((id, k) => fight.join({ id, name: `CPU ${k + 1}`, squad: null, rack: [...RACK], skin: 'olive', bot: true }, clock.now()));
+  const bots = ids.map((id, k) => createBot({ id, profile: 'typical', rng: makeRng(50 + k), fight, script: SCRIPT, boss }));
+  const tick = () => { clock.advance(DRIVE_TICK_MS); fight.step(clock.now()); for (const b of bots) b.step(clock.now()); };
+  const phaseOf = () => Math.max(1, ...fight.rec.phases.map((p) => p.phase));
+  const thrown = [], missed = [];   // 'phase[m] weapon' of each weapon thrown on request (m: in the mega form)
+  const throwEach = (ws) => {
+    for (const w of ws) {
+      const n = fight.rec.attacks.length, until = clock.now() + 30000;
+      fight.hooks.forceAttack(w);
+      let a = null;
+      while (!a && clock.now() < until) { tick(); a = fight.rec.attacks.slice(n).find((x) => x.weapon === w) || null; }
+      if (!a) { missed.push(`${w} in phase ${phaseOf()}`); continue; }
+      thrown.push(`${phaseOf()}${fight.rec.megaAt !== null ? 'm' : ''} ${w}`);
+      while (clock.now() < a.impactAt + 5000) tick();
+    }
+  };
+  fight.hooks.setMax(HOLD_MAX);
+  while (clock.now() < fight.startAt) tick();
+  for (const k of [1, 2, 3]) {
+    if (k > 1) {
+      fight.hooks.setMax(CROSS_MAX);
+      const until = clock.now() + 180000;
+      while (phaseOf() < k && clock.now() < until) tick();
+      fight.hooks.setMax(HOLD_MAX);
+    }
+    throwEach(weaponsOf(boss, k, fight.rec.megaAt !== null));
+    if (k === mergeIn) {
+      const called = fight.forceMerge(clock.now()), until = clock.now() + 30000;
+      while (fight.rec.megaAt === null && clock.now() < until) tick();
+      if (!called || fight.rec.megaAt === null) { missed.push(`the merge in phase ${k}`); continue; }
+      while (clock.now() < fight.rec.megaAt + 7000) tick();
+      throwEach(weaponsOf(boss, k, true));
+    }
+  }
+  // Every 50 ms of the fight, the weak spot as the bots' copy of the boss sees it.
+  const r = fight.rec, minion = `minion_${BOSSES[boss].minion}`;
+  const copy = SCRIPT.createScript({ bossId: boss, seed: r.seed, openAt: r.openAt }, structuredClone({
+    seed: r.seed, openAt: r.openAt, startAt: r.startAt, size: r.size, phases: r.phases, stages: r.stages,
+    attacks: r.attacks.filter((a) => a.weapon !== minion), megaAt: r.megaAt, end: r.end, gen: r.gen,
+  }));
+  const by = {};   // 'p1' .. 'p3', 'mega p1' .. 'mega p3': [samples, exposed]
+  for (let at = r.openAt; at <= clock.now(); at += 50) {
+    const p = Math.max(1, ...r.phases.filter((x) => x.at <= at).map((x) => x.phase));
+    const key = `${r.megaAt !== null && at >= r.megaAt ? 'mega ' : ''}p${p}`;
+    by[key] = by[key] || [0, 0];
+    by[key][0]++;
+    if (SCRIPT.weakSpotAt(copy, at).exposed === true) by[key][1]++;
+  }
+  return { state: fight.state, phases: r.phases.map((x) => x.phase), thrown, missed, by };
+}
+
+t.case('ALWAYS_OPEN is exactly the bosses whose weak spot is never exposed, through every phase and the mega form (C10-N37)', () => {
+  ok(Object.isFrozen(ALWAYS_OPEN), 'ALWAYS_OPEN is frozen');
+  let threw = false;
+  try { ALWAYS_OPEN.add('cratermaw'); } catch { threw = true; }
+  ok(threw && !ALWAYS_OPEN.has('cratermaw'), 'and cannot be added to');
+  const never = [];
+  for (const boss of Object.keys(BOSSES)) {
+    let exposed = 0;
+    const seen = [];
+    for (const mergeIn of [3, 1]) {
+      const F = everyPhase(boss, mergeIn);
+      const want = [1, 2, 3].flatMap((k) => [
+        ...weaponsOf(boss, k, k > mergeIn).map((w) => `${k}${k > mergeIn ? 'm' : ''} ${w}`),
+        ...(k === mergeIn ? weaponsOf(boss, k, true).map((w) => `${k}m ${w}`) : []),
+      ]);
+      ok(F.state === 'fighting' && F.missed.length === 0 && JSON.stringify(F.phases) === '[2,3]',
+        `${boss}, merged in phase ${mergeIn}: still fighting, phases 2 and 3 in turn, the merge called (missed: ${F.missed.join(', ') || 'none'})`);
+      eq(F.thrown, want, `${boss}, merged in phase ${mergeIn}: each phase's weapons thrown in it, and the mega form's in the mega form`);
+      const keys = mergeIn === 3 ? ['p1', 'p2', 'p3', 'mega p3'] : ['p1', 'mega p1', 'mega p2', 'mega p3'];
+      ok(keys.every((k) => F.by[k] && F.by[k][0] >= 100), `${boss}, merged in phase ${mergeIn}: at least 5 s sampled in each of ${keys.join(', ')} (${JSON.stringify(F.by)})`);
+      for (const [key, [n, e]] of Object.entries(F.by)) { exposed += e; seen.push(`${mergeIn === 3 ? '' : 'merged in p1: '}${key} ${e}/${n}`); }
+    }
+    if (exposed === 0) never.push(boss);
+    ok(ALWAYS_OPEN.has(boss) ? exposed === 0 : exposed > 0, `${boss}: exposed at ${exposed} of its 50 ms samples (${seen.join('; ')})`);
+  }
+  eq([...ALWAYS_OPEN].sort(), never.sort(), 'ALWAYS_OPEN names exactly the bosses whose weak spot is never exposed');
 });
 
 t.run();

@@ -15,7 +15,9 @@
 // cases beside them: the damage stage in the bot's copy of the boss, and
 // what a player can see (ruling C10-N36, task S24b: no shot at a hidden
 // body, and the weak-spot share counts only the shots fired while the weak
-// spot is exposed).
+// spot is exposed), and a weak spot open all the time (ruling C10-N37, task
+// S24d: the skilled bot uses its specials on every shot at the Neon Hydra
+// and Stormwing, and the typical and poor bots shoot there as they did).
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { makeSuite, makeClock } from './wb/kit.mjs';
@@ -26,7 +28,7 @@ import { PROFILES, createBot } from '../server/worldboss/bots.js';
 import * as STUB from './fixtures/wb-script-stub.mjs';
 import { simulateShot, surfaceAt, AIM_MIN, AIM_MAX } from '../public/game-core.js';
 import { baseTerrain, laneX, gravityMul } from '../public/wb/arena-ground.js';
-import { BOSSES, WB_W, WB_H, WB_FX, WB_FW, ENTRANCE_MS, COOLDOWN_MS, DRIVE_TICK_MS, DRIVE_STEP, CRATE_PICK_R } from '../public/wb/wb-const.js';
+import { BOSSES, WB_W, WB_H, WB_FX, WB_FW, ENTRANCE_MS, COOLDOWN_MS, DRIVE_TICK_MS, DRIVE_STEP, CRATE_PICK_R, SPECIAL_SHOTS } from '../public/wb/wb-const.js';
 
 const t = makeSuite('wb_aim');
 const { ok, eq, near } = t;
@@ -93,7 +95,7 @@ const fireReady = (sol) => !!sol && Number.isInteger(sol.a) && sol.a >= AIM_MIN 
 // every fire the bot makes is kept with its answer, and when `crates` is
 // given the bot sees the crates it answers instead of the fight's (crates the
 // fight never dropped, so a case can put one anywhere).
-function botArena({ boss = 'cratermaw', botSeed = 11, profile = 'typical', players = 1, script = STUB, crates = null } = {}) {
+function botArena({ boss = 'cratermaw', botSeed = 11, profile = 'typical', players = 1, script = STUB, crates = null, rng = null } = {}) {
   const clock = makeClock();
   const frames = [];
   const fight = createFight({
@@ -114,7 +116,7 @@ function botArena({ boss = 'cratermaw', botSeed = 11, profile = 'typical', playe
   for (let k = 1; k <= players; k++) {
     fight.join({ id: ID(k), name: k === 1 ? 'CPU 1' : `Tank ${k}`, squad: null, rack: ['mortar', 'cluster', 'napalm'], skin: 'olive', bot: k === 1 }, clock.now());
   }
-  const bot = createBot({ id: ID(1), profile, rng: makeRng(botSeed), fight: watched, script, boss });
+  const bot = createBot({ id: ID(1), profile, rng: rng || makeRng(botSeed), fight: watched, script, boss });
   const xs = [];          // the bot's tank after every step: [at, x, fuel, drive]
   const A = {
     fight, clock, frames, fires, bot, xs,
@@ -736,8 +738,10 @@ t.case('the weak-spot share counts only the shots fired while it is exposed (C10
     for (let seed = 61; out.length < 200 && seed < 71; seed++) {
       const A = botArena({ profile: { ...PROFILES[name], errorDeg: 0, specials: 0 }, botSeed: seed, script, crates: NO_CRATES });
       A.run(A.fight.startAt + 590000);
-      const P = stubAt(A, A.now()), weak = solFrom(A, P.weak), body = solFrom(A, P.body);
-      for (const f of A.fires) out.push(shotOf(f) === weak ? 'weak' : shotOf(f) === body ? 'body' : 'other');
+      for (const f of A.fires) {
+        const P = stubAt(A, f.at);
+        out.push(shotOf(f) === solFrom(A, P.weak) ? 'weak' : shotOf(f) === solFrom(A, P.body) ? 'body' : 'other');
+      }
     }
     return out.slice(0, 200);
   };
@@ -799,6 +803,123 @@ t.case('with the body hidden and the weak spot exposed by turns, the same seed g
   ok(seen.every(({ P }) => !P.body.hidden), 'no shot while the body was hidden');
   const atWeak = seen.filter(({ f, P }) => shotOf(f) === solFrom(A, P.weak));
   ok(atWeak.length >= 1 && atWeak.every(({ f }) => opens(f.at)), `${atWeak.length} at the weak spot, each while it was exposed (${atWeak.map(({ f }) => f.at - A.fight.startAt).join(', ')} ms in)`);
+});
+
+// ---- A weak spot open all the time (spec 4.4, ruling C10-N37) ---------------------------------
+// The Neon Hydra's and Stormwing's weak spots are never exposed more (open all the time, spec 2.8),
+// so there a skilled bot fires a special on every shot while it has one loaded, aimed as its other
+// shots are: at the body, since the weak-spot share counts only exposed moments (C10-N36). At the
+// other three bosses it keeps its specials for the moments the weak spot is exposed. The stub stands
+// in for each boss (its weak spot is never exposed unless a case shows it so) and the bot is told the
+// boss, as in a real arena; with no aim error each shot's aim tells what it was aimed at.
+const SKILLED0 = { ...PROFILES.skilled, errorDeg: 0 };
+const EXPOSED = { ...STUB, weakSpotAt: (s, at) => ({ ...STUB.weakSpotAt(s, at), exposed: true }) };
+// A bot's seeded stream with every draw counted: which fork, which call.
+function countedRng(seed) {
+  const base = makeRng(seed), calls = [];
+  const rng = {
+    fork(tag) {
+      const s = base.fork(tag);
+      const counted = (k) => (...args) => { calls.push(`${tag}.${k}`); return s[k](...args); };
+      return { next: counted('next'), int: counted('int'), pick: counted('pick'), fork: s.fork };
+    },
+  };
+  return { rng, calls };
+}
+const specialOrTarget = (C) => C.calls.filter((c) => /^(special|target)\./.test(c));
+
+t.case('a skilled bot at the Hydra or Stormwing fires a special on every shot while loaded, at the body (C10-N37)', () => {
+  for (const boss of ['stormwing', 'hydra']) {
+    const C = countedRng(19);
+    const A = botArena({ boss, profile: SKILLED0, rng: C.rng, crates: NO_CRATES });
+    A.run(A.fight.startAt + 60000);
+    const rows = A.fires.map((f) => ({ f, P: stubAt(A, f.at) }));
+    ok(rows.length >= 9 && rows.every(({ f }) => f.r && f.r.ok), `${boss}: ${rows.length} shots in 1:00, each taken`);
+    ok(rows.every(({ P }) => P.weak.exposed === false), `${boss}: its weak spot never exposed`);
+    // Its rack's three specials, SPECIAL_SHOTS each, picked evenly from those still loaded with
+    // nothing else drawn for the choice: the special stream's picks alone, replayed, give them.
+    const kinds = Object.keys(A.seat(1).ammo);
+    const left = Object.fromEntries(kinds.map((w) => [w, SPECIAL_SHOTS]));
+    const R = makeRng(19).fork('special'), want = [];
+    while (kinds.some((w) => left[w] > 0)) { const w = R.pick(kinds.filter((k) => left[k] > 0)); left[w]--; want.push(w); }
+    eq([kinds.length, want.length], [3, 3 * SPECIAL_SHOTS], `${boss}: three specials loaded, ${3 * SPECIAL_SHOTS} shots`);
+    const ws = rows.map(({ f }) => f.shot.w);
+    eq(ws.slice(0, want.length), want, `${boss}: every shot while loaded a special, each picked from those loaded (${ws.join(', ')})`);
+    ok(ws.length > want.length && ws.slice(want.length).every((w) => w === 'cannon'), `${boss}: then, out of specials, the Cannon`);
+    eq(rows.filter(({ f, P }) => shotOf(f) !== solFrom(A, P.body)).length, 0, `${boss}: every shot aimed at the body`);
+    eq(specialOrTarget(C), want.map(() => 'special.pick'), `${boss}: one pick for each special; nothing drawn for the choice to use one, or for the target`);
+  }
+});
+
+t.case('a skilled bot at the other three bosses fires a special only while the weak spot is exposed, at it (C10-N37: unchanged)', () => {
+  for (const boss of ['cratermaw', 'scorpion', 'warden']) {
+    const C = countedRng(19);
+    const A = botArena({ boss, profile: SKILLED0, rng: C.rng, crates: NO_CRATES });
+    A.run(A.fight.startAt + 60000);
+    ok(A.fires.length >= 9 && A.fires.every((f) => f.r && f.r.ok && f.shot.w === 'cannon' && shotOf(f) === solFrom(A, stubAt(A, f.at).body)),
+      `${boss}, not exposed: ${A.fires.length} shots, each the Cannon at the body`);
+    eq(specialOrTarget(C), [], `${boss}, not exposed: nothing drawn for a special or the target`);
+    const E = botArena({ boss, profile: SKILLED0, botSeed: 19, script: EXPOSED, crates: NO_CRATES });
+    E.run(E.fight.startAt + 60000);
+    const rows = E.fires.map((f) => ({ f, P: stubAt(E, f.at) })), n = 3 * SPECIAL_SHOTS;
+    ok(rows.length > n && rows.slice(0, n).every(({ f, P }) => f.shot.w !== 'cannon' && shotOf(f) === solFrom(E, P.weak))
+      && rows.slice(n).every(({ f, P }) => f.shot.w === 'cannon' && [solFrom(E, P.weak), solFrom(E, P.body)].includes(shotOf(f))),
+    `${boss}, exposed: its ${n} specials first, at the weak spot, then the Cannon (${rows.map(({ f }) => f.shot.w).join(', ')})`);
+  }
+});
+
+// The typical and poor bots at Stormwing, unchanged by C10-N37: the shots below were recorded from
+// bots.js as it stood before the ruling (79c03ac) by this very case, each [ms after the start,
+// weapon, angle in tenths of a degree, power, facing, taken].
+const STORMWING_BEFORE = {
+  typical: [
+    [1320, "cannon", 425, 35, 1, true], [7620, "cannon", 329, 35, 1, true], [13920, "napalm", 293, 35, 1, true], [19455, "cannon", 437, 35, 1, true],
+    [25035, "cannon", 423, 35, 1, true], [31335, "cannon", 471, 35, 1, true], [37005, "cannon", 304, 35, 1, true], [42810, "cannon", 268, 35, 1, true],
+    [49020, "cannon", 492, 35, 1, true], [54690, "cannon", 469, 35, 1, true], [60945, "mortar", 473, 35, 1, true], [66705, "cannon", 448, 35, 1, true],
+    [72510, "cannon", 414, 35, 1, true], [78405, "cannon", 372, 35, 1, true], [84615, "cannon", 340, 35, 1, true], [90150, "cannon", 420, 35, 1, true],
+    [95730, "cannon", 272, 35, 1, true], [101760, "cannon", 406, 35, 1, true], [107610, "cannon", 355, 35, 1, true], [113550, "cluster", 430, 35, 1, true],
+    [119175, "cannon", 362, 35, 1, true],
+  ],
+  poor: [
+    [2265, "cannon", 484, 35, 1, true], [9555, "cannon", 305, 35, 1, true], [16845, "napalm", 237, 35, 1, true], [22830, "cannon", 507, 35, 1, true],
+    [28905, "cannon", 480, 35, 1, true], [36195, "cannon", 571, 35, 1, true], [42360, "cannon", 258, 35, 1, true], [48795, "cannon", 190, 35, 1, true],
+    [55905, "cannon", 609, 35, 1, true], [62070, "cannon", 567, 35, 1, true], [69270, "mortar", 574, 35, 1, true], [75660, "cannon", 527, 35, 1, true],
+    [82050, "cannon", 464, 35, 1, true], [88665, "cannon", 384, 35, 1, true], [95775, "cannon", 325, 35, 1, true], [101715, "cannon", 474, 35, 1, true],
+    [107700, "cannon", 198, 35, 1, true], [114450, "cannon", 449, 35, 1, true],
+  ],
+};
+t.case('typical and poor bots at Stormwing fire the same shots as before C10-N37, to the byte', () => {
+  for (const name of ['typical', 'poor']) {
+    const A = botArena({ boss: 'stormwing', profile: name, botSeed: 37, players: 2 });
+    A.run(A.fight.startAt + 120000);
+    const shots = A.fires.map((f) => [f.at - A.fight.startAt, f.shot.w, f.shot.a, f.shot.p, f.shot.f, !!(f.r && f.r.ok)]);
+    ok(shots.length >= 12 && shots.some((q) => q[1] !== 'cannon'), `${name}: ${shots.length} shots, ${shots.filter((q) => q[1] !== 'cannon').length} with a special`);
+    ok(JSON.stringify(shots) === JSON.stringify(STORMWING_BEFORE[name]), `${name}: the same shots as before, to the byte`);
+  }
+});
+
+t.case('a skilled bot at Stormwing: the same seed gives the same shots twice (C10-N37)', () => {
+  // Played twice from one seed with the clock and the unseeded random number booby-trapped, as in
+  // 'bots are pure': the same frames and the same shots, its specials first; another seed, others.
+  const play = (botSeed) => {
+    const A = botArena({ boss: 'stormwing', profile: 'skilled', botSeed, players: 2 });
+    A.run(A.fight.startAt + 120000);
+    return { frames: JSON.stringify(A.frames), shots: A.fires.map((f) => [f.at, f.shot.w, f.shot.a, f.shot.p, f.shot.f]) };
+  };
+  const trap = () => { throw new Error('a clock or an unseeded random number was read'); };
+  const keep = { random: Math.random, now: Date.now, perf: performance.now };
+  let one, two, other;
+  try {
+    Math.random = trap; Date.now = trap; performance.now = trap;
+    one = play(13); two = play(13); other = play(14);
+  } finally {
+    Math.random = keep.random; Date.now = keep.now; performance.now = keep.perf;
+  }
+  const n = 3 * SPECIAL_SHOTS;
+  ok(one.shots.length >= 15 && one.shots.slice(0, n).every((q) => q[1] !== 'cannon'), `${one.shots.length} shots in 2:00, its ${n} specials first (${one.shots.map((q) => q[1]).join(', ')})`);
+  ok(one.frames === two.frames, 'the same seed: the same frames, to the byte');
+  eq(one.shots, two.shots, 'and the same shots');
+  ok(JSON.stringify(one.shots) !== JSON.stringify(other.shots), 'another seed: other shots');
 });
 
 // ---- 6. Bots are pure ------------------------------------------------------------------------

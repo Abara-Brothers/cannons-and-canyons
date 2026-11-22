@@ -23,22 +23,32 @@
 //         retry step (RETRY_MS) later, and again, and fires at the first
 //         look that finds the body showing, aimed at the pose of that
 //         moment. It never fires sooner than its reload and delay allow,
-//         and nothing is drawn while it waits;
+//         and nothing is drawn while it waits. PROPOSAL (plan S): it looks
+//         again RETRY_MS after each look (at its first step from then), not
+//         at every step; that is the S24b brief's bound, a shot "no later
+//         than its retry step" after the body shows;
 //     (2) the weak-spot share counts only exposed moments. It aims at the
 //         weak spot weakFrac of the shots it fires while the weak spot is
 //         exposed (weakSpotAt says exposed: true), and at the body
 //         otherwise. The target stream is drawn once for each shot fired
 //         while the weak spot is exposed, and never otherwise; a skilled
-//         bot's special, which goes to the weak spot (below), draws nothing
-//         from it either;
+//         bot's special fired while it is exposed, which goes to the weak
+//         spot (below), draws nothing from it either;
 //   - it aims as the boss stands when it fires, with the solver (aim.js),
 //     and misses by its angle error, errorDeg (a normal spread, in
 //     degrees). PROPOSAL (plan S): "a point on the boss's body" (5.11) is
 //     the centre the boss script poses it at, the point a player aims for;
-//   - specials: 'weak' fires a special only while the weak spot is exposed,
-//     and then at the weak spot; a number is the share of shots fired with a
-//     special while it has one left. PROPOSAL (plan S): which special is
-//     drawn evenly from those it has shots of;
+//   - specials: 'weak' (spec 4.4, ruling C10-N37) saves its specials for the
+//     moment the weak spot is most open. It fires a special only while the
+//     weak spot is exposed, and then at the weak spot; but at a boss whose
+//     weak spot is never exposed more (ALWAYS_OPEN below: open all the time,
+//     spec 2.8), every shot is that moment, so there it fires a special on
+//     every shot while it has one loaded, aimed as its other shots are (at
+//     the body: the weak-spot share counts only exposed moments, rule (2)),
+//     and draws nothing from the target stream or for the choice to use
+//     one. A number is the share of shots fired with a special while it has
+//     one left. PROPOSAL (plan S): which special is drawn evenly from those
+//     it has shots of;
 //   - dodge [chance, reactMs]: when it is inside a shown marker, it decides
 //     once, at that chance, whether to dodge it; a dodge starts reactMs after
 //     the marker showed (or after it drove into it) and drives out of the
@@ -117,11 +127,30 @@ export const PROFILES = deepFreeze({
 // 4.4: every bot drives to a crate within 2,000 units when not dodging.
 const CRATE_REACH = 2000;
 // A shot it could not aim (no angle reaches) or the fight refused is tried
-// again this long after, rather than at every step. PROPOSAL (plan S).
+// again this long after, rather than at every step. PROPOSAL (plan S). A
+// hidden body is looked at again this long after too (the header's rule (1)).
 const RETRY_MS = 500;
 // A tank drives a whole step (60) a tick, so it can only stop within half a
 // step of a point that is not a whole number of steps away.
 const HOME_SLACK = DRIVE_STEP / 2;
+
+// ---- Bosses whose weak spot is open all the time (spec 2.8, 4.4; ruling C10-N37) ----
+// DERIVED from public/wb/boss-script.js weakSpotAt: the Neon Hydra's
+// (:3096) and Stormwing's (:3889) answer exposed: false always, since a hit
+// there does double damage always and nothing in the art opens it more.
+// Cratermaw, the Crystal Scorpion and the Eclipse Warden have moments it is
+// exposed more. A skilled bot at a boss in this set uses its specials on
+// every shot (the header's specials). Read-only: every bot of every fight
+// shares it, so adding to it throws. wb_wire drives all five bosses' real
+// scripts through every phase and the mega form to hold this set to the
+// script.
+const readOnlySet = (items) => {
+  const s = new Set(items);
+  const no = () => { throw new TypeError('ALWAYS_OPEN is read-only'); };
+  s.add = no; s.delete = no; s.clear = no;
+  return Object.freeze(s);
+};
+export const ALWAYS_OPEN = readOnlySet(['hydra', 'stormwing']);
 
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const within = (v, lo, hi) => Number.isFinite(v) && v >= lo && v <= hi;
@@ -255,6 +284,10 @@ export function createBot({ id, profile, rng, fight, script, boss } = {}) {
     let atWeak = null;
     if (prof.specials === 'weak') {
       if (weak.exposed === true && loaded.length) { w = R.special.pick(loaded); atWeak = true; }
+      // A WEAK SPOT OPEN ALL THE TIME (spec 4.4, ruling C10-N37): every shot
+      // is the moment to use a special. Aimed as any other shot (atWeak is
+      // left to the rule below, which draws nothing while not exposed).
+      else if (loaded.length && ALWAYS_OPEN.has(boss)) w = R.special.pick(loaded);
     } else if (loaded.length && R.special.next() < prof.specials) {
       w = R.special.pick(loaded);
     }
