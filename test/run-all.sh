@@ -285,6 +285,13 @@ run wb_fight node test/wb_fight.mjs
 # solve takes, and a computer tank in the real fight firing on its reload,
 # keeping its lane, dodging and taking crates. Headless: both are pure.
 run wb_aim node test/wb_aim.mjs
+# The World Boss tuning harness (spec 4.4, 4.5): a seed is one fight, inline
+# or in a worker thread; the fight is the server's own fight.js with the real
+# boss script and hit volumes; a lone Level 1 player plays to the end; gate
+# 6's lane groups; and a partial gate run stamps gates {at, sources, passed,
+# failed} into a temporary copy of the tuning, never the tracked tuning.json
+# (ruling RL-14). Headless: worker threads, no server.
+run wb_sim node test/wb_sim.mjs
 # The World Boss wired into the server (spec 5.2, 5.3, 5.6, 5.8, 5.9, 5.12,
 # 5.13, 9.6): the state to a wb1 hello and nothing to an old client, /health's
 # fields, a room or a squad Ready leaving or refusing the fight, Report and
