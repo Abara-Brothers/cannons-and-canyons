@@ -29,7 +29,7 @@
 // checked inside the case the rule belongs to.
 import { readFileSync } from 'node:fs';
 import { createFight } from '../../server/worldboss/fight.js';
-import { makeClock } from './kit.mjs';
+import { makeClock, startTuning } from './kit.mjs';
 import * as STUB from '../fixtures/wb-script-stub.mjs';
 import { simulateShot } from '../../public/game-core.js';
 import { baseTerrain } from '../../public/wb/arena-ground.js';
@@ -38,6 +38,9 @@ import { shotState } from '../../public/wb/shot-state.js';
 import { shareOf } from '../../server/worldboss/score.js';
 
 const TUNING = JSON.parse(readFileSync(new URL('../../server/worldboss/tuning.json', import.meta.url), 'utf8'));
+// The starting tuning (kit.mjs startTuning), for the cases whose numbers were
+// worked out by hand from it (ruling C10-N38).
+const START = startTuning();
 const ARENA = 'lunar';
 const BOSS = Object.keys(BOSSES).find((b) => BOSSES[b].arena === ARENA);
 const LEVEL = BOSSES[BOSS].level;
@@ -56,10 +59,11 @@ const CROWN_R = { w: 'cannon', a: 800, p: 30, f: -1 };    // right lane 1: onto 
 const LOB_R = { w: 'cannon', a: 890, p: 92, f: -1 };      // right lane 1: a high lob onto the boss, 6,504 ms
 const OVER_L2 = { w: 'cannon', a: 750, p: 35, f: 1 };     // left lane 2: over the boss onto the ground beyond it
 
-// The starting tuning with level 1's numbers changed (s a whole row over
-// sNodes), so a case can fight a boss whose numbers it chose.
-function tune({ H, s, M, F } = {}) {
-  const tu = structuredClone(TUNING);
+// The tuning (tuning.json, or `from`: the starting tuning for a pinned case)
+// with level 1's numbers changed (s a whole row over sNodes), so a case can
+// fight a boss whose numbers it chose.
+function tune({ H, s, M, F } = {}, from = TUNING) {
+  const tu = structuredClone(from);
   const L = LEVEL - 1;
   if (H !== undefined) tu.H[L] = H;
   if (s !== undefined) tu.s[L] = s;
@@ -375,7 +379,9 @@ export async function run(t) {
   });
 
   t.case('merge at 15 active, once, with 3:00 left', () => {
-    const A = arena({ n: 16 });
+    // Pinned to the starting tuning (ruling C10-N38), both arenas: HP_mega is
+    // worked out by hand from its M 1, so this checks the mechanism.
+    const A = arena({ n: 16, tuning: START });
     const S = A.fight.startAt, T = S + 300000;
     A.hold(T - 1000);
     A.keep();
@@ -407,7 +413,7 @@ export async function run(t) {
     // Phases are S9's; standing in for it, a phase change at U - 500 is
     // written into the fight's records, as S9 records one, so its 2 s
     // transition runs to U + 1,500.
-    const B = arena({ n: 15 });
+    const B = arena({ n: 15, tuning: START });
     const U = B.now() + 10000;
     B.to(U - 1000);
     eq(B.pokeAll(range(1, 14)), true, 'fourteen fire');
@@ -477,8 +483,10 @@ export async function run(t) {
 
   t.case('bar fills to 100% of HP_mega between 3.4 and 4.6 s', () => {
     // H 20 and M 1.5: HP_max at fifteen is 300 and HP_mega 450. Player 16
-    // fires first and drops at once; they reconnect in the pause.
-    const A = arena({ n: 16, tuning: tune({ H: 20, M: 1.5 }) });
+    // fires first and drops at once; they reconnect in the pause. Pinned to
+    // the starting tuning (ruling C10-N38): the 240 and 300 are H x n with
+    // its flat s, so this checks the mechanism.
+    const A = arena({ n: 16, tuning: tune({ H: 20, M: 1.5 }, START) });
     const T0 = A.now();
     eq(A.poke(16).ok, true, 'player 16 fires');
     A.fight.disconnect(ID(16), T0);
@@ -630,8 +638,10 @@ export async function run(t) {
 
   t.case('shares with a merge add to 100% at a defeat', () => {
     // H 10 and M 1.5: a Cannon hit is a real part of the bar. Players 1 and
-    // 2 hit the boss from the lanes beside it; the rest only poke.
-    const A = arena({ n: 15, tuning: tune({ H: 10, M: 1.5 }) });
+    // 2 hit the boss from the lanes beside it; the rest only poke. Pinned to
+    // the starting tuning (ruling C10-N38): the 130 and 150 are H x n with
+    // its flat s, so this checks the mechanism.
+    const A = arena({ n: 15, tuning: tune({ H: 10, M: 1.5 }, START) });
     const T0 = A.now();
     eq(A.pokeAll(range(3, 13)), true, 'eleven fire');
     eq([A.fire(1, CROWN_L).ok, A.fire(2, CROWN_R).ok], [true, true], 'players 1 and 2 fire at the boss');
@@ -672,8 +682,10 @@ export async function run(t) {
     // the pause player 1 hits it and player 17 joins the fight, so the bar
     // has something to keep; then the crowd shrinks to players 1-3, who fire
     // every 20 s. The merge comes with all 10:00 left, so k is 1 here
-    // (ruling C10-N35; wb_fight.mjs's mega-time scales a k under 1).
-    const tu = tune({ H: 100, M: 1.5, F: 0.5 });
+    // (ruling C10-N35; wb_fight.mjs's mega-time scales a k under 1). Pinned
+    // to the starting tuning (ruling C10-N38): base(15) 1,500 is H x 15 with
+    // its flat s, so this checks the mechanism.
+    const tu = tune({ H: 100, M: 1.5, F: 0.5 }, START);
     const A = arena({ n: 17, tuning: tu });
     const T0 = A.now();
     eq(A.pokeAll(range(2, 16)), true, 'fifteen fire');

@@ -163,6 +163,16 @@ export function makeClock(t0 = 1793577600000) {
 // itself, so a solved tuning.json is what the suites test too.
 const TUNING = JSON.parse(readFileSync(new URL('../../server/worldboss/tuning.json', import.meta.url), 'utf8'));
 
+// The starting tuning (Plan S task S3: H 900 at level 1, s and d flat, M and D 1, F 0.6), byte for byte
+// as tuning.json held it before the solve: test/fixtures/wb-tuning-start.json (ruling C10-N38). A case
+// whose expected values were worked out by hand from those numbers checks a mechanism, not the tuning
+// that ships, so it fights on this instead, and says so where it does. Every other case, and every arena
+// makeArena opens, keeps tuning.json itself (above). A fresh copy each call, so no case can change
+// another's.
+export function startTuning() {
+  return JSON.parse(readFileSync(new URL('../fixtures/wb-tuning-start.json', import.meta.url), 'utf8'));
+}
+
 // The rack a player joins with unless a case gives another: the default
 // Armoury rack's first three specials (spec 2.5).
 export const KIT_RACK = Object.freeze(['mortar', 'cluster', 'napalm']);

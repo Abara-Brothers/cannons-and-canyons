@@ -28,7 +28,7 @@
 import { readFileSync } from 'node:fs';
 import { createFight } from '../../server/worldboss/fight.js';
 import { minionWave } from '../../server/worldboss/bosses.js';
-import { makeClock } from './kit.mjs';
+import { makeClock, startTuning } from './kit.mjs';
 import * as STUB from '../fixtures/wb-script-stub.mjs';
 import { simulateShot, surfaceAt } from '../../public/game-core.js';
 import { baseTerrain, laneX } from '../../public/wb/arena-ground.js';
@@ -36,6 +36,9 @@ import { BOSSES, MINIONS, ENTRANCE_MS, MERGE_MS } from '../../public/wb/wb-const
 import { shotState } from '../../public/wb/shot-state.js';
 
 const TUNING = JSON.parse(readFileSync(new URL('../../server/worldboss/tuning.json', import.meta.url), 'utf8'));
+// The starting tuning (kit.mjs startTuning), for the case whose damages were
+// worked out by hand from it, D and d being 1 there (ruling C10-N38).
+const START = startTuning();
 const ARENA = (boss) => BOSSES[boss].arena;
 const LEVEL = (boss) => BOSSES[boss].level;
 const KIND = (boss) => BOSSES[boss].minion;
@@ -358,7 +361,10 @@ export async function run(t) {
     // A Scorpling put down at 20,000 heads for left lane 1 (22,740) at 400 a
     // second; on the beat it comes within 1,500 (x 21,280, 3.2 s on) it
     // fires: a 500-long strip over the tank, landing 800 ms later for 10.
-    const A = arena({ boss: 'scorpion', n: 2 });
+    // Pinned to the starting tuning (ruling C10-N38), every fight here: the
+    // 10 and the Driller's 6 are the minions' own (D and d 1), so this checks
+    // the mechanism.
+    const A = arena({ boss: 'scorpion', n: 2, tuning: START });
     const S = A.now();
     const id = A.spawn(20000);
     A.to(S + 3199);
@@ -395,19 +401,19 @@ export async function run(t) {
     // The Spark Snake's is 400 long and lands 600 ms after it shows; a
     // Wingling's is the Scorpling's, fired from 1,400 up at a tank within
     // 1,500 along the ground.
-    const K = arena({ boss: 'hydra', n: 1 });
+    const K = arena({ boss: 'hydra', n: 1, tuning: START });
     const kid = K.spawn(21700);
     const [ka] = K.matks();
     eq(ka && [ka.weapon, ka.m, ka.markers, ka.impactAt - ka.markerAt], ['minion_spark_snake', kid, [{ k: 'strip', x0: 22540, x1: 22940 }], 600], 'Spark Snake: 400 long, 600 ms');
-    const W = arena({ boss: 'stormwing', n: 1 });
+    const W = arena({ boss: 'stormwing', n: 1, tuning: START });
     W.spawn(laneX('citadel', -1, 1) - 1500);
     eq(W.matks().map((q) => [q.weapon, q.markers[0].x1 - q.markers[0].x0, q.impactAt - q.markerAt]), [['minion_wingling', 500, 800]], 'Wingling: at 1,500 along the ground it fires');
-    const W2 = arena({ boss: 'stormwing', n: 1 });
+    const W2 = arena({ boss: 'stormwing', n: 1, tuning: START });
     W2.spawn(laneX('citadel', -1, 1) - 1501);
     eq(W2.matks().length, 0, 'at 1,501 it does not');
     // The harness's damage factor D scales a minion's damage as it does the
     // boss's: 1.5 at level 2 makes a Scorpling's bolt 15.
-    const tu = structuredClone(TUNING);
+    const tu = structuredClone(START);
     tu.D[1] = 1.5;
     const Dd = arena({ boss: 'scorpion', n: 1, tuning: tu });
     Dd.spawn(22000);
@@ -417,7 +423,7 @@ export async function run(t) {
 
     // The Driller drills 6 a second while it touches the tank: one record
     // when it starts (no marker), then a hit under it each second.
-    const C = arena({ n: 2 });
+    const C = arena({ n: 2, tuning: START });
     const Sc = C.now();
     const did = C.spawn(22200);
     const [d1] = C.matks();
@@ -445,7 +451,7 @@ export async function run(t) {
     // seated first). When that one goes it turns to the other, and the
     // drilling it turned from ends with its record, and only that one: a
     // Driller on the right drills on throughout.
-    const Tw = arena({ n: 3 });
+    const Tw = arena({ n: 3, tuning: START });
     const keep = Tw.spawn(27500);
     const tw = Tw.spawn(22290);
     eq(Tw.recM().map((q) => [q.id, q.targets]), [[`${keep}.1`, [Tw.h(2)]], [`${tw}.1`, [Tw.h(1)]]], 'one drills right lane 1\'s tank; the other, 450 from left lanes 1 and 2, drills lane 1\'s');
@@ -456,7 +462,7 @@ export async function run(t) {
     // whose MOVES named the arena's minion would pose the boss differently
     // on the server, and the fight refuses it.
     const moving = (w) => ({ ...STUB, MOVES: { ...STUB.MOVES, [w]: true } });
-    const make = (w) => () => createFight({ level: 1, idx: 1, seed: 1, openAt: 0, tuning: TUNING, script: moving(w), volumes: STUB.HIT, out: () => {} });
+    const make = (w) => () => createFight({ level: 1, idx: 1, seed: 1, openAt: 0, tuning: START, script: moving(w), volumes: STUB.HIT, out: () => {} });
     ok(throws(make('minion_driller'), TypeError), 'a script whose MOVES names the Driller is refused');
     ok(!throws(make('minion_scorpling'), Error), 'one naming another boss\'s minion is not');
   });

@@ -395,7 +395,8 @@ if (C10_FILE || C10_RUN.length) {
     // ruling C10-N13 section 5: forms, parts and bones as BONES names them (in its order), each bone a list
     // of whole-number spheres x, y, z, r with r > 0 (z 0 on a plate); every part of every form has a bone
     // with spheres (A8); the bosses are the ported ones; a boss's volumes at most CAP_BYTES; the service
-    // worker never precaches the file. After the forms, the reach bounds (ruling C10-N19 (2)): per form
+    // worker precaches the file once (ruling C10-N39, which supersedes C10-N13's "not precached"). After
+    // the forms, the reach bounds (ruling C10-N19 (2)): per form
     // {all, [part]} in PARTS order, each a whole number of world units above 0; then the shot test's bound
     // (ruling C10-N32 (1)): per group of hitshapes.mjs BOUND_KEYS, in that order, a box [x0, x1, y0, y1] of whole
     // world units, x0 < x1 and y0 < y1
@@ -440,7 +441,12 @@ if (C10_FILE || C10_RUN.length) {
     }
     const bytes = HS.bossBytes(HIT);
     for (const id of C10_RUN) assert.ok(bytes[id] <= HS.CAP_BYTES, `${id}: ${bytes[id]} bytes of volumes (at most ${HS.CAP_BYTES})`);
-    assert.doesNotMatch(readFileSync(join(ROOT, 'public/sw.js'), 'utf8'), /hit-volumes/, 'public/sw.js names hit-volumes.js (never precached)');
+    // ruling C10-N39: the client imports hit-volumes.js (wb-shells.js, wb-cinema.js), so the offline shell
+    // precaches it as it does every World Boss file (house rule 7f): exactly one SHELL entry, the bare path
+    // the module is asked for. SHELL is read by quoted string, as rule 7f reads it.
+    const swBlock = readFileSync(join(ROOT, 'public/sw.js'), 'utf8').match(/const SHELL = \[([\s\S]*?)\]/);
+    const shell = swBlock ? (swBlock[1].match(/'([^']+)'/g) || []).map((x) => x.slice(1, -1)) : [];
+    assert.deepEqual(shell.filter((e) => e.split('?')[0] === 'wb/hit-volumes.js'), ['wb/hit-volumes.js'], 'public/sw.js SHELL holds \'wb/hit-volumes.js\' exactly once, bare (ruling C10-N39; house rule 7f)');
   });
 
   if (C10_RUN.length) await t('c10 the shot test\'s bound holds every sample', async () => {

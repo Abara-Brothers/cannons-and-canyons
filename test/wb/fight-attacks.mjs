@@ -32,7 +32,7 @@ import { createFight } from '../../server/worldboss/fight.js';
 import { createBossAI } from '../../server/worldboss/attacks.js';
 import { WEAPONS, SUBSTITUTE, BOSSES as BOSS_DATA, attackInterval, targetsPerAttack } from '../../server/worldboss/bosses.js';
 import { makeRng } from '../../server/worldboss/rng.js';
-import { makeClock } from './kit.mjs';
+import { makeClock, startTuning } from './kit.mjs';
 import * as STUB from '../fixtures/wb-script-stub.mjs';
 import { simulateShot, FIRE_TICK, WEAPON_BY_ID } from '../../public/game-core.js';
 import { baseTerrain, laneX } from '../../public/wb/arena-ground.js';
@@ -40,6 +40,9 @@ import { BOSSES, BOSS_X, ENTRANCE_MS, MERGE_MS, TANK_HP, WB_FX, WB_FW } from '..
 import { shotState, wellsAt } from '../../public/wb/shot-state.js';
 
 const TUNING = JSON.parse(readFileSync(new URL('../../server/worldboss/tuning.json', import.meta.url), 'utf8'));
+// The starting tuning (kit.mjs startTuning), for the cases whose damages were
+// worked out by hand from it, D and d being 1 there (ruling C10-N38).
+const START = startTuning();
 const BOSS_IDS = Object.keys(BOSSES);
 const ARENA = (boss) => BOSSES[boss].arena;
 const LEVEL = (boss) => BOSSES[boss].level;
@@ -556,6 +559,8 @@ export async function run(t) {
   });
 
   t.case('inside the marker hit, outside not', () => {
+    // Pinned to the starting tuning (ruling C10-N38), every fight and boss here:
+    // the damages are the weapons' own (D and d 1), so this checks the mechanism.
     // One weapon of each marker shape, fired at one tank at X; six more
     // tanks put down after it starts, at the area's edges: one unit inside,
     // on the edge (inside: edges count), one unit outside.
@@ -569,7 +574,7 @@ export async function run(t) {
       const ar = ARENA(boss), X = laneX(ar, -1, 3);
       const probes = { a: -half - 1, b: -half, c: -half + 1, d: half - 1, e: half, f: half + 1 };
       const tanks = [{ id: 'T', h: 'TT', side: -1, x: X }, ...Object.keys(probes).map((k, i) => ({ id: k, h: `P${k}`, side: -1, x: 600 + i }))];
-      const F = lone({ boss, tanks, mega: true });
+      const F = lone({ boss, tuning: START, tanks, mega: true });
       F.ai.force(w, ['T']);
       const [a] = F.one();
       const ends = a.markers.map(span);
@@ -585,7 +590,7 @@ export async function run(t) {
     // Where a tank is when it lands is what counts, not where it was when
     // the marker went down: one drives out, one drives in.
     const X = laneX('skyline', -1, 3);
-    const D = lone({ boss: 'hydra', tanks: [{ id: 'T', h: 'TT', side: -1, x: X }, { id: 'o', h: 'Po', side: -1, x: X + 500 }, { id: 'i', h: 'Pi', side: -1, x: X - 2000 }] });
+    const D = lone({ boss: 'hydra', tuning: START, tanks: [{ id: 'T', h: 'TT', side: -1, x: X }, { id: 'o', h: 'Po', side: -1, x: X + 500 }, { id: 'i', h: 'Pi', side: -1, x: X - 2000 }] });
     D.ai.force('neon_darts', ['T']);
     const [d] = D.one();
     D.to(d.impactAt - 1);
@@ -594,7 +599,7 @@ export async function run(t) {
     D.to(d.impactAt);
     eq(D.hits.map((h) => h.id).sort(), ['T', 'i'], 'the one that drove out is not hit; the one that drove in is');
     // The harness's factor D scales every point of it.
-    const half = structuredClone(TUNING);
+    const half = structuredClone(START);
     half.D[LEVEL('hydra') - 1] = 0.5;
     const H = lone({ boss: 'hydra', tanks: [{ id: 'T', h: 'TT', side: -1, x: X }], tuning: half });
     H.ai.force('neon_darts');
@@ -604,11 +609,13 @@ export async function run(t) {
   });
 
   t.case('max one / max two', () => {
+    // Pinned to the starting tuning (ruling C10-N38), every fight and boss here:
+    // the damages are the weapons' own (D and d 1), so this checks the mechanism.
     // Three tanks a hundred apart, one Broadside at each: their fans
     // overlap, and a tank under three of the circles takes 35 once.
     const X = laneX('citadel', -1, 4);
     const tanks = [0, 100, 200].map((d, i) => ({ id: `T${i}`, h: `T${i}`, side: -1, x: X + d }));
-    const B = lone({ boss: 'stormwing', tanks: [...tanks, { id: 'p', h: 'PP', side: -1, x: 600 }] });
+    const B = lone({ boss: 'stormwing', tuning: START, tanks: [...tanks, { id: 'p', h: 'PP', side: -1, x: 600 }] });
     B.ai.force('broadside', ['T0', 'T1', 'T2']);
     const [b] = B.one();
     eq(b.markers.map((m) => m.x - X), [-1400, -700, 0, 700, 1400, -1300, -600, 100, 800, 1500, -1200, -500, 200, 900, 1600], 'three fans of five, 700 apart, each centred on its tank');
@@ -622,7 +629,7 @@ export async function run(t) {
     const E = laneX('eclipse', -1, 3);
     let found = null;
     for (let seed = 1; seed < 60 && !found; seed++) {
-      const M = lone({ boss: 'warden', phase: 3, seed, tanks: [{ id: 'T', h: 'TT', side: -1, x: E }, { id: 'p', h: 'PP', side: -1, x: 600 }, { id: 'q', h: 'QQ', side: -1, x: 700 }] });
+      const M = lone({ boss: 'warden', tuning: START, phase: 3, seed, tanks: [{ id: 'T', h: 'TT', side: -1, x: E }, { id: 'p', h: 'PP', side: -1, x: 600 }, { id: 'q', h: 'QQ', side: -1, x: 700 }] });
       M.ai.force('shadow_meteors', ['T']);
       const [m] = M.one();
       M.ai.hold();
@@ -651,7 +658,7 @@ export async function run(t) {
     // two patches of one attack is bitten once a beat.
     let fire = null;
     for (let seed = 1; seed < 60 && !fire; seed++) {
-      const S = lone({ boss: 'warden', seed, tanks: [{ id: 'T', h: 'TT', side: -1, x: E }, { id: 'p', h: 'PP', side: -1, x: 600 }] });
+      const S = lone({ boss: 'warden', tuning: START, seed, tanks: [{ id: 'T', h: 'TT', side: -1, x: E }, { id: 'p', h: 'PP', side: -1, x: 600 }] });
       S.ai.force('sunfire_orbs', ['T']);
       const [s] = S.one();
       S.ai.hold();     // nothing else lands on the probe while the patches burn
@@ -674,7 +681,7 @@ export async function run(t) {
     // radius inside the frame, 18,900-20,900) and the Stinger Laser (40;
     // 17,400-19,800 on the floor) both at 1,500.
     const G4 = tankAt('geode', -1, 4), G5 = tankAt('geode', -1, 5);
-    const CD = lone({ boss: 'scorpion', tanks: [G4, G5, { id: 'p', h: 'PP', side: -1, x: 19200 }] });
+    const CD = lone({ boss: 'scorpion', tuning: START, tanks: [G4, G5, { id: 'p', h: 'PP', side: -1, x: 19200 }] });
     CD.ai.force('ceiling_drop', [G4.id, G5.id]);
     const cd = CD.one();
     CD.ai.hold();
@@ -686,7 +693,7 @@ export async function run(t) {
     // r 1,600 over lane 5, at 3,000). The chakram's tank and the probe are
     // under the Black Sun too, and it passes them by.
     const E4 = tankAt('eclipse', -1, 4), E5 = tankAt('eclipse', -1, 5);
-    const SC = lone({ boss: 'warden', mega: true, tanks: [E4, E5, { id: 'p', h: 'PP', side: -1, x: 19600 }] });
+    const SC = lone({ boss: 'warden', tuning: START, mega: true, tanks: [E4, E5, { id: 'p', h: 'PP', side: -1, x: 19600 }] });
     SC.ai.force('sun_chakrams', [E4.id, E5.id]);
     const sc = SC.one();
     SC.ai.hold();
@@ -698,7 +705,7 @@ export async function run(t) {
     const C4 = tankAt('lunar', -1, 4), C5 = tankAt('lunar', -1, 5);
     let spat = null;
     for (let seed = 1; seed < 60 && !spat; seed++) {
-      const RS = lone({ boss: 'cratermaw', seed, tanks: [C4, C5, { id: 'p', h: 'PP', side: -1, x: 600 }] });
+      const RS = lone({ boss: 'cratermaw', tuning: START, seed, tanks: [C4, C5, { id: 'p', h: 'PP', side: -1, x: 600 }] });
       RS.ai.force('regolith_spit', [C4.id, C5.id]);
       const rs = RS.one();
       RS.ai.hold();
@@ -854,10 +861,12 @@ export async function run(t) {
   });
 
   t.case('chain lightning: neighbours at 900 break it; 800 chains', () => {
+    // Pinned to the starting tuning (ruling C10-N38), every fight and boss here:
+    // the 40 and 30 are the bolt's own (D and d 1), so this checks the mechanism.
     // Stormwing on the Sky Citadel. Eleven players fill the lanes; player 2
     // (right lane 1) keeps the boss awake. Left lanes 4, 5 and 6 (players 7,
     // 9 and 11) stand 900 apart, past the bolt's 800.
-    const A = arena({ boss: 'stormwing', n: 11 });
+    const A = arena({ boss: 'stormwing', n: 11, tuning: START });
     eq([7, 9, 11].map((k) => A.x(k)), [19500, 18600, 17700], 'left lanes 4-6: 900 apart');
     const chain = (target) => {
       A.force('chain_lightning', [target]);
@@ -891,7 +900,7 @@ export async function run(t) {
     eq(chain(1)[1], named([[1, 40], [3, 30]]), 'and the bolt jumps between them');
     // Its reach to the unit: 800 is within it, 801 is not.
     const X = laneX('citadel', -1, 5);
-    const L = lone({ boss: 'stormwing', tanks: [{ id: 'f', h: 'FF', side: -1, x: X }, { id: 'a', h: 'AA', side: -1, x: X + 800 }, { id: 'b', h: 'BB', side: -1, x: X - 801 }, { id: 'c', h: 'CC', side: -1, x: X + 1600 }] });
+    const L = lone({ boss: 'stormwing', tuning: START, tanks: [{ id: 'f', h: 'FF', side: -1, x: X }, { id: 'a', h: 'AA', side: -1, x: X + 800 }, { id: 'b', h: 'BB', side: -1, x: X - 801 }, { id: 'c', h: 'CC', side: -1, x: X + 1600 }] });
     L.ai.force('chain_lightning', ['f']);
     const [c] = L.one();
     L.to(c.impactAt);
@@ -899,9 +908,11 @@ export async function run(t) {
   });
 
   t.case('EMP stuns driving 3 s', () => {
+    // Pinned to the starting tuning (ruling C10-N38), every fight and boss here:
+    // the 20 is the pulse's own (D and d 1), so this checks the mechanism.
     // The Neon Hydra on Skyline Nine. Players 1, 3 and 5 at left lanes 1-3
     // (22,740, 21,840, 20,400); player 2 keeps the boss awake.
-    const A = arena({ boss: 'hydra', n: 5 });
+    const A = arena({ boss: 'hydra', n: 5, tuning: START });
     A.force('emp_pulse', [1]);
     eq(A.poke(2).ok, true, 'player 2 fires');
     const a = A.next(-Infinity);
@@ -924,10 +935,12 @@ export async function run(t) {
   });
 
   t.case('Black Sun pulls 350 u/s and bends shells', () => {
+    // Pinned to the starting tuning (ruling C10-N38), every fight and boss here:
+    // the 60 to 20 fall-off is the weapon's own (D and d 1), so this checks the mechanism.
     // The Eclipse Warden on the Eclipse Temple, its Black Sun over player 9
     // (left lane 5, 18,600). Thirteen players: left lanes 1-7 are players 1,
     // 3, 5, 7, 9, 11, 13.
-    const A = arena({ boss: 'warden', n: 13 });
+    const A = arena({ boss: 'warden', n: 13, tuning: START });
     const C = 18600;
     eq(A.x(9), C, 'player 9 at 18,600');
     // Player 3 drives to 21,000 (exactly 2,400 from the centre), player 1 to
@@ -977,9 +990,11 @@ export async function run(t) {
   });
 
   t.case('tracking markers lock 1.5 s before impact and are re-sent at lock', () => {
+    // Pinned to the starting tuning (ruling C10-N38), every fight and boss here:
+    // the 45 is the weapon's own (D and d 1), so this checks the mechanism.
     // Cratermaw's Undermine on the Lunar Rim, at player 3 (left lane 2,
     // 21,840); player 2 keeps the boss awake.
-    const A = arena({ boss: 'cratermaw', n: 7 });
+    const A = arena({ boss: 'cratermaw', n: 7, tuning: START });
     A.force('undermine', [3]);
     const g0 = A.fight.rec.gen;
     eq(A.poke(2).ok, true, 'player 2 fires');
@@ -1029,7 +1044,7 @@ export async function run(t) {
     eq(A.hits(c.id)[0].hits.map(([h]) => h).includes(A.h(7)), false, 'player 7 is not hit');
     // Railstorm: a circle under each tank, following 1 s, locking 1.5 s
     // before it fires.
-    const S = arena({ boss: 'stormwing', n: 3 });
+    const S = arena({ boss: 'stormwing', n: 3, tuning: START });
     S.force('railstorm', [1, 3]);
     S.poke(2);
     const r = S.next(-Infinity);
@@ -1174,8 +1189,10 @@ export async function run(t) {
   });
 
   t.case('a hit crossing both ticks plays P2 then P3', () => {
+    // Pinned to the starting tuning (ruling C10-N38), every fight and boss here:
+    // the merge's 30-health boss is H 2 x 15 with its flat s, so this checks the mechanism.
     // The bar held at 30: one crown hit (25) leaves 16.7%, past both ticks.
-    const A = arena({ boss: 'cratermaw', n: 2, max: 30 });
+    const A = arena({ boss: 'cratermaw', n: 2, max: 30, tuning: START });
     const F = A.now();
     A.poke(1);
     A.to(F + 5000);
@@ -1198,7 +1215,7 @@ export async function run(t) {
     eq(A.atks()[1].weapon, 'undermine', 'phase 3\'s weapon');
     // A hit that crosses 33% while phase 2's transition plays: phase 3
     // waits for it to end.
-    const B = arena({ boss: 'cratermaw', n: 2, max: 60 });
+    const B = arena({ boss: 'cratermaw', n: 2, max: 60, tuning: START });
     const l = fly(B, 1, CROWN_L)[0], r = fly(B, 2, CROWN_R)[0];
     B.fire(1, CROWN_L);
     B.fire(2, CROWN_R);
@@ -1208,7 +1225,7 @@ export async function run(t) {
     // The 33% tick to a tenth of a percent: one hit leaving 32.9% plays both
     // phases, one leaving 33.1% only phase 2.
     for (const [left, phases] of [[0.329, [2, 3]], [0.331, [2]]]) {
-      const P = arena({ boss: 'cratermaw', n: 2, max: 25 / (1 - left) });
+      const P = arena({ boss: 'cratermaw', n: 2, max: 25 / (1 - left), tuning: START });
       P.fight.hooks.holdAttacks();
       const q = fly(P, 1, CROWN_L)[0];
       P.fire(1, CROWN_L);
@@ -1220,7 +1237,7 @@ export async function run(t) {
     // fire (28); player 1's crown shot makes fifteen and calls the merge,
     // which waits for an attack landing in 1.9 s; the shell lands first,
     // taking 25 of 30.
-    const tu = structuredClone(TUNING);
+    const tu = structuredClone(START);
     tu.H[0] = 2;
     const C = arena({ boss: 'cratermaw', n: 15, tuning: tu, crowd: false });
     C.fight.hooks.holdAttacks();

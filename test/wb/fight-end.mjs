@@ -26,7 +26,7 @@
 // checked inside the case the rule belongs to.
 import { readFileSync } from 'node:fs';
 import { createFight } from '../../server/worldboss/fight.js';
-import { makeClock } from './kit.mjs';
+import { makeClock, startTuning } from './kit.mjs';
 import * as STUB from '../fixtures/wb-script-stub.mjs';
 import { laneX } from '../../public/wb/arena-ground.js';
 import { ACHIEVEMENTS, BOSSES, CLOCK_MS, ENTRANCE_MS, ESCAPE_MS, FINALE_MS, REPLAY_MS } from '../../public/wb/wb-const.js';
@@ -36,6 +36,9 @@ import { ACHIEVEMENTS, BOSSES, CLOCK_MS, ENTRANCE_MS, ESCAPE_MS, FINALE_MS, REPL
 import * as SC from '../../server/worldboss/score.js';
 
 const TUNING = JSON.parse(readFileSync(new URL('../../server/worldboss/tuning.json', import.meta.url), 'utf8'));
+// The starting tuning (kit.mjs startTuning), for the case whose numbers were
+// worked out by hand from it (ruling C10-N38).
+const START = startTuning();
 const bossOf = (level) => Object.keys(BOSSES).find((b) => BOSSES[b].level === level);
 
 // Identities in the one synthetic shape house rule 27 allows: n is 1-99. A
@@ -104,13 +107,14 @@ function scriptOf(exposed, applied) {
 // is true the boss holds its attacks and its waves, and unless `crowd` is
 // true the crowd is held at the bar it starts with (setMax), so a case's
 // fires never grow it or call the merge. Every frame is kept with the time
-// the clock had reached when it was sent.
-function arena({ level = 1, ids = [], ev = null, exposed = null, attacks = false, crowd = false, seed = 1, t0, test = false } = {}) {
+// the clock had reached when it was sent. It fights on tuning.json unless
+// `tuning` says otherwise (a pinned case's starting tuning, ruling C10-N38).
+function arena({ level = 1, ids = [], ev = null, exposed = null, attacks = false, crowd = false, seed = 1, t0, test = false, tuning = TUNING } = {}) {
   const clock = makeClock(t0);
   const frames = [];
   const applied = [];
   const fight = createFight({
-    level, idx: 1, seed, openAt: clock.now(), tuning: TUNING, script: scriptOf(exposed, applied), volumes: STUB.HIT,
+    level, idx: 1, seed, openAt: clock.now(), tuning, script: scriptOf(exposed, applied), volumes: STUB.HIT,
     out: (frame, to) => frames.push({ at: clock.now(), to, frame }), test, ...(ev ? { ev } : {}),
   });
   if (!crowd) fight.hooks.setMax(fight.boss.max);
@@ -210,7 +214,9 @@ export async function run(t) {
     need('newRecord');
     const P = [ID(1), ID(2)];
     const ev = eventOf({ nextAt: 1793700000000, records: Object.fromEntries(P.map((id) => [id, SC.newRecord()])) });
-    const A = arena({ ids: P, ev });
+    // Pinned to the starting tuning (ruling C10-N38), every arena here: the
+    // 900 is its level 1 H at one player, so this checks the mechanism.
+    const A = arena({ ids: P, ev, tuning: START });
     const S = A.fight.startAt, E = A.fight.endsAt;
     eq(E, S + CLOCK_MS, 'a 10:00 clock');
     ok(A.crown(ID(1)).ok, 'player 1 fires onto the boss');
@@ -235,15 +241,15 @@ export async function run(t) {
     eq(A.fight.state, 'closed', 'then the arena closes');
     // Whatever a boss had left: never 0% while it has health, never 100% once
     // it has lost any, and 100% when nobody touched it.
-    const B = arena({ ids: [ID(1)], ev: eventOf() });
+    const B = arena({ ids: [ID(1)], ev: eventOf(), tuning: START });
     B.fight.hooks.setMax(100000);
     ok(B.crown(ID(1)).ok, 'a sliver off a big bar');
     B.until(B.fight.endsAt);
     eq((B.of('end')[0] || {}).frame && B.of('end')[0].frame.card.bossPct, 99, '99.975% left reads 99, not 100');
-    const C = arena({ ids: [ID(1)] });
+    const C = arena({ ids: [ID(1)], tuning: START });
     C.until(C.fight.endsAt);
     eq((C.of('end')[0] || {}).frame && C.of('end')[0].frame.card.bossPct, 100, 'untouched: 100');
-    const Z = arena({ ids: [ID(1)] });
+    const Z = arena({ ids: [ID(1)], tuning: START });
     Z.fight.hooks.setMax(25.04);
     ok(Z.crown(ID(1)).ok, 'all but 0.04 of a bar');
     Z.until(Z.fight.endsAt);

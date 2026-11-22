@@ -748,12 +748,17 @@ function everyPhase(boss, mergeIn) {
   const tick = () => { clock.advance(DRIVE_TICK_MS); fight.step(clock.now()); for (const b of bots) b.step(clock.now()); };
   const phaseOf = () => Math.max(1, ...fight.rec.phases.map((p) => p.phase));
   const thrown = [], missed = [];   // 'phase[m] weapon' of each weapon thrown on request (m: in the mega form)
+  // A record laid since the request is one not among those held at it. Never an index into the list:
+  // the fight drops a minion's bolt from it when the bolt lands (fight.js endMinionAttack), so the
+  // records after it move down, and a weapon laid in the meantime would sit below the old length
+  // (ruling C10-N38: under the gated tuning a Sentinel's bolt in the air at the request hid the
+  // Warden's Black Sun and Sun Chakrams in mega phase 2).
   const throwEach = (ws) => {
     for (const w of ws) {
-      const n = fight.rec.attacks.length, until = clock.now() + 30000;
+      const had = new Set(fight.rec.attacks), until = clock.now() + 30000;
       fight.hooks.forceAttack(w);
       let a = null;
-      while (!a && clock.now() < until) { tick(); a = fight.rec.attacks.slice(n).find((x) => x.weapon === w) || null; }
+      while (!a && clock.now() < until) { tick(); a = fight.rec.attacks.find((x) => !had.has(x) && x.weapon === w) || null; }
       if (!a) { missed.push(`${w} in phase ${phaseOf()}`); continue; }
       thrown.push(`${phaseOf()}${fight.rec.megaAt !== null ? 'm' : ''} ${w}`);
       while (clock.now() < a.impactAt + 5000) tick();

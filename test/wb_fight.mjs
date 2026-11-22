@@ -46,7 +46,7 @@ import * as fightEvent from './wb/fight-event.mjs';
 import * as fightDanger from './wb/fight-danger.mjs';
 import { readFileSync } from 'node:fs';
 import { createFight } from '../server/worldboss/fight.js';
-import { makeClock } from './wb/kit.mjs';
+import { makeClock, startTuning } from './wb/kit.mjs';
 import * as STUB from './fixtures/wb-script-stub.mjs';
 import { BOSSES, CLOCK_MS, ENTRANCE_MS, MERGE_MS } from '../public/wb/wb-const.js';
 import { shareOf } from '../server/worldboss/score.js';
@@ -71,9 +71,14 @@ await t.run();
 // The arena is fight-crowd's: Level 1 on the Lunar Rim, the stub boss, its
 // attacks held, and pokes (Cannon shells lobbed away from the boss) for a
 // player who only needs to count as active.
+// Ruling C10-N38: the cases whose numbers were worked out by hand (base(n) =
+// H x n with a flat s, M and F as each case sets them) check the mechanism,
+// so they fight on the starting tuning (kit.mjs startTuning), through tune()
+// or by name; the others keep tuning.json itself.
 async function megaTime(t) {
   const { ok, eq, near } = t;
   const TUNING = JSON.parse(readFileSync(new URL('../server/worldboss/tuning.json', import.meta.url), 'utf8'));
+  const START = startTuning();
   const BOSS = Object.keys(BOSSES).find((b) => BOSSES[b].arena === 'lunar');
   const LEVEL = BOSSES[BOSS].level;
   // Identities in the one synthetic shape house rule 27 allows: n is 1-99.
@@ -83,8 +88,10 @@ async function megaTime(t) {
   const CROWN_R = { w: 'cannon', a: 800, p: 30, f: -1 };    // right lane 1: onto the crown, 1,757 ms
   const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
   const kOf = (left) => Math.min(1, Math.max(0.25, (left - 210000) / 390000));
+  // The starting tuning with level 1's H, M and F as a case sets them
+  // (ruling C10-N38: every case that calls it is pinned).
   function tune({ H, M, F } = {}) {
-    const tu = structuredClone(TUNING);
+    const tu = structuredClone(START);
     if (H !== undefined) tu.H[LEVEL - 1] = H;
     if (M !== undefined) tu.M[LEVEL - 1] = M;
     if (F !== undefined) tu.F[LEVEL - 1] = F;
@@ -144,6 +151,8 @@ async function megaTime(t) {
   }
 
   t.case('mega-time: k at merges with 9:57, 6:00, 5:00 and 3:00 left', () => {
+    // Pinned to the starting tuning (ruling C10-N38): HP_mega's M x k x
+    // base(15) is worked out by hand from it, so this checks k's mechanism.
     // 9:57 left is a crowd of fifteen at the spawn, 3 s into the clock (the
     // entrance not counted); 6:00 is 4:00 in; 5:00 is under the floor; 3:00
     // (7:00 in) is the last moment a merge is called at all.
@@ -179,6 +188,8 @@ async function megaTime(t) {
   });
 
   t.case('mega-time: HP_mega = M x k x HP_max, and the bar fills to 1.0 of it', () => {
+    // Pinned to the starting tuning (ruling C10-N38): the 240 and 300 are
+    // H x n with its flat s, so this checks the mechanism.
     // H 20 and M 1.5, the merge with 7:00 left (k = 210 / 390). Player 1's
     // shell takes 25 of base(12) = 240 first, so the bar left is not all of it.
     const A = arena({ n: 15, tuning: tune({ H: 20, M: 1.5 }) });
@@ -210,6 +221,8 @@ async function megaTime(t) {
   });
 
   t.case('mega-time: an n_scale change after the merge keeps k and the percentage', () => {
+    // Pinned to the starting tuning (ruling C10-N38): base(n) is H x n with
+    // its flat s, so this checks the mechanism.
     // H 100, M 1.5 and F 0.5; players 2-16 merge the boss with 7:00 left.
     // After the pause player 1 hits it and player 17 joins the fight; then
     // the crowd shrinks to players 1-3, who fire every 20 s.
@@ -241,6 +254,8 @@ async function megaTime(t) {
   });
 
   t.case('mega-time: a restart keeps k (the snapshot round trip)', () => {
+    // Pinned to the starting tuning (ruling C10-N38): base(n) is H x n with
+    // its flat s, so this checks the mechanism.
     // H 100 and M 1.5: the boss merges with 7:00 left and is written 7 s on;
     // a second fight is made from that entry after a minute's outage. Then
     // twenty new players fire in each, a moment after each resumes (the
@@ -314,6 +329,8 @@ async function megaTime(t) {
   });
 
   t.case('mega-time: forceMerge under the hold merges at the forced moment', () => {
+    // Pinned to the starting tuning (ruling C10-N38), every arena here: base(20)
+    // is H x 20 with its flat s, so this checks the mechanism.
     const A = arena({ n: 20, mergeHold: true, tuning: tune({ M: 1.5 }) });
     const T = A.fight.startAt + 240000, k = kOf(360000);
     A.hold(T - 1000);
@@ -328,18 +345,20 @@ async function megaTime(t) {
     A.to(T + MERGE_MS + 1000);
     eq(A.fight.forceMerge(A.now()), false, 'once per fight');
     // Under 3:00 the hold refuses it as a test arena does.
-    const B = arena({ n: 15, mergeHold: true });
+    const B = arena({ n: 15, mergeHold: true, tuning: START });
     const U = B.fight.startAt + CLOCK_MS - 179999;
     B.hold(U);
     eq(B.fight.forceMerge(U), false, 'with 2:59.999 left it is not called');
     // Every other arena still merges only through its crowd.
-    const C = arena({ n: 15 });
+    const C = arena({ n: 15, tuning: START });
     let threw = '';
     try { C.fight.forceMerge(C.now()); } catch (err) { threw = err.message; }
     ok(/forceMerge/.test(threw), `an arena neither a test arena nor held throws (${threw})`);
   });
 
   t.case('mega-time: shares still add to 100% after a k < 1 merge', () => {
+    // Pinned to the starting tuning (ruling C10-N38): the 130 and 150 are
+    // H x n with its flat s, so this checks the mechanism.
     // H 10 and M 1.5: players 1 and 2 hit the boss from the lanes beside it;
     // the rest only poke. The merge comes with 7:00 left, so k is about 0.54.
     const A = arena({ n: 15, tuning: tune({ H: 10, M: 1.5 }) });
