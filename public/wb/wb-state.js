@@ -139,10 +139,13 @@ function build(s, was) {
   const now = s.now;
   // The server's records hold its minions' attacks too (fight.js
   // addMinionAttack), but its boss script never reads them (S10), so neither
-  // does this one: the boss is posed where the server poses it.
+  // does this one: the boss is posed where the server poses it. Its damage
+  // stages are the server's records too, kept as they came (a join, a resume
+  // and a reconnect start from them), never worked out from the bar: the hit
+  // volumes follow the stage (final review S-1, ruling C10-N42 (1)).
   const records = {
     phases: R.phases || [], size: R.size || [], attacks: (R.attacks || []).filter((a) => !minionWeapon(a.weapon)),
-    megaAt: R.megaAt == null ? null : R.megaAt, end: R.end || null,
+    megaAt: R.megaAt == null ? null : R.megaAt, end: R.end || null, stages: R.stages || [],
   };
   const script = createScript({ bossId: s.bossId, seed: R.seed === undefined ? s.seed : R.seed, openAt: R.openAt }, records);
   const phase = s.boss.phase === 2 || s.boss.phase === 3 ? s.boss.phase : 1;
@@ -246,9 +249,10 @@ function addLands(f, a, after) {
 // Applies one server frame and answers what it changed, among 'boss' (the
 // boss script: its pose may differ), 'hp', 'players', 'me', 'shells',
 // 'terrain', 'phase', 'mega', 'end', 'card', 'events', 'minions', 'crates',
-// 'attacks' and 'volley'. Every op of 5.9 is read but state, pong, dev,
-// record and carry, which belong to the host; those, and anything that is not
-// a wb frame, change nothing.
+// 'attacks' and 'volley'. Every op of 5.9 is read, and the damage stage's
+// stage frame (ruling C10-N42 (1)), but state, pong, dev, record and carry,
+// which belong to the host; those, and anything that is not a wb frame,
+// change nothing.
 export function applyFrame(f, m) {
   const tags = new Set();
   if (!f || !m || m.type !== 'wb' || typeof m.op !== 'string') return [];
@@ -487,6 +491,21 @@ export function applyFrame(f, m) {
         b.gen++;
         tags.add('boss');
       }
+      break;
+    }
+
+    case 'stage': {
+      // {stage, at}: the boss's damage stage (ruling C10-N13 A1), a
+      // boss-script record the server writes the moment the health changes
+      // it, applied here as the server applies it: a new pose generation, so
+      // the shells it re-tests are flown again against the boss at that stage
+      // (final review S-1, ruling C10-N42 (1)). A stage the boss does not
+      // have (applyRecord refuses it) changes nothing.
+      if (!Number.isInteger(m.stage) || !finite(m.at)) return [];
+      try { applyRecord(b.script, { kind: 'stage', stage: m.stage, at: m.at }); } catch { return []; }
+      seen(f, m.at);
+      b.gen++;
+      tags.add('boss');
       break;
     }
 

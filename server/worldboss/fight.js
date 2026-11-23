@@ -1042,13 +1042,13 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // A record for the boss script (FightRecords). The script gets its own
   // copy, never the fight's object, so one record is never counted twice
   // (ruling RL-7). A record that moves the boss or a part of it (an attack in
-  // the script's MOVES, and every phase, size, merge and end record) starts a
-  // new pose generation and the re-test. A record that comes with the frame
-  // telling the clients of it (a size step's grow, the merge's mega, a
-  // cancelled attack's atk) has that frame sent after the new generation is
-  // counted and before the re-test's reend frames: a client then has the
-  // record, and the generation it starts, before it is told to fly a shell
-  // again against it.
+  // the script's MOVES, and every phase, size, merge, end and stage record)
+  // starts a new pose generation and the re-test. A record that comes with
+  // the frame telling the clients of it (a size step's grow, the merge's
+  // mega, a cancelled attack's atk, a damage stage's stage) has that frame
+  // sent after the new generation is counted and before the re-test's reend
+  // frames: a client then has the record, and the generation it starts,
+  // before it is told to fly a shell again against it.
   function scriptRecord(r, moves, frame = null) {
     script.applyRecord(bossScript, structuredClone(r));
     if (moves) rec.gen++;
@@ -1073,14 +1073,18 @@ export function createFight({ level, idx, seed, openAt, tuning, script, volumes,
   // record for the boss script like the phase: written the moment the health
   // changes it (a hit, a bite, a change of the maximum, the merge's refill,
   // inside a phase's transition or not), and only then. It moves the boss,
-  // so it starts a new pose generation and the re-test.
+  // so it starts a new pose generation and the re-test. Every client is
+  // sent the record in a stage frame (final review S-1, ruling C10-N42 (1)),
+  // before the re-test's reend frames, and a snap carries every one: a
+  // client poses the boss, and flies its shells, at the server's stage, and
+  // never works the stage out from the bar.
   function checkStage() {
     const st = script.stageOf(bossId, boss.hp / boss.max);
     if (st === stageNow) return;
     stageNow = st;
     const at = t;
     rec.stages.push({ stage: st, at });
-    scriptRecord({ kind: 'stage', stage: st, at }, true);
+    scriptRecord({ kind: 'stage', stage: st, at }, true, () => ({ type: 'wb', op: 'stage', stage: st, at }));
   }
   // `at` (C3): the moment of the change, which is the size record's own `at`
   // when the crowd stepped the boss's size, so a client applies that record

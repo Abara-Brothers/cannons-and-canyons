@@ -193,6 +193,11 @@ const MUTATIONS = [
   { id: 'gen-retest', guard: 'the gen re-test', file: F, suite: 'wb_fight',
     find: '    if (moves) retest();',
     replace: '' },
+  // The damage stage reaches every client (final review S-1, ruling C10-N42 (1), task S27): a stage
+  // record goes out in a stage frame, so the clients fly shells against the boss the server tests.
+  { id: 'stage-frame', guard: 'the stage frame: every damage stage record reaches the clients', file: F, suite: 'wb_wire',
+    find: "    scriptRecord({ kind: 'stage', stage: st, at }, true, () => ({ type: 'wb', op: 'stage', stage: st, at }));",
+    replace: "    scriptRecord({ kind: 'stage', stage: st, at }, true);" },
 
   // Backpressure and the process budget (5.12), and the frames that change
   // state, which a slow socket is still sent.

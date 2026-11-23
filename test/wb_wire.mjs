@@ -24,8 +24,11 @@
 // exposed, which bots.js's ALWAYS_OPEN names (ruling C10-N37, task S24d);
 // the pose generation a client rebuilds after a size step (RL-7); a real
 // damage stage in the bots' copy of the boss (C10-N16 (2), C10-N18 (5));
-// MOVES for all five bosses (C9-F10); and a tracking attack's lock record in
-// a joiner's snap (C9-F7).
+// the damage stage on every client: a shell in flight across a stage, and a
+// joiner's, a resumer's and a reconnecting player's, flown as the server
+// flies it (final review S-1, ruling C10-N42 (1), task S27); MOVES for all
+// five bosses (C9-F10); and a tracking attack's lock record in a joiner's
+// snap (C9-F7).
 //
 // "Join now" from a match is test/solo_hold.mjs (10) and (11), on the engine;
 // the reserved boss names are test/display_name.mjs (8b).
@@ -50,7 +53,9 @@ import { bossCirclesAt, hitBoss, shotState } from '../public/wb/shot-state.js';
 import { simulateShot, surfaceAt } from '../public/game-core.js';
 import { splashToCircles } from '../server/worldboss/score.js';
 import { gravityMul, baseTerrain } from '../public/wb/arena-ground.js';
-import { BOSSES, WB_FX, WB_FW, WB_H, DRIVE_TICK_MS } from '../public/wb/wb-const.js';
+import { BOSSES, WB_FX, WB_FW, WB_H, DRIVE_TICK_MS, PLAYBACK_HZ, COOLDOWN_MS } from '../public/wb/wb-const.js';
+import { createFight as clientFight, applyFrame } from '../public/wb/wb-state.js';
+import { createShells } from '../public/wb/wb-shells.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TUNING = JSON.parse(readFileSync(path.join(ROOT, 'server', 'worldboss', 'tuning.json'), 'utf8'));
@@ -662,6 +667,267 @@ t.case('a real damage stage reaches the bots\' copy of the boss (C10-N16 (2), C1
   if (last) {
     eq(last.records.stages, A.fight.rec.stages, 'its copy has the fight\'s stage records');
     eq(last.s.records.gen, A.fight.rec.gen, 'and the fight\'s pose generation');
+  }
+});
+
+// ---- The damage stage on every client (final review S-1; ruling C10-N42 (1), task S27) -----------
+// The server's damage-stage records reach the clients as the server writes them: a stage frame from
+// checkStage the moment the health changes the stage, and the snap's stages, which wb-state build()
+// keeps, so a join, a resume and a reconnect start from them. A client never works the stage out from
+// the bar. Here a real fight on the real script and hit volumes is taken past a stage by one shell
+// (the breaker) while another flies: that shell is flown by the server (fight.js, re-tested at the
+// stage) and by a client (wb-state from the snap and every frame since, its shells flown by wb-shells
+// over the real game-core and shot-state, watched), and both must end it the same way, on the same
+// part or on none, at the same moment. It is a shell the stage moves: flown against the boss as a
+// client without the stage poses it, it ends otherwise, so the case cannot pass without the stage.
+// Then a player joins, one who missed the stage frame resumes, and a shell the stage moves is fired
+// and flown by the joiner's client.
+// The bosses whose hit volumes follow the stage (the first case derives the list and holds it to this).
+const STAGED_BOSSES = ['scorpion', 'hydra', 'stormwing', 'warden'];
+const STAGE_SEATS = [70, 71, 72, 73, 74, 75].map(ID);
+const STAGE_JOINER = ID(76);
+// One Cannon hit (25) takes the bar from full to 5%, the deepest stage of every boss; the bar is then
+// raised to HOLD_BAR at that percentage (setMax keeps it, 4.2), so no later hit moves the stage again
+// or ends the fight.
+const BREAK_MAX = 25 / 0.95, HOLD_BAR = 1e6;
+const STAGE_STEP_MS = 5;
+// Where a shell the stage moves is looked for, from each seat but the breaker's: every degree from
+// 10 to 85 and every 2 of power from 20 to 100 (tenths of a degree, as a shot frame has them). Across
+// the stage its end must come AFTER_STAGE_MS or more after the stage's moment, so the server's re-test
+// (which keeps every answer at or before that moment) is the one that moves it.
+const AIM_GRID = { a0: 100, a1: 850, da: 10, p0: 20, p1: 100, dp: 2 };
+const AFTER_STAGE_MS = 30;
+
+// The bosses whose hit volumes follow the damage stage: those whose pose places other circles at
+// some stage than at a full bar (boss-script.js derive(a, stage); the Cratermaw's derive reads none).
+const stagesOf = (boss) => [...new Set([1, 0.5, 0.2, 0.05].map((hp) => SCRIPT.stageOf(boss, hp)))];
+const circlesKey = (boss, s, tm) => bossCirclesAt({ bossId: boss, s, poseAt: SCRIPT.poseAt, weakSpotAt: SCRIPT.weakSpotAt, HIT }, tm)
+  .map((c) => `${c.part}:${c.x}:${c.y}:${c.r}`).sort().join('|');
+function stageMoves(boss) {
+  const full = SCRIPT.createScript({ bossId: boss, seed: 1, openAt: 0 });
+  for (const st of stagesOf(boss).slice(1)) {
+    const s = SCRIPT.createScript({ bossId: boss, seed: 1, openAt: 0 });
+    SCRIPT.applyRecord(s, { kind: 'stage', stage: st, at: 9000 });
+    for (let tm = 9100; tm < 30000; tm += 1500) if (circlesKey(boss, full, tm) !== circlesKey(boss, s, tm)) return true;
+  }
+  return false;
+}
+
+// A shell's end, {end, endIndex, part (null for none), weak, at}, as the server's flight has it.
+const outcome = (end, endIndex, offset, contact, t0) => ({
+  end, endIndex, part: contact ? contact.part : null, weak: contact ? !!contact.weak : null, at: t0 + Math.round(((offset + endIndex) * 1000) / PLAYBACK_HZ),
+});
+const sameEnd = (x, y) => x.end === y.end && x.endIndex === y.endIndex && x.part === y.part && x.weak === y.weak && x.at === y.at;
+// A shell's first projectile fired at t0 from seat `id` over `ground` (the ground at t0), flown as the
+// fight flies it against boss script s.
+function flyAt(A, id, shot, s, t0, ground) {
+  const seat = A.fight.seatOf(id);
+  let contact = null;
+  const st = shotState({
+    arenaId: A.fight.arena, terrain: Int16Array.from(ground), guard: baseTerrain(A.fight.arena).guard,
+    script: { bossId: A.fight.bossId, s, poseAt: SCRIPT.poseAt, weakSpotAt: SCRIPT.weakSpotAt, HIT },
+    minions: () => [], firer: { x: seat.x, y: seat.y, facing: shot.f }, t0, onContact: (p, i, c) => { if (p === 0) contact = c; },
+  });
+  const q = simulateShot(st, { by: 0, weapon: shot.w, angle: shot.a / 10, power: shot.p, dir: shot.f }).projectiles[0];
+  return outcome(q.end, q.endIndex, q.delay || 0, contact, t0);
+}
+const scriptOfRec = (A, rec) => SCRIPT.createScript({ bossId: A.fight.bossId, seed: A.fight.rec.seed, openAt: A.fight.rec.openAt }, structuredClone(rec));
+// The boss as a client without the stage records poses it: every record of the fight's but its stages.
+const unstaged = (A) => scriptOfRec(A, { ...A.fight.rec, stages: [] });
+
+// The first shell of AIM_GRID, from one of `ids`, fired at t0 over `ground`, that the stage moves: its
+// ends against the boss as the server poses it now and as a client without the stage poses it differ,
+// both after `after`. {id, shot, staged, unstaged}, or null.
+function stageMovedShot(A, ids, t0, ground, after) {
+  const s = scriptOfRec(A, A.fight.rec), old = unstaged(A);
+  for (const id of ids) {
+    const f = WB_FX + SCRIPT.poseAt(s, t0).x01 * WB_FW >= A.fight.seatOf(id).x ? 1 : -1;
+    for (let a = AIM_GRID.a0; a <= AIM_GRID.a1; a += AIM_GRID.da) {
+      for (let p = AIM_GRID.p0; p <= AIM_GRID.p1; p += AIM_GRID.dp) {
+        const shot = { w: 'cannon', a, p, f };
+        const x = flyAt(A, id, shot, old, t0, ground);
+        if (x.at < after) continue;
+        const y = flyAt(A, id, shot, s, t0, ground);
+        if (y.at >= after && !sameEnd(x, y)) return { id, shot, staged: y, unstaged: x };
+      }
+    }
+  }
+  return null;
+}
+
+// A client of seat `id`, as wb.js runs one: its Fight from the snap it is sent now, then every frame the
+// arena sends it (the broadcasts and its own) applied in the order they came, each shot, reend and
+// impact frame handed to its shells after. wb-shells flies over the real game-core and shot-state,
+// watched: each flight's first projectile, as this client flew it, is kept by shot id as an outcome
+// with n, the flights so far. A burst kept from an earlier flight (a point already shown) keeps that
+// flight's part, as wb-shells keeps its contact.
+function clientOf(A, id) {
+  const C = { id, f: clientFight(snapFrame(A.fight, id, A.clock.now())), from: A.frames.length, flights: new Map() };
+  let shotId = null, cur = null;
+  const watchedState = (o) => {
+    cur = { t0: o.t0, told: null };
+    return shotState({ ...o, onContact: (p, i, c) => { if (p === 0) cur.told = c; if (o.onContact) o.onContact(p, i, c); } });
+  };
+  const sim = (st, s) => {
+    const r = simulateShot(st, s);
+    if (shotId !== null && cur) {
+      const q = r.projectiles[0], was = C.flights.get(shotId);
+      const contact = cur.told || (q.end === 'burst' && was && was.part !== null ? { part: was.part, weak: was.weak } : null);
+      C.flights.set(shotId, { ...outcome(q.end, q.endIndex, q.delay || 0, contact, cur.t0), n: (was ? was.n : 0) + 1 });
+    }
+    return r;
+  };
+  C.shells = createShells({ world: C.f.world, fight: C.f, sim, shotState: watchedState, youH: C.f.you.h });
+  C.pump = () => {
+    for (; C.from < A.frames.length; C.from++) {
+      const { to, frame: m } = A.frames[C.from];
+      if (to !== null && to !== id) continue;
+      applyFrame(C.f, m);
+      shotId = m.id === undefined ? null : m.id;
+      if (m.op === 'shot') C.shells.onShot(m);
+      else if (m.op === 'reend') C.shells.onReend(m);
+      else if (m.op === 'impact') C.shells.onImpact(m);
+      shotId = null;
+    }
+  };
+  return C;
+}
+// The server's end of shot `id`'s first projectile while it is still in flight (fight.shells()), else null.
+function serverEnd(A, id) {
+  const sh = A.fight.shells().find((x) => x.frame.id === id);
+  if (!sh) return null;
+  const q = sh.proj[0];
+  return { end: q.end, endIndex: q.endIndex, part: q.contact ? q.contact.part : null, weak: q.contact ? !!q.contact.weak : null, at: q.at };
+}
+// Fires `shot` from seat `id` now and steps the arena until it has landed, pumping `clients` after each
+// step: {sid (its shot id), server (its end as the server last had it, after every re-test)}.
+function fireAndLand(A, id, shot, clients, onStep = () => {}) {
+  const n = A.frames.length;
+  const r = A.fight.fire(id, shot, A.clock.now());
+  const h = A.fight.seatOf(id).h;
+  const fr = A.frames.slice(n).find((e) => e.frame.op === 'shot' && e.frame.h === h);
+  if (!r.ok || !fr) return { sid: null, server: null, why: r.why || 'no shot frame' };
+  const sid = fr.frame.id;
+  let server = serverEnd(A, sid);
+  for (const C of clients) C.pump();
+  const end = A.clock.now() + 26000;
+  while (A.clock.now() < end) {
+    A.to(A.clock.now() + STAGE_STEP_MS);
+    onStep();
+    for (const C of clients) C.pump();
+    const now = serverEnd(A, sid);
+    if (!now) break;
+    server = now;
+  }
+  return { sid, server };
+}
+
+// One boss's fight across its stage, run once and kept for both cases: {A, tb, stage (the record),
+// P (the stage-moved shell), sid, server, C (the firer's own client, from the snap before the stage),
+// R (a client from that snap too, of a seat that disconnects before the stage and is never sent its
+// frames), gone (that seat)}.
+const stageFights = new Map();
+function stageFight(boss) {
+  if (stageFights.has(boss)) return stageFights.get(boss);
+  const setUp = () => {
+    const A = arena({ boss });
+    for (const id of STAGE_SEATS) A.join(id);
+    A.to(A.fight.startAt + 3000);
+    return A;
+  };
+  // A first run: when the breaker takes the bar past a stage, and a shell, fired with it, that the stage moves.
+  const D = setUp();
+  D.fight.hooks.setMax(BREAK_MAX);
+  const tb = D.clock.now(), ground = Int16Array.from(D.fight.terrain), breaker = aimed(D, STAGE_SEATS[0]);
+  D.fight.fire(STAGE_SEATS[0], breaker, tb);
+  while (D.fight.rec.stages.length === 0 && D.clock.now() < tb + 5000) D.to(D.clock.now() + STAGE_STEP_MS);
+  const stage = D.fight.rec.stages[0] || null;
+  if (!stage) { stageFights.set(boss, { boss, stage: null, why: `the breaker took no stage (${JSON.stringify(D.fight.boss)})` }); return stageFights.get(boss); }
+  D.fight.hooks.setMax(HOLD_BAR);
+  const P = stageMovedShot(D, STAGE_SEATS.slice(1), tb, ground, stage.at + AFTER_STAGE_MS);
+  if (!P) { stageFights.set(boss, { boss, stage, P: null, why: 'no shell in the grid that the stage moves' }); return stageFights.get(boss); }
+  // The fight itself: the same arena, the breaker and that shell fired together.
+  const A = setUp();
+  const gone = STAGE_SEATS.slice(1).reverse().find((id) => id !== P.id);
+  const C = clientOf(A, P.id), R = clientOf(A, gone);
+  A.fight.hooks.setMax(BREAK_MAX);
+  A.fight.disconnect(gone, A.clock.now());
+  A.fight.fire(STAGE_SEATS[0], breaker, A.clock.now());
+  let held = false;
+  const { sid, server, why } = fireAndLand(A, P.id, P.shot, [C], () => {
+    if (!held && A.fight.rec.stages.length) { A.fight.hooks.setMax(HOLD_BAR); held = true; }
+  });
+  const F = { boss, A, tb, stage, P, sid, server, C, R, gone, why };
+  stageFights.set(boss, F);
+  return F;
+}
+
+t.case('a shell in flight across a damage stage ends on every client as on the server (S27, final review S-1)', () => {
+  eq(Object.keys(BOSSES).filter(stageMoves), STAGED_BOSSES, 'the bosses whose hit volumes follow the damage stage (the Cratermaw\'s do not)');
+  for (const boss of STAGED_BOSSES) {
+    const F = stageFight(boss);
+    if (!ok(F.stage && F.P, `${boss}: a breaker takes the bar past a stage and a shell in the grid is moved by it (${F.why || ''})`)) continue;
+    const { A, stage, P, sid, server, C } = F;
+    ok(sid !== null, `${boss}: the shell was fired (${F.why || 'ok'})`);
+    eq(A.fight.rec.stages[0], stage, `${boss}: the fight's stage record is the first run's (${JSON.stringify(stage)}), so the shell is the one looked for`);
+    eq(SCRIPT.stageOf(boss, A.fight.boss.hp / A.fight.boss.max), stage.stage, `${boss}: and the bar is at that stage`);
+    // One stage frame for each stage record, carrying it, and sent before the re-test's reend frames.
+    const frames = A.frames.filter((e) => e.frame.op === 'stage');
+    eq(frames.map((e) => ({ stage: e.frame.stage, at: e.frame.at })), A.fight.rec.stages, `${boss}: a stage frame for each stage record, carrying it`);
+    ok(frames.every((e) => e.to === null), `${boss}: broadcast to the arena`);
+    const iStage = A.frames.findIndex((e) => e.frame.op === 'stage');
+    const iReend = A.frames.findIndex((e) => e.frame.op === 'reend' && e.frame.id === sid);
+    ok(iStage >= 0 && iReend > iStage, `${boss}: the stage frame (${iStage}) comes before the shell's reend frame (${iReend})`);
+    // The shell, on the server and on the client.
+    ok(server !== null && !sameEnd(server, P.unstaged), `${boss}: the server ends the shell otherwise than a client without the stage would (${JSON.stringify(server)} / ${JSON.stringify(P.unstaged)})`);
+    eq(server, P.staged, `${boss}: the server's end is the shell's flight against the staged boss`);
+    const mine = C.flights.get(sid) || null;
+    ok(mine !== null && mine.n >= 2, `${boss}: the client flew the shell at its shot frame and again after the stage (${mine && mine.n} flights)`);
+    if (mine) {
+      const { n, ...end } = mine;
+      eq(end, server, `${boss}: the client ends the shell on the same part, or none, at the same moment as the server`);
+    }
+    eq(C.f.boss.script.records.stages, A.fight.rec.stages, `${boss}: the client's boss script has the fight's stage records`);
+    eq(SCRIPT.poseAt(C.f.boss.script, A.clock.now()).stage, stage.stage, `${boss}: and poses the boss at the stage`);
+    eq(C.f.boss.gen, A.fight.rec.gen, `${boss}: and counts the fight's pose generation`);
+  }
+});
+
+t.case('a player who joins, resumes or reconnects after a damage stage poses the boss at it and flies its shells as the server does (S27)', () => {
+  for (const boss of STAGED_BOSSES) {
+    const F = stageFight(boss);
+    if (!ok(F.stage && F.P && F.A, `${boss}: the stage fight ran (${F.why || ''})`)) continue;
+    const { A, stage, R, gone } = F;
+    A.to(F.tb + COOLDOWN_MS + 1000);
+    const now = () => A.clock.now();
+    // A reconnect: a seat that dropped before the stage comes back and is sent a snap, which its Fight takes as a resume.
+    ok(A.fight.reconnect(gone, now()), `${boss}: the dropped seat reconnects`);
+    eq(R.f.boss.script.records.stages, [], `${boss}: its client missed the stage frame`);
+    const tags = applyFrame(R.f, snapFrame(A.fight, gone, now()));
+    R.from = A.frames.length;   // from the snap on, it is sent the arena's frames again
+    ok(tags.includes('boss'), `${boss}: the resume snap rebuilds its boss`);
+    eq(R.f.boss.script.records.stages, A.fight.rec.stages, `${boss}: a resume snap gives the fight's stage records`);
+    eq(SCRIPT.poseAt(R.f.boss.script, now()).stage, stage.stage, `${boss}: and the boss is posed at the stage`);
+    // A join: a new player's Fight from its snap.
+    ok(A.join(STAGE_JOINER).ok, `${boss}: a player joins after the stage`);
+    const J = clientOf(A, STAGE_JOINER);
+    eq(J.f.boss.script.records.stages, A.fight.rec.stages, `${boss}: the joiner's snap gives the fight's stage records`);
+    eq(SCRIPT.poseAt(J.f.boss.script, now()).stage, stage.stage, `${boss}: and the joiner poses the boss at the stage`);
+    eq(J.f.boss.gen, A.fight.rec.gen, `${boss}: and counts the fight's pose generation`);
+    // A shell the stage moves, fired now, flown by the server and by the joiner's client.
+    const Q = stageMovedShot(A, [STAGE_JOINER, ...STAGE_SEATS.slice(1)], now(), A.fight.terrain, now());
+    if (!ok(Q, `${boss}: a shell in the grid that the stage moves, fired after it`)) continue;
+    const { sid, server, why } = fireAndLand(A, Q.id, Q.shot, [J, R]);
+    ok(sid !== null, `${boss}: the shell was fired (${why || 'ok'})`);
+    ok(server !== null && !sameEnd(server, Q.unstaged), `${boss}: the server ends it otherwise than a client without the stage would (${JSON.stringify(server)} / ${JSON.stringify(Q.unstaged)})`);
+    for (const [who, X] of [['the joiner', J], ['the reconnected player', R]]) {
+      const mine = X.flights.get(sid) || null;
+      ok(mine !== null, `${boss}: ${who}'s client flew it`);
+      if (mine) {
+        const { n, ...end } = mine;
+        eq(end, server, `${boss}: ${who}'s client ends it on the same part, or none, at the same moment as the server`);
+      }
+    }
   }
 });
 

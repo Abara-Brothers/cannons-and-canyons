@@ -307,6 +307,33 @@ t('a size step is a boss-script record at the latest server time', () => {
   assert.deepEqual(applyFrame(f, growFrame({ max: 11000, hp: 9350, size: 'M' })), ['hp'], 'the same size: the bar only');
 });
 
+t('the damage stage is the server\'s: a snap\'s stages are kept and a stage frame is a boss-script record (S27)', () => {
+  const at1 = SERVER0 - 2000, at2 = SERVER0 + 300;
+  const staged = (o) => { const s = snapFrame(o); s.boss.script.stages = [{ stage: 1, at: at1 }]; return s; };
+  const f = createFight(staged({ hpFrac: 0.5 }), null);
+  assert.deepEqual(f.boss.script.records.stages, [{ stage: 1, at: at1 }], 'a join keeps the snap\'s stages');
+  assert.equal(poseAt(f.boss.script, SERVER0).stage, 1, 'and poses the boss at them');
+  applyFrame(f, staged({ now: SERVER0 + 100, hpFrac: 0.5 }));
+  assert.deepEqual(f.boss.script.records.stages, [{ stage: 1, at: at1 }], 'so does a resume snap of the same fight');
+  // Never worked out from the bar: a snap with no stage record, or a hit past a stage, leaves the stage as the records say.
+  const g = ap(mk({ hpFrac: 0.2 }), impactFrame({ id: 1, by: P2, dmg: 1500, max: 10000, hp: 500, burst }));
+  assert.deepEqual(g.boss.script.records.stages, []);
+  assert.equal(poseAt(g.boss.script, SERVER0 + 100).stage, 0, 'the bar alone never moves the stage');
+  // The stage frame: the record, at its own moment, and a new pose generation.
+  const gen = f.boss.gen;
+  assert.deepEqual(applyFrame(f, { type: 'wb', op: 'stage', stage: 2, at: at2 }), ['boss']);
+  assert.equal(f.boss.gen, gen + 1);
+  assert.deepEqual(f.boss.script.records.stages, [{ stage: 1, at: at1 }, { stage: 2, at: at2 }]);
+  assert.equal(poseAt(f.boss.script, at2 - 1).stage, 1); assert.equal(poseAt(f.boss.script, at2).stage, 2);
+  assert.ok(f.lastT >= at2, 'its moment is a server time the frames have shown');
+  // A stage frame it cannot read, or a stage this boss does not have, changes nothing.
+  for (const m of [{ stage: 4, at: at2 + 1 }, { stage: '3', at: at2 + 1 }, { stage: 3 }, { stage: 3, at: NaN }]) {
+    assert.deepEqual(applyFrame(f, { type: 'wb', op: 'stage', ...m }), [], JSON.stringify(m));
+  }
+  assert.equal(f.boss.gen, gen + 1);
+  assert.equal(f.boss.script.records.stages.length, 2);
+});
+
 t('a tick drops the minions it no longer lists, and the merge sends them away', () => {
   const f = ap(mk(), minionFrame({ ev: 'spawn', m: { id: 'm1', kind: 'driller', x: 22620, y: 4300 } }), minionFrame({ ev: 'spawn', m: { id: 'm2', kind: 'driller', x: 26000, y: 4300 } }));
   ap(f, tickFrame({ t: SERVER0 + 200, hp: 8500, mn: [['m2', 26000, 4300]] }));
