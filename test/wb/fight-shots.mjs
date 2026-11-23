@@ -387,10 +387,19 @@ export async function run(t) {
     const X = 21100;
     const { guard } = baseTerrain('geode');
     let passed = 0, landed = 0, far = 0;
+    // Each step goes to the next arrival due, so twenty mortars settle in
+    // twenty steps or so. The bound is for a fight that does not settle the
+    // shell due when its time comes (an arrival queue out of landing order,
+    // as the fault-injection sweep makes one): this loop would step 0 ms for
+    // ever, and the suite would hang where it should fail.
     const settle = () => {
-      for (;;) {
+      for (let steps = 0; ; steps++) {
         const due = A.fight.shells().flatMap((s) => s.proj.filter((q) => !q.arrived).map((q) => q.at));
         if (!due.length) return;
+        if (steps >= 200) {
+          ok(false, `every mortar lands when it is due: ${due.length} still in flight after ${steps} steps, the earliest due at ${Math.min(...due) - A.clock.now()} ms from now`);
+          return;
+        }
         A.step(Math.min(...due) - A.clock.now());
         landed = A.frames.filter((e) => e.frame.op === 'impact').length;
         const g = A.fight.terrain;
