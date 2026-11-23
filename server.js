@@ -18,6 +18,7 @@ import crypto from 'crypto';   // FCM JWT signing — node:crypto, NOT the WebCr
 import http2 from 'node:http2';
 import { fileURLToPath } from 'url';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
+import v8 from 'node:v8';      // /health's heapLimitMB: the pinned heap limit (ruling C10-N40)
 import { WebSocketServer } from 'ws';
 import {
   rooms, send, handleClientMessage, handleClose, resolveSeatHandle, resolveSeatName, setCodeTaken, setNameCheck, setNameFree,
@@ -2037,6 +2038,12 @@ function handleRequest(req, res) {
       // loop's p99 lag in ms (lagP99Ms) and the open sockets.
       rssMB: Math.round(process.memoryUsage().rss / 1048576),
       heapMB: Math.round(process.memoryUsage().heapUsed / 1048576),
+      // V8's heap size limit in MB (old space and young generation). The
+      // start command pins the old space at 256 MB (render.yaml; ruling
+      // C10-N40), and this is how the live service shows the pin took: a
+      // process started without the flag reads the limit V8 drew from the
+      // machine's memory instead, gigabytes on a large host.
+      heapLimitMB: Math.round(v8.getHeapStatistics().heap_size_limit / 1048576),
       lagP99Ms: lagP99Ms(),
       sockets: wss.clients.size,
       webpush: !!webpush,

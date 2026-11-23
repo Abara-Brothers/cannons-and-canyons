@@ -665,6 +665,23 @@ else
   # Leave goes home to the countdown. Self-hosted on its own free ports, all
   # on 127.0.0.1. Skips without Chrome.
   run wb_e2e node test/wb_e2e.mjs
+  # The World Boss load test (Plan S task S25; spec 5.12, 5.14, 12.2): the
+  # REAL server.js at the room cap an event sets, full of bot rooms, with 50
+  # players in one arena for 10 minutes, then 60 over two arenas, then 300
+  # over six with 30 slow readers and a test arena's 49-tank crowd; the eight
+  # budgets (lag, RSS, outbound, closes, boss health, egress, CPU, snapshot
+  # writes), on the heap render.yaml's startCommand pins (ruling C10-N40),
+  # and the arena memory after collection. About 35 minutes, so it runs
+  # only with WB_LOAD=1 (the release run sets it). Under this file it takes
+  # free ports: PORT is this run's shared server's, so it is taken out of
+  # its environment (ruling RL-15), while a direct PORT=3202 node
+  # test/wb_load.mjs still uses 3202. Against the mock Supabase on
+  # 127.0.0.1, never the live database.
+  if [ "${WB_LOAD:-}" = "1" ]; then
+    run wb_load env -u PORT node test/wb_load.mjs
+  else
+    printf '  %-16s not run (WB_LOAD=1 runs it, about 35 minutes)\n' wb_load
+  fi
 
   # Expected chatter: the listen banner, the readiness line (8.58 — locally it
   # always reads supabase=unconfigured, which is correct with no env), and the

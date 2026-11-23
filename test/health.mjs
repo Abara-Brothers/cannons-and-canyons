@@ -338,6 +338,11 @@ try {
     if (num(h.rssMB) && h.rssMB > 0 && num(h.heapMB) && h.heapMB > 0 && (h.lagP99Ms === null || (num(h.lagP99Ms) && h.lagP99Ms >= 0)) && h.sockets === 0)
       ok(`the process's numbers: rssMB ${h.rssMB}, heapMB ${h.heapMB}, lagP99Ms ${h.lagP99Ms}, sockets ${h.sockets}`);
     else fail(`the process's numbers: ${JSON.stringify({ rssMB: h.rssMB, heapMB: h.heapMB, lagP99Ms: h.lagP99Ms, sockets: h.sockets })}`);
+    // The V8 heap limit (ruling C10-N40), so G5 can see the 256 MB pin is
+    // live on Render: this test's server runs without the flag, so only its
+    // shape is asserted here (test/wb_load.mjs checks the pinned value).
+    if (num(h.heapLimitMB) && h.heapLimitMB > 0) ok(`heapLimitMB is a positive number (${h.heapLimitMB})`);
+    else fail(`heapLimitMB: ${JSON.stringify(h.heapLimitMB)}`);
   }
   {
     const { h } = await boot({ auth: 200, admin: 200, social: 200, wb: 404 }, 'world boss 404', (j) => j.supabaseWorldBoss !== 'unchecked');

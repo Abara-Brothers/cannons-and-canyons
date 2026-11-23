@@ -10,4 +10,6 @@ COPY . .
 ENV NODE_ENV=production
 # Hosts inject PORT; server.js reads process.env.PORT (defaults to 3000)
 EXPOSE 3000
-CMD ["node", "server.js"]
+# The heap is pinned at 256 MB, as render.yaml's startCommand pins it (ruling
+# C10-N40): test/wb_load.mjs fails if the two disagree.
+CMD ["node", "--max-old-space-size=256", "server.js"]

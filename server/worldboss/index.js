@@ -72,7 +72,7 @@
 import { createPersist } from './persist.js';
 import { createAlerts, COPY } from './alerts.js';
 import { createDev, parseIds } from './dev.js';
-import { createScheduler, brisbaneDay } from './schedule.js';
+import { createScheduler, brisbaneDay, drawLevel } from './schedule.js';
 import { createEvent, restoreEvent, jsonbSize } from './event.js';
 import { snapshotClockLeft } from './fight.js';
 import { createOut, stateFrame } from './protocol.js';
@@ -192,6 +192,21 @@ export function createWorldBoss(deps = {}) {
   // (5.2: a sign-in sends state again only when it changes the role).
   const devIds = parseIds(env.WB_DEV_IDS);
   const reviewIds = parseIds(env.WB_REVIEW_IDS);
+  // THE TEST SPAWN, FOR THE LOAD TEST ONLY (S25; spec 12.2). WB_TEST_SPAWN_AT
+  // is a moment in milliseconds, and the Brisbane day it falls in spawns
+  // then: the day's row is made at that moment if the day has none, or moved
+  // there while it is still scheduled with no alert out, before the
+  // schedule's first tick reads it. The level is the row's own (drawn as
+  // every day's is, or the one a suite seeded), so test/wb_load.mjs fights
+  // the boss it chose a minute after the boot instead of waiting for a day's
+  // draw. It is honoured ONLY when SUPABASE_URL's host is 127.0.0.1 or
+  // localhost, which a production deploy can never be: production's
+  // database is Supabase's, so a stray variable on Render moves no spawn a
+  // player has been shown. Anything but a whole number of milliseconds is
+  // ignored.
+  const testSpawnRaw = typeof env.WB_TEST_SPAWN_AT === 'string' ? env.WB_TEST_SPAWN_AT.trim() : '';
+  const testSpawnAt = (env.SB_HOST === '127.0.0.1' || env.SB_HOST === 'localhost') && /^[1-9]\d{0,15}$/.test(testSpawnRaw)
+    && Number.isSafeInteger(Number(testSpawnRaw)) ? Number(testSpawnRaw) : null;
 
   // ---- The module's state (5.13, 7.6) ------------------------------------------------
   // mode: 'off' (WORLD_BOSS=off: nothing runs, every frame is answered with
@@ -417,12 +432,25 @@ export function createWorldBoss(deps = {}) {
     stops.push(timers.every(POLL_MS, () => poll(false)));
     stops.push(timers.every(SWEEP_MS, sweep));
     sweep();
+    if (testSpawnAt !== null) await forceTestSpawn();
     await tickSchedule();
     await poll(true);
     broadcast(now());
   }
   async function tickSchedule() {
     try { await scheduler.tick(now()); } catch (e) { reportOnce('worldBossSchedule', e); }
+  }
+  // The test spawn (WB_TEST_SPAWN_AT, above), made or moved once, as the
+  // module comes on, so the schedule's first tick already reads it. A
+  // request that fails is reported, and the day stands as the schedule
+  // draws it.
+  async function forceTestSpawn() {
+    try {
+      const [row] = await persist.ensureDays([brisbaneDay(testSpawnAt)], () => ({ spawn_at: testSpawnAt, level: drawLevel(deps.randInt(100)) }));
+      if (row && row.state === 'scheduled' && row.spawn_at !== testSpawnAt && !await persist.moveSpawn(row.id, testSpawnAt)) {
+        throw new Error('the day\'s row could not be moved to WB_TEST_SPAWN_AT (its alert is out, or it is no longer scheduled)');
+      }
+    } catch (e) { report('worldBossTestSpawn', e); }
   }
   function onSecond() {
     tickSchedule();
