@@ -40,7 +40,7 @@ import { COOLDOWN_MS } from '../../public/wb/wb-const.js';
 // buffer: skipping one would leave that client with a boss, a tank, a shell
 // or a card the server no longer has. The volley's pop is the one frame that
 // only decorates (the volley's damage is already in its impact).
-export const STATE_CHANGING = new Set(['shot', 'impact', 'reend', 'atk', 'hit', 'phase', 'grow', 'mega', 'join', 'left', 'respawn', 'minion', 'crate', 'end', 'endYou', 'you', 'state']);
+export const STATE_CHANGING = new Set(['shot', 'impact', 'reend', 'atk', 'hit', 'phase', 'grow', 'mega', 'join', 'left', 'respawn', 'minion', 'crate', 'end', 'endYou', 'you', 'state', 'stage']);
 export const COSMETIC = new Set(['volley']);
 
 // The tiers, in bytes waiting in a socket's buffer (5.12). Each is "more

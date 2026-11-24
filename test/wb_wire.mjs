@@ -352,8 +352,14 @@ t.case('WORLD_BOSS=off: state on false, no schedule, no alerts', async () => {
   eq(h && h.worldBoss && [h.worldBoss.state, h.worldBoss.nextSpawnAt, h.worldBoss.freeze], ['off', null, false], '/health says off');
   // (The push path's own probe of its columns still runs: it follows the
   // columns, not the World Boss's switch, server.js probePushColumns.)
+  // The retention sweep at boot is the one thing that still runs (7.5;
+  // final review S-2, S28): its three updates, and nothing else.
   const touched = W2.db.requests.filter((x) => /^\/rest\/v1\/world_boss_/.test(x.path));
-  eq(touched.map((x) => `${x.method} ${x.path}`), [], 'no World Boss table is read or written: no schedule, no event, no alert');
+  eq(touched.map((x) => `${x.method} ${x.path.replace(/=lt\.[^&]+&/, '=lt.T&')}`), [
+    'PATCH /rest/v1/world_boss_events?state=neq.live&snapshot=not.is.null&select=id',
+    'PATCH /rest/v1/world_boss_events?snapshot_at=lt.T&snapshot=not.is.null&select=id',
+    'PATCH /rest/v1/world_boss_events?pending_at=lt.T&pending=not.is.null&select=id',
+  ], 'no World Boss table is read or written but by the boot\'s retention sweep: no schedule, no event, no alert');
   ok(!/\[wb\]/.test(W2.log()), `and the World Boss logs nothing (${(W2.log().match(/\[wb\][^\n]*/) || [''])[0]})`);
   c.ws.close();
 });

@@ -559,8 +559,8 @@ t.case('end shared, endYou private', async () => {
 // ---- 7 ------------------------------------------------------------------------------
 t.case('backpressure tiers', async () => {
   const { createOut, stateFrame, STATE_CHANGING, COSMETIC } = await need();
-  eq([...STATE_CHANGING].sort(), ['shot', 'impact', 'reend', 'atk', 'hit', 'phase', 'grow', 'mega', 'join', 'left', 'respawn', 'minion', 'crate', 'end', 'endYou', 'you', 'state'].sort(),
-    'the state-changing frames are the spec\'s seventeen (5.12)');
+  eq([...STATE_CHANGING].sort(), ['shot', 'impact', 'reend', 'atk', 'hit', 'phase', 'grow', 'mega', 'join', 'left', 'respawn', 'minion', 'crate', 'end', 'endYou', 'you', 'state', 'stage'].sort(),
+    'the state-changing frames are the spec\'s eighteen (5.12; stage, ruling C10-N43)');
   eq([...COSMETIC], ['volley'], 'the cosmetic frame is volley');
   const detached = [];
   const out = createOut({ onDetach: (ws) => detached.push(ws.name) });

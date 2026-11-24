@@ -77,7 +77,10 @@ import { createEvent, restoreEvent, jsonbSize } from './event.js';
 import { snapshotClockLeft } from './fight.js';
 import { createOut, stateFrame } from './protocol.js';
 import { foldRecord, newRecord, recordView } from './score.js';
-import { BOSSES, ARENA_CAP, ARENAS_MAX, TEST_ARENAS_MAX, ENTRANCE_MS, CLOCK_MS, DRIVE_TICK_MS } from '../../public/wb/wb-const.js';
+import {
+  BOSSES, ARENA_CAP, ARENAS_MAX, TEST_ARENAS_MAX, ENTRANCE_MS, CLOCK_MS, DRIVE_TICK_MS,
+  NEW_ARENA_WINDOW_MS, MERGE_MS, REPLAY_MS, FINALE_MS, ESCAPE_MS,
+} from '../../public/wb/wb-const.js';
 
 // ---- The values the spec gives (5.2, 5.3, 5.9, 5.10, 7.3, 7.5, 7.6) --------------------
 const SECOND = 1000;
@@ -96,6 +99,32 @@ const COUNT_MS = 5 * SECOND;        // 5.2: the player count at most every 5 s
 const SWEEP_MS = DAY_MS;            // 7.5: the retention sweep at boot and once a day
 const HANDLES_KEPT_MS = 30 * MINUTE;     // 5.9: the card's handles resolve for 30 minutes
 const RATES = Object.freeze({ drive: 10, aim: 4 });   // 5.9: drive at most 10 a second, aim 4
+// THE PER-SOCKET BUDGETS (S28; final review S-4), like push-prefs.js's: a
+// burst, then one more every refillMs. join and resume share one (each
+// builds and sends a whole snap, 33-50 KB), record has one (2-4 PostgREST
+// round trips) and carry one (a write). A normal client sends one join a
+// tap (app.js wbJoin, one at a time), one resume a reconnected socket, one
+// record each time the Service record opens or the data is exported, and
+// one carry a guest's sign-out. A frame past its budget is answered as one
+// that cannot be served is (busy limit, record null, carry key null), with
+// no database request and no snap.
+const BUDGETS = Object.freeze({
+  seat: Object.freeze({ burst: 3, refillMs: 2 * SECOND }),
+  record: Object.freeze({ burst: 5, refillMs: 2 * SECOND }),
+  carry: Object.freeze({ burst: 5, refillMs: 2 * SECOND }),
+});
+// A LIVE ROW PAST ITS WINDOW (S28; final review S-3). 5.5: a new arena opens
+// only in the event's first 10 minutes, and one opened at the last moment
+// runs its 3 s entrance, its 10:00 clock, a merge's 6 s pause and its end
+// (the final blow's replay and the finale, 7 s; an escape takes 3): "an
+// event lasts at most about 20 minutes". 5.3 gives a spawn an outage of 10
+// minutes (back within them the fight opens, later it is missed), and the
+// same 10 minutes cover the pauses a restart adds to a fight (5.10: the
+// clock does not run while it is down). So a row still live this long after
+// its start is over, however long its server was away, and is never resumed.
+const EVENT_LONGEST_MS = NEW_ARENA_WINDOW_MS + ENTRANCE_MS + CLOCK_MS + MERGE_MS + Math.max(REPLAY_MS + FINALE_MS, ESCAPE_MS);
+const OUTAGE_GRACE_MS = 10 * MINUTE;
+const LIVE_PASSED_MS = EVENT_LONGEST_MS + OUTAGE_GRACE_MS;
 const RESTART_CODE = 1012;          // shutdown()'s close in server.js: clients reconnect as after a restart
 const RESTART_WHY = 'server restarting';
 const PENDING_CAP = 65536;          // 5.10: pending holds 64 KB at most, measured as jsonb
@@ -169,6 +198,8 @@ function addDays(day, n) {
 }
 const identityOfRow = (r) => (r.user_id != null ? `u:${String(r.user_id).toLowerCase()}` : `r:${r.reservation_id}`);
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+// An identity a results row can hold, as event.js's isIdentity.
+const isIdentity = (v) => typeof v === 'string' && (/^u:./.test(v) || /^r:[1-9][0-9]*$/.test(v));
 
 export function createWorldBoss(deps = {}) {
   for (const f of ['now', 'report', 'randInt', 'identityOf', 'nameOf', 'squadOf', 'blockedBy', 'sockets']) {
@@ -265,6 +296,10 @@ export function createWorldBoss(deps = {}) {
   const reportedAt = new Map();      // kind -> when last reported (REPORT_EVERY_MS)
   const roles = new WeakMap();       // socket -> the role its last state frame was built for
   const rates = new WeakMap();       // socket -> {drive: [times], aim: [times]}
+  const budgets = new WeakMap();     // socket -> {seat, record, carry: {tokens, at}} (BUDGETS)
+  // A spawn the schedule called while this process ran or was recovering
+  // another event, {row, at}: it goes once that one is over (onSecond).
+  let deferredSpawn = null;
   // The developers' test events (5.11), each {ev, owner (the identity that
   // started it), nextTickAt, nextFullAt, stepFailed}, kept until they are
   // over; stepped on a beat of their own (testBeat) while there are any.
@@ -398,6 +433,20 @@ export function createWorldBoss(deps = {}) {
     list.push(t);
     return true;
   }
+  // The per-socket budgets (BUDGETS): true when the frame may be served,
+  // and then it is spent.
+  function spend(ws, kind, t) {
+    const B = BUDGETS[kind];
+    let all = budgets.get(ws);
+    if (!all) { all = {}; budgets.set(ws, all); }
+    let s = all[kind];
+    if (!s) { s = { tokens: B.burst, at: t }; all[kind] = s; }
+    s.tokens = Math.min(B.burst, s.tokens + Math.max(0, t - s.at) / B.refillMs);
+    s.at = t;
+    if (s.tokens < 1) return false;
+    s.tokens -= 1;
+    return true;
+  }
 
   function reportOnce(kind, err) {
     const t = now();
@@ -431,7 +480,9 @@ export function createWorldBoss(deps = {}) {
     stops.push(timers.every(SCHEDULE_MS, onSecond));
     stops.push(timers.every(POLL_MS, () => poll(false)));
     stops.push(timers.every(SWEEP_MS, sweep));
-    sweep();
+    // The sweep first, so that the first poll reads the rows as it leaves
+    // them (final review S-3).
+    await sweep();
     if (testSpawnAt !== null) await forceTestSpawn();
     await tickSchedule();
     await poll(true);
@@ -456,11 +507,16 @@ export function createWorldBoss(deps = {}) {
     tickSchedule();
     pump();
     if (lastEvent && now() > lastEvent.until) lastEvent = null;
+    if (deferredSpawn && !held && !recovering && !stopped) {
+      const d = deferredSpawn;
+      deferredSpawn = null;
+      spawn(d.row, Math.max(d.at, now()));
+    }
   }
   // 7.5: no row keeps a snapshot unless it is live and fresh, or pending
-  // results for more than 24 hours.
+  // results for more than 24 hours. Never rejects: a failure is reported.
   function sweep() {
-    persist.sweep().catch((e) => reportOnce('worldBossSweep', e));
+    return persist.sweep().catch((e) => reportOnce('worldBossSweep', e));
   }
 
   // ---- The spawn (5.3, 7.3) ----------------------------------------------------------------
@@ -468,9 +524,14 @@ export function createWorldBoss(deps = {}) {
   // scheduled. The row goes live; of two processes only one makes it live,
   // and the lease (taken from nobody) says which runs the fight. A request
   // that fails is made again every 5 s while the row may still spawn: the
-  // schedule does not call twice.
+  // schedule does not call twice. So a spawn that comes while this process
+  // runs or is recovering another event (a developer's move across
+  // midnight, a restart in the minute before a spawn) is never dropped
+  // (final review S-3): it waits, and goes the moment that one is over
+  // (onSecond), its fight opening then with its full clock.
   async function spawn(row, at) {
-    if (stopped || held || recovering) return;
+    if (stopped) return;
+    if (held || recovering) { deferredSpawn = { row, at }; return; }
     try {
       let seen = { owner_boot: null, snapshot_at: null };
       if (!await persist.setLive(row.id, at)) {
@@ -1120,10 +1181,53 @@ export function createWorldBoss(deps = {}) {
     }
     if (!await persist.takeLease(row.id, boot, { owner_boot: row.owner_boot, snapshot_at: row.snapshot_at })) return;
     elsewhere = null;
+    // Past its window (LIVE_PASSED_MS): its fight is over, and it is ended,
+    // never resumed or begun again (final review S-3).
+    if (pastWindow(row, t)) { endStale(row, now()); return; }
     // Never held by anyone (the process that made it live went before it
     // took the lease): nobody has fought it yet, so it begins now.
     if (row.owner_boot == null && row.snapshot == null) { begin(row, now()); return; }
     beginRecovery(row, now());
+  }
+  function pastWindow(row, t) {
+    const from = Number.isFinite(row.started_at) ? row.started_at : row.spawn_at;
+    return Number.isFinite(from) && t - from > LIVE_PASSED_MS;
+  }
+  // A live row past its window, whose lease this process has just taken. It
+  // is ended as a developer ends a live boss (5.11, Q12): cancelled, so no
+  // arena still fighting gives results or rewards and the day sets back
+  // nobody's streak (playedDays reads only ended and finishing days), while
+  // each joiner's day is folded. The arenas that had ended before keep their
+  // results (its pending). The joiners are its pending's, its results', and
+  // every seat and every player who left in its snapshot's arenas, read
+  // before the cancel empties the snapshot.
+  function endStale(row, t) {
+    const p = isObject(row.pending) ? row.pending : null;
+    const rows = p && Array.isArray(p.results) ? p.results.filter(isObject) : [];
+    const joiners = new Set(p && Array.isArray(p.joiners) ? p.joiners.filter(isIdentity) : []);
+    for (const x of rows) joiners.add(identityOfRow(x));
+    const arenas = isObject(row.snapshot) && Array.isArray(row.snapshot.arenas) ? row.snapshot.arenas : [];
+    for (const a of arenas) {
+      if (!isObject(a)) continue;
+      for (const list of [a.seats, a.left]) if (Array.isArray(list)) for (const x of list) if (isObject(x) && isIdentity(x.id)) joiners.add(x.id);
+    }
+    report('worldBossStale', new Error(`event ${row.id}: still live past its window, so it was cancelled, not resumed`));
+    enqueue({
+      evId: row.id, kind: 'finishing', firstAt: t,
+      run: async () => {
+        if (!await persist.setState(row.id, 'cancelled')) report('worldBossStale', new Error(`event ${row.id}: the row could not be cancelled (it is no longer live)`));
+      },
+    });
+    const byArena = new Map();
+    for (const x of rows) {
+      if (!byArena.has(x.arena)) byArena.set(x.arena, []);
+      byArena.get(x.arena).push(x);
+    }
+    for (const [arena, list] of byArena) enqueue({ evId: row.id, kind: 'results', arena, firstAt: t, run: async () => { await persist.insertResults(list); } });
+    finishWrites({
+      id: row.id, day: row.day, rows, joiners: [...joiners], cancelled: true, firstAt: t,
+      heldIds: new Set(p && Array.isArray(p.held) ? p.held.filter(isIdentity) : []),
+    });
   }
   // 5.10: the fight resumes 60 s after the takeover (not after boot), so a
   // process that booted earlier and takes over later still gives everyone
@@ -1505,12 +1609,24 @@ export function createWorldBoss(deps = {}) {
 
   // ---- What server.js calls ------------------------------------------------------------------
   return Object.freeze({
-    // Boot: off and unconfigured run nothing; otherwise the probe, and the
-    // module comes on as soon as it says ok (at once, or within a minute of
-    // the migration).
+    // Boot: unconfigured runs nothing, and off only the retention sweep;
+    // otherwise the probe, and the module comes on as soon as it says ok
+    // (at once, or within a minute of the migration).
     async start() {
       if (started) return;
       started = true;
+      // 7.5 WHILE OFF (final review S-2): WORLD_BOSS=off is the kill switch,
+      // and a row it leaves live must still give up its player data within
+      // 24 hours. So with a database the sweep runs, at boot and once a day,
+      // and nothing else does: no probe, no schedule, no alert, no event. A
+      // sweep that fails (the migration not applied, the database away) is
+      // reported, and is otherwise nothing.
+      if (mode === 'off' && typeof deps.rest === 'function') {
+        persist = createPersist({ rest: deps.rest, now, report: (kind, e) => report(kind, e) });
+        stops.push(timers.every(SWEEP_MS, sweep));
+        await sweep();
+        return;
+      }
       if (mode !== 'migration_missing') return;
       persist = createPersist({ rest: deps.rest, now, report: (kind, e) => report(kind, e) });
       if (typeof deps.sendToDevice === 'function') alerts = createAlerts({ rest: deps.rest, sendToDevice: deps.sendToDevice, now, report: (kind, e) => report(kind, e) });
@@ -1527,7 +1643,15 @@ export function createWorldBoss(deps = {}) {
       if (mode !== 'on') { out.one(ws, stateFrame({ on: false, next: null, live: null, now: t })); return; }
       const op = msg.op;
       if (op === 'ping') { notice(ws, { op: 'pong', c: Number.isFinite(msg.c) ? msg.c : null, now: t }); return; }
-      if (op === 'join' || op === 'resume') { joinOrResume(ws, msg, t); return; }
+      // The budgets (BUDGETS). A socket with no identity yet is answered noid
+      // (or the state) with no snap and no request, so only an identity's
+      // join or resume spends: a first join that has its name claimed first
+      // is two frames, and the first costs nothing.
+      if (op === 'join' || op === 'resume') {
+        if (deps.identityOf(ws) != null && !spend(ws, 'seat', t)) { notice(ws, { op: 'busy', why: 'limit' }); return; }
+        joinOrResume(ws, msg, t);
+        return;
+      }
       if (op === 'leave') {
         if (recovering) recovering.waiting.delete(ws);
         if (held && !held.over) held.ev.leave(ws, 'leave', t);
@@ -1544,8 +1668,16 @@ export function createWorldBoss(deps = {}) {
         else if (op === 'fire' && (recovering || elsewhere)) notice(ws, { op: 'busy', why: 'recovering' });
         return;
       }
-      if (op === 'record') { sendRecord(ws).catch((e) => report('worldBossRecord', e)); return; }
-      if (op === 'carry') { sendCarry(ws).catch((e) => report('worldBossCarry', e)); return; }
+      if (op === 'record') {
+        if (!spend(ws, 'record', t)) { notice(ws, { op: 'record', rec: null }); return; }
+        sendRecord(ws).catch((e) => report('worldBossRecord', e));
+        return;
+      }
+      if (op === 'carry') {
+        if (!spend(ws, 'carry', t)) { notice(ws, { op: 'carry', key: null }); return; }
+        sendCarry(ws).catch((e) => report('worldBossCarry', e));
+        return;
+      }
       // The Developer menu (5.11): dev.js checks who asks, on every frame.
       if (op === 'dev') dev.handle(ws, msg);
     },

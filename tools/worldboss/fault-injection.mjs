@@ -379,6 +379,23 @@ const MUTATIONS = [
   { id: 'new-arena-window-edge', guard: 'the 10-minute window for new arenas: closed at spawn + 600,000 ms', file: E, suite: 'wb_fight',
     find: 'const mayOpen = (now2) => !test && arenas.length < ARENAS_MAX && now2 < windowEndsAt();',
     replace: 'const mayOpen = (now2) => !test && arenas.length < ARENAS_MAX && now2 <= windowEndsAt();' },
+
+  // The final review's fix round (S28: S-2, S-3, S-4).
+  { id: 'off-sweep', guard: 'the retention sweep under WORLD_BOSS=off (7.5)', file: IX, suite: 'wb_recovery',
+    find: "      if (mode === 'off' && typeof deps.rest === 'function') {",
+    replace: "      if (false) {" },
+  { id: 'stale-live-row', guard: 'a live row past its window is ended, never resumed', file: IX, suite: 'wb_recovery',
+    find: '    if (pastWindow(row, t)) { endStale(row, now()); return; }',
+    replace: '    if (false) { endStale(row, now()); return; }' },
+  { id: 'sweep-before-poll', guard: 'the boot sweep is awaited before the first poll', file: IX, suite: 'wb_recovery',
+    find: '    await sweep();' + NL + '    if (testSpawnAt !== null) await forceTestSpawn();',
+    replace: '    sweep();' + NL + '    if (testSpawnAt !== null) await forceTestSpawn();' },
+  { id: 'spawn-deferred', guard: 'a spawn during another event waits, never dropped', file: IX, suite: 'wb_recovery',
+    find: '    if (held || recovering) { deferredSpawn = { row, at }; return; }',
+    replace: '    if (held || recovering) return;' },
+  { id: 'socket-budgets', guard: 'the per-socket budgets for join/resume, record and carry', file: IX, suite: 'wb_recovery',
+    find: '    if (s.tokens < 1) return false;' + NL + '    s.tokens -= 1;',
+    replace: '    s.tokens -= 1;' },
 ];
 
 // ---- Helpers ---------------------------------------------------------------------------

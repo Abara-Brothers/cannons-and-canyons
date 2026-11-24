@@ -713,8 +713,8 @@ const sideOf = (ws) => lastOf(ws, 'snap').you.side;
 // settle before the next fires; it leaves the clock ms on. kill(p) is a
 // crash: the process's timers stop and its sockets close, with nothing
 // written.
-function rworld({ migrated = true } = {}) {
-  const clock = makeClock();
+function rworld({ migrated = true, t0 } = {}) {
+  const clock = makeClock(t0);
   const fake = createFakeRest({ migrated, now: clock.now });
   const W = { clock, fake, reports: [], timers: [], seq: 0 };
   W.timersOf = (owner) => {
@@ -761,7 +761,7 @@ function rworld({ migrated = true } = {}) {
 // sock(identity, name, {caps}) is a socket that has said hello (the runtime
 // is told of every one; it must send World Boss frames only to wb1 ones);
 // player(n) is the account u:NN's socket, the account made in auth.users.
-async function rproc(W, { boot = BOOT_A, env = {}, tuning = TUNING } = {}) {
+async function rproc(W, { boot = BOOT_A, env = {}, tuning = TUNING, noRest = false } = {}) {
   const { createWorldBoss } = await import(INDEX);
   const p = { boot, socks: [], who: new Map(), names: new Map(), caps: [], calls: [], fail: null, gate: null, draw: 7, dead: false };
   const rest = async (method, path, body, prefer) => {
@@ -771,7 +771,7 @@ async function rproc(W, { boot = BOOT_A, env = {}, tuning = TUNING } = {}) {
     return W.fake.rest(method, path, body, prefer);
   };
   p.wb = createWorldBoss({
-    now: W.clock.now, rest, sendToDevice: async () => 'ok',
+    now: W.clock.now, rest: noRest ? null : rest, sendToDevice: async () => 'ok',
     report: (kind, err) => W.reports.push([kind, (err && err.message) || String(err), boot]),
     randInt: (n) => { p.draw = (p.draw * 48271) % 2147483647; return p.draw % n; },
     timers: W.timersOf(p),
@@ -852,6 +852,15 @@ function takenAt(p) {
   const c = p.calls.find((x) => x.method === 'PATCH' && /owner_boot=(is\.null|eq\.)/.test(x.path) && x.body && x.body.owner_boot === p.boot);
   return c ? Date.parse(c.body.snapshot_at) : null;
 }
+// The retention sweep's three updates (persist.sweep, 7.5), in its order:
+// 0 the snapshots of rows not live, 1 the snapshots more than 24 h old, 2 the
+// results pending more than 24 h. Any other request is -1.
+const SWEEP_PATHS = [
+  /^\/world_boss_events\?state=neq\.live&snapshot=not\.is\.null&select=id$/,
+  /^\/world_boss_events\?snapshot_at=lt\.[^&]+&snapshot=not\.is\.null&select=id$/,
+  /^\/world_boss_events\?pending_at=lt\.[^&]+&pending=not\.is\.null&select=id$/,
+];
+const sweepStep = (c) => (c.method === 'PATCH' ? SWEEP_PATHS.findIndex((re) => re.test(c.path)) : -1);
 
 t.case('off: every wb frame answered with state on false', async () => {
   const W = rworld();
@@ -869,13 +878,69 @@ t.case('off: every wb frame answered with state on false', async () => {
   p.send(old, JOIN);
   eq(old.got, [], 'a socket that did not declare wb1 is sent nothing at all');
   await W.run(10 * MIN);
-  eq(W.fake.calls.length, 0, 'no probe, no schedule and no write: not one database request');
-  eq(W.live(p).length, 0, 'and no timer runs');
+  // S28 (final review S-2): the kill switch still keeps 7.5's promise. The
+  // retention sweep runs at boot and once a day, and it is the only thing
+  // that runs: no probe, no schedule, no alert, no event.
+  eq(W.fake.calls.map((c) => [c.method, sweepStep(c)]), [['PATCH', 0], ['PATCH', 1], ['PATCH', 2]],
+    'the retention sweep at boot (its three updates), and not one other database request: no probe, no schedule, no write');
+  eq(W.live(p).length, 1, 'and one timer runs, the daily sweep\'s');
   const h = p.wb.health();
-  eq([h.state, h.nextSpawnAt, h.freeze, h.players, h.level, p.wb.verdict()], ['off', null, false, 0, undefined, 'unchecked'], '/health says off, and nothing was asked of the database');
+  eq([h.state, h.nextSpawnAt, h.freeze, h.players, h.level, p.wb.verdict()], ['off', null, false, 0, undefined, 'unchecked'], '/health says off, and the probe was never asked');
   ws.got.length = 0;
   p.wb.onAuth(ws);
   eq(ws.got, [], 'a sign-in changes nothing while it is off');
+  await W.run(24 * H);
+  eq(W.fake.calls.map((c) => [c.method, sweepStep(c)]), [0, 1, 2, 0, 1, 2].map((k) => ['PATCH', k]), 'a day later the sweep again, and still nothing else');
+  eq(W.reports, [], 'nothing reported');
+});
+
+t.case('off: the sweep empties a row left live, and a missing table is reported once and is nothing more', async () => {
+  const W = rworld();
+  for (const n of [1, 2]) user(W, n);
+  const t0 = W.clock.now();
+  const at = (ms) => new Date(ms).toISOString();
+  // The kill switch flipped during an event 25 hours ago: the row is still
+  // live, holding the last snapshot (callsigns, totals) and an arena's
+  // results not yet saved.
+  const made = await W.fake.rest('POST', '/world_boss_events?select=*', {
+    day: brisbaneDay(t0 - 25 * H), spawn_at: at(t0 - 25 * H), level: 2, state: 'live', started_at: at(t0 - 25 * H),
+    owner_boot: BOOT_B, snapshot: { v: 1, arenas: [{ idx: 1, seats: [{ id: ID(1), name: 'Tank 01' }], left: [] }] }, snapshot_at: at(t0 - 25 * H + 5 * MIN),
+  }, 'return=representation');
+  ok(made.ok, 'seeded the row left live');
+  if (!made.ok) return;
+  const id = made.data[0].id;
+  const set = await W.fake.rest('PATCH', `/world_boss_events?id=eq.${id}`, {
+    pending: { v: 1, results: [result(id, 1, ID(2))], joiners: [ID(2)], cancelled: false }, pending_at: at(t0 - 25 * H + 4 * MIN),
+  });
+  ok(set.ok, 'with results pending');
+  const seeded = W.fake.calls.length;
+  const p = await rproc(W, { env: { WORLD_BOSS: 'off' } });
+  await W.run(MIN);
+  eq(W.fake.calls.slice(seeded).map((c) => [c.method, sweepStep(c)]), [['PATCH', 0], ['PATCH', 1], ['PATCH', 2]], 'the process asks the sweep\'s three updates and nothing else');
+  const row = await rowOf(W, id);
+  eq([row.state, row.snapshot, row.pending, row.owner_boot], ['live', null, null, BOOT_B], 'while off, the boot sweep empties its snapshot and its pending, and changes nothing else');
+  eq(W.reports.map((r) => r[0]), ['worldBossPending'], 'the dropped results are reported, as when on');
+  eq(p.wb.health().state, 'off', 'and it stays off');
+
+  // No tables at all (the migration not applied while off): the sweep's
+  // failure is reported once, and that is all.
+  const M = rworld({ migrated: false });
+  const q = await rproc(M, { env: { WORLD_BOSS: 'off' } });
+  await M.run(10 * MIN);
+  eq(M.reports.map((r) => r[0]), ['worldBossSweep'], 'a missing table is reported once');
+  eq(M.fake.calls.map((c) => [c.method, sweepStep(c)]), [['PATCH', 0], ['PATCH', 1], ['PATCH', 2]], 'after the sweep\'s three tries, nothing else is asked');
+  eq([q.wb.health().state, q.wb.verdict()], ['off', 'unchecked'], 'still off, the probe never asked');
+});
+
+t.case('off or unconfigured with no database: not one timer, nothing asked', async () => {
+  for (const env of [{ WORLD_BOSS: 'off' }, {}]) {
+    const W = rworld();
+    const p = await rproc(W, { env, noRest: true });
+    await W.run(24 * H + MIN);
+    eq(W.fake.calls.length, 0, `${env.WORLD_BOSS || 'unconfigured'}: not one database request`);
+    eq(W.live(p).length, 0, `${env.WORLD_BOSS || 'unconfigured'}: and no timer runs`);
+    eq(p.wb.health().state, env.WORLD_BOSS === 'off' ? 'off' : 'unconfigured', `${env.WORLD_BOSS || 'unconfigured'}: /health says so`);
+  }
 });
 
 t.case('migration_missing, then on within 60 s with no restart', async () => {
@@ -1624,6 +1689,208 @@ t.case('a lost lease stops the fight and closes its fighters with 1012', async (
   eq(k.closed, [1012, 'server restarting'], 'a lease another process has taken meanwhile stops the fight');
 });
 
+// ---- S28 (final review S-3, S-4) ---------------------------------------------------
+t.case('a live row past its window is cancelled at boot, never resumed, and today\'s spawn opens (S-3)', async () => {
+  const W = rworld();
+  for (const n of [1, 2, 3]) user(W, n);
+  const t0 = W.clock.now();
+  const at = (ms) => new Date(ms).toISOString();
+  const yday = brisbaneDay(t0 - 24 * H);
+  // Yesterday's event, live when its server went away 20 hours ago (so the
+  // 24-hour sweep has not emptied it yet): two players in its arena 2, and
+  // arena 1 already ended, its results still pending.
+  const made = await W.fake.rest('POST', '/world_boss_events?select=*', {
+    day: yday, spawn_at: at(t0 - 20 * H - 6 * MIN), level: 1, state: 'live', started_at: at(t0 - 20 * H - 6 * MIN),
+    owner_boot: BOOT_C, snapshot_at: at(t0 - 20 * H),
+    snapshot: { v: 1, at: t0 - 20 * H, arenas: [{ idx: 1, seats: [], left: [] }, { idx: 2, seats: [{ id: ID(1), name: 'Tank 01' }], left: [{ id: ID(2), name: 'Tank 02' }] }] },
+  }, 'return=representation');
+  if (!ok(made.ok, 'seeded yesterday\'s live row')) return;
+  const Y = made.data[0];
+  await W.fake.rest('PATCH', `/world_boss_events?id=eq.${Y.id}`, {
+    pending: { v: 1, results: [result(Y.id, 1, ID(3), { level: 1 })], joiners: [ID(3)], cancelled: false, held: [] }, pending_at: at(t0 - 20 * H - MIN),
+  });
+  const D = await seedDays(W, { spawnIn: 10 * SEC });
+  const p = await rproc(W);
+  const k = p.calls.findIndex((c) => sweepStep(c) >= 0);
+  ok(k > 0 && p.calls.slice(0, k).every((c) => c.method === 'GET' && /[?&]limit=0/.test(c.path)), 'the probe first');
+  eq(p.calls.slice(k, k + 3).map(sweepStep), [0, 1, 2], 'then the retention sweep, all of it before the schedule\'s or the poll\'s first request');
+  ok(!['recovering', 'live'].includes(p.wb.health().state), `the process boots with yesterday's fight not recovered (${p.wb.health().state}: its writes)`);
+  const ws = p.player(4);
+  p.join(ws);
+  ok(!ws.got.some((f) => f.op === 'resumeIn' || f.op === 'snap'), 'a join before today\'s spawn is not told to wait for yesterday\'s fight');
+  await W.run(SEC);
+  const y = await rowOf(W, Y.id);
+  eq([y.state, y.snapshot, y.pending], ['cancelled', null, null], 'yesterday\'s row is cancelled, as a developer\'s end leaves one (5.11), and holds no player data');
+  ok(W.reports.some((r) => r[0] === 'worldBossStale' && r[1].includes(`event ${Y.id}`)), 'and that is reported');
+  eq(p.wb.health().state, 'scheduled', 'its writes done, the process waits for today\'s spawn');
+  eq(rowsOf(W, (r) => r.event_id === Y.id).map(holderOf), [ID(3)], 'the arena that had ended keeps its results; the one still fighting gives none');
+  const rec = (n) => W.fake.tables.world_boss_records.find((r) => r.user_id === UUID(n)) || null;
+  eq([1, 2, 3].map((n) => rec(n) && [Number(rec(n).last_event_id), rec(n).last_day, rec(n).joined]), [1, 2, 3].map(() => [Y.id, yday, 1]),
+    'every joiner\'s day is folded once (Q12): the seated, the one who left and the one whose arena ended');
+  await W.run(10 * SEC);
+  const d = await rowOf(W, D.id);
+  eq([d.state, d.owner_boot, d.started_at], ['live', p.boot, D.spawnAt], 'today\'s spawn opens on time');
+  p.join(ws);
+  const s = lastOf(ws, 'snap');
+  eq(s && s.ev, D.id, 'and a join is seated in today\'s event');
+});
+
+t.case('a spawn that falls in another event\'s recovery waits for it, opens once, and the freeze ends (S-3)', async () => {
+  // 23:50 in Brisbane: the day's boss spawns at 23:50:10, and the next day's
+  // (a developer's move: the 8-hour gap is only a warning) 10 minutes later.
+  const t0 = Date.parse('2026-11-02T13:50:00Z');
+  const W = rworld({ t0 });
+  const D = await seedDays(W, { spawnIn: 10 * SEC, level: 1, tomorrowIn: 10 * SEC + 10 * MIN });
+  const N = W.fake.tables.world_boss_events.find((r) => r.day === brisbaneDay(D.nextAt));
+  if (!ok(!!N && N.id !== D.id, 'the next day\'s row is there')) return;
+  const A = await rproc(W);
+  await W.run(10 * SEC);
+  eq((await rowOf(W, D.id)).owner_boot, A.boot, 'the first event is live, run by A');
+  // The restart, 30 s before the next spawn: A goes (SIGTERM) and B comes up,
+  // takes the first event over and waits out its minute.
+  await W.run(D.nextAt - 30 * SEC - W.clock.now());
+  await A.wb.shutdown();
+  W.kill(A);
+  const B = await rproc(W, { boot: BOOT_B });
+  eq(B.wb.health().state, 'recovering', 'B recovers the first event');
+  await W.run(31 * SEC);
+  eq((await rowOf(W, N.id)).state, 'scheduled', 'the next spawn passes while B is recovering, and waits: no second event beside it');
+  // The first resumes 60 s after the takeover with the 33 s it had left, and
+  // ends (its escape, 3 s); the next one opens then.
+  await W.run(69 * SEC);
+  const first = await rowOf(W, D.id);
+  ok(['finishing', 'ended'].includes(first.state), `the first event is over (${first.state})`);
+  const n = await rowOf(W, N.id);
+  eq([n.state, n.owner_boot], ['live', B.boot], 'the next event opens once the first is over');
+  ok(n.started_at > D.nextAt && n.started_at - first.ended_at <= 2 * SEC, `the moment the first ended, with its full clock (${n.started_at - D.nextAt} ms after its spawn time)`);
+  eq(B.calls.filter((c) => c.method === 'PATCH' && c.path.startsWith(`/world_boss_events?id=eq.${N.id}&state=eq.scheduled`) && c.body && c.body.state === 'live').length, 1, 'it is made live once');
+  const ws = B.player(1);
+  B.join(ws);
+  eq(lastOf(ws, 'snap') && lastOf(ws, 'snap').ev, N.id, 'a join is seated in it');
+  B.send(ws, { op: 'leave' });
+  eq(B.wb.health().freeze, true, 'the freeze holds while it is live');
+  await W.run(10 * MIN + 20 * SEC);
+  eq((await rowOf(W, N.id)).state, 'ended', 'it runs its fight and ends');
+  await W.run(31 * SEC);
+  eq(B.wb.health().freeze, false, '/health\'s freeze ends with it');
+});
+
+// The per-socket budgets (S28; final review S-4): join and resume share one
+// (a burst of 3, then one every 2 s), record and carry have one each (a burst
+// of 5, then one every 2 s). sixty(ws, msg) sends 60 frames in a second.
+async function sixty(W, p, ws, msg) {
+  for (let i = 0; i < 60; i++) {
+    p.send(ws, msg);
+    await W.run(16);
+  }
+}
+const dbOf = (p, from) => p.calls.slice(from).filter((c) => /^\/world_boss_(records|results)\b/.test(c.path));
+t.case('per-socket budgets: sixty join, resume, record and carry frames a second cost no more than the budget (S-4)', async () => {
+  const W = rworld();
+  for (const n of [1, 2, 3]) user(W, n);
+  await seedDays(W, { spawnIn: 10 * SEC });
+  const p = await rproc(W);
+  await W.run(10 * SEC);
+  eq(p.wb.health().state, 'live', 'the event is live');
+  const limited = (ws) => ofOp(ws, 'busy').filter((f) => f.why === 'limit').length;
+
+  // join, then resume: one budget.
+  const a = p.player(1);
+  await sixty(W, p, a, JOIN);
+  eq([ofOp(a, 'snap').length, limited(a)], [3, 57], 'sixty joins in a second: three snaps (the burst), and 57 answered busy limit');
+  await W.run(10 * SEC);
+  a.got.length = 0;
+  await sixty(W, p, a, { op: 'resume' });
+  eq([ofOp(a, 'snap').length, limited(a)], [3, 57], 'sixty resumes, after the budget refilled: three snaps, 57 busy limit');
+  a.got.length = 0;
+  await W.run(2 * SEC);
+  p.join(a);
+  eq(ofOp(a, 'snap').length, 1, 'and 2 s later one more');
+
+  // record: one alone first, to count what one costs.
+  const b = p.player(2);
+  let from = p.calls.length;
+  p.send(b, { op: 'record' });
+  await W.run(SEC);
+  const one = dbOf(p, from).length;
+  ok(one >= 1 && lastOf(b, 'record').rec !== null, `one record frame: ${one} database requests and the record`);
+  await W.run(20 * SEC);
+  b.got.length = 0;
+  from = p.calls.length;
+  await sixty(W, p, b, { op: 'record' });
+  await W.run(SEC);
+  const recs = ofOp(b, 'record');
+  eq([recs.length, recs.filter((f) => f.rec !== null).length], [60, 5], 'sixty record frames: every one answered, five with the record (the burst), the rest rec null');
+  eq(dbOf(p, from).length, 5 * one, `and 5 x ${one} database requests, not 60 x ${one}`);
+
+  // carry: a guest account's socket, with World Boss data to carry.
+  await putRecord(W, ID(3), { joined: 1 });
+  const g = p.player(3);
+  g.isGuest = true;
+  g.userId = UUID(3);
+  from = p.calls.length;
+  await sixty(W, p, g, { op: 'carry' });
+  await W.run(SEC);
+  const keys = ofOp(g, 'carry');
+  eq([keys.length, keys.filter((f) => typeof f.key === 'string').length], [60, 5], 'sixty carry frames: every one answered, five with a key, the rest key null');
+  const carries = dbOf(p, from).filter((c) => c.method === 'POST' && c.body && 'carry_hash' in c.body);
+  eq(carries.length, 5, 'and five carry writes');
+});
+
+t.case('per-socket budgets: a normal client is never refused (S-4)', async () => {
+  const W = rworld();
+  for (const n of [1, 2]) user(W, n);
+  await seedDays(W, { spawnIn: 10 * SEC });
+  const p = await rproc(W);
+  await W.run(10 * SEC);
+  const all = [];
+  // A first join from a socket with no name yet: noid, the name claimed, the
+  // join again (app.js wbJoinSend, twice).
+  const ws = p.sock(null, null);
+  all.push(ws);
+  p.join(ws);
+  eq(lastOf(ws, 'noid') && lastOf(ws, 'noid').op, 'noid', 'a socket with no name is answered noid');
+  p.who.set(ws, ID(1));
+  p.names.set(ws, named(1));
+  p.join(ws);
+  ok(!!lastOf(ws, 'snap'), 'and after the claim its join is seated');
+  // The Service record opened, then the data export, a second apart.
+  p.send(ws, { op: 'record' });
+  await W.run(SEC);
+  p.send(ws, { op: 'record' });
+  await W.run(SEC);
+  // Leaving and joining again, every 2 s for a minute (the load test's
+  // clients join once and again 3 s after their arena ends: far slower).
+  let seated = 0;
+  for (let i = 0; i < 30; i++) {
+    p.send(ws, { op: 'leave' });
+    const k = ws.got.length;
+    p.join(ws);
+    if (ws.got.slice(k).some((f) => f.op === 'snap')) seated++;
+    await W.run(2 * SEC);
+  }
+  eq(seated, 30, 'a leave and a join again every 2 s for a minute: seated every time');
+  // A reconnect: the new socket resumes (app.js, once a socket), and opens
+  // the Service record.
+  const again = p.player(1);
+  all.push(again);
+  p.send(again, { op: 'resume' });
+  ok(!!lastOf(again, 'snap'), 'a reconnected socket\'s resume is put back');
+  p.send(again, { op: 'record' });
+  await W.run(SEC);
+  // A guest signing out asks for its carry key, once.
+  await putRecord(W, ID(2), { joined: 1 });
+  const g = p.player(2);
+  g.isGuest = true;
+  g.userId = UUID(2);
+  all.push(g);
+  p.send(g, { op: 'carry' });
+  await W.run(SEC);
+  ok(typeof (lastOf(g, 'carry') || {}).key === 'string', 'a guest\'s carry gets its key');
+  eq(all.map((s) => ofOp(s, 'busy').filter((f) => f.why === 'limit').length).reduce((x, y) => x + y, 0), 0, 'no frame of a normal client is answered busy limit');
+  eq([...ofOp(ws, 'record'), ...ofOp(again, 'record')].map((f) => f.rec !== null), [true, true, true], 'and every record frame gets the record');
+});
+
 t.case('score card names a player who left before the restart', async () => {
   const W = rworld();
   const D = await seedDays(W, { spawnIn: 10 * SEC });
@@ -1809,9 +2076,12 @@ t.case('guest move: the reservation moves', async () => {
   await D.moved();
   eq(D.calls().length, 1, 'a later claim from the device calls no hook: its row is the account\'s');
   eq(W.reports.filter((x) => /worldBoss(Move|Record)/.test(x[0])), [], 'nothing was reported');
-  // Under the kill switch (WORLD_BOSS=off) nothing runs: the hook and a
-  // carry key move nothing, ask the database nothing and report nothing.
+  // Under the kill switch (WORLD_BOSS=off) nothing runs but the retention
+  // sweep (S28): the hook and a carry key move nothing, ask the database
+  // nothing and report nothing.
   const off = await rproc(W, { boot: BOOT_C, env: { WORLD_BOSS: 'off' } });
+  eq(off.calls.map(sweepStep), [0, 1, 2], 'while off, the boot\'s retention sweep is all it asks');
+  off.calls.length = 0;
   const g2 = await D.res.claim({ name: 'Idle Pike' });
   await putResults(W, [result(e1, 2, `r:${g2.row.id}`, { damage: 10 })]);
   await off.wb.onDeviceAccount(g2.row.id, UUID(41));
