@@ -5843,6 +5843,9 @@ document.addEventListener('cc:push', () => {
   if (on && wba.ring) { wba.ring = false; if (host && host.classList.contains('active') && current === 'home') wbtRing(); }
   if (host && host.classList.contains('active') && current === 'settings') render(current);
 });
+// The Turn on never came back (app.js wbAskStart, final review C-2): it said
+// so, and a later read-back that finds alerts on is not this tap's answer.
+document.addEventListener('cc:wbaskfailed', () => { wba.ring = false; });
 
 // ---- the sheet (spec 8.3 step 2): asked from the bell, or from the World
 // Boss alerts row while it is off. Turn on goes on to the system prompt

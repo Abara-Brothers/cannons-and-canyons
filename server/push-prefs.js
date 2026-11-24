@@ -133,10 +133,19 @@ export function createPushPrefs({ rest, columns, clearSeatCopies, now = Date.now
     if (typeof msg.nudges === 'boolean' && msg.nudges !== row.nudges) patch.nudges = msg.nudges;
     if (typeof msg.wb === 'boolean' && msg.wb !== row.wb_alerts) patch.wb_alerts = msg.wb;
     if (typeof msg.quiet === 'boolean' && msg.quiet !== row.quiet) patch.quiet = msg.quiet;
-    // A zone that cannot be used changes nothing: the one stored is still
-    // the best guess at the player's hours.
-    const tz = msg.tz === undefined ? null : pushTz(msg.tz);
-    if (tz && tz !== row.tz) patch.tz = tz;
+    // THE TIME ZONE IS KEPT ONLY WITH WORLD BOSS ALERTS (final review R-1):
+    // the privacy policy and the review notes say so, and only Quiet at night
+    // reads it. Turning them off clears it; a zone sent for a row without them
+    // is not stored. Turning them on again is a pushSub, which carries the zone.
+    const wbAfter = patch.wb_alerts !== undefined ? patch.wb_alerts : row.wb_alerts;
+    if (wbAfter !== true) {
+      if (patch.wb_alerts === false && row.tz != null) patch.tz = null;
+    } else {
+      // A zone that cannot be used changes nothing: the one stored is still
+      // the best guess at the player's hours.
+      const tz = msg.tz === undefined ? null : pushTz(msg.tz);
+      if (tz && tz !== row.tz) patch.tz = tz;
+    }
     if (!Object.keys(patch).length) return answer(row);
 
     const mine = `/push_subscriptions?endpoint=eq.${key}&user_id=eq.${encodeURIComponent(uid)}`;

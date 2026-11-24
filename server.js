@@ -721,16 +721,42 @@ setAuthSink(helloSink);
 // THE KINDS (design 8.1, 8.2). Since build 10 the engine hands over which
 // kinds this subscription turns on (the ones it acknowledged), the phone's
 // time zone and Quiet at night. With the build 10 columns there (wbColumns,
-// the column probe further down) the row stores them: nudges, wb_alerts, tz (pushTz's rule,
-// else null, which Quiet at night reads as Brisbane) and quiet (on unless the
-// frame says off: a new subscription starts with it on, 8.5). BEFORE THE
-// MIGRATION the body is exactly today's, because PostgREST refuses a body
-// naming a column it does not have and the opt-in would be lost; and a
-// subscription that does not turn nudges on writes no row at all (7.6): the
-// row it would write has no column to say "no nudges", so every turn nudge
-// would reach a device that only asked for World Boss alerts.
+// the column probe further down) the row stores them. BEFORE THE MIGRATION
+// the body is exactly today's, because PostgREST refuses a body naming a
+// column it does not have and the opt-in would be lost; and a subscription
+// that does not turn nudges on writes no row at all (7.6): the row it would
+// write has no column to say "no nudges", so every turn nudge would reach a
+// device that only asked for World Boss alerts.
+//
+// A pushSub ONLY EVER TURNS A KIND ON (final review X-1). Offs go through
+// pushPrefs alone (server/push-prefs.js): the engine hands a subscription over
+// only when it acknowledged a kind (room-engine.js, case 'pushSub'), and the
+// client sends only the kind the player is turning on. So the device's stored
+// row is read first, and when it is this account's the write is a merge:
+//   - nudges and wb_alerts: on if this opt-in turns them on OR the row has them
+//     on, so turning one kind on never turns the other off (an upsert of what
+//     the client sent used to: a client that had not read the row back yet sent
+//     the other kind as off, and Quiet at night as on);
+//   - quiet: the client's, when it sent one (it does only once it has read the
+//     row), else the row's; a new row starts with it on (8.5);
+//   - tz: pushTz's rule, kept ONLY while the row has World Boss alerts (final
+//     review R-1: the privacy policy and the review notes say the zone is kept
+//     with them, only for Quiet at night); a frame with no usable zone keeps
+//     the stored one. Otherwise null, which Quiet at night reads as Brisbane.
+// With no row, or another account's, every column is written as given, nudges
+// included: never left out, because the column's default is true (for the
+// build 9 rows), and a World Boss-only opt-in must never start turn nudges.
+// When the row cannot be read the opt-in is written as given too (it is not
+// lost), and the failure reported. A build 1-9 frame (no kinds) still means
+// what it always did: nudges on, and World Boss alerts as they are.
 setPushSubSink((ws, sub, token, opts) => {
-  (async () => {
+  // Web subscriptions carry a URL endpoint; native ones carry an FCM token
+  // under `sub.token` with `sub.platform` naming the OS. One row shape, one
+  // upsert — see the 8.57 migration for why endpoint holds both.
+  const native = !!sub && (sub.platform === 'android' || sub.platform === 'ios');
+  const endpoint = !sub ? null : native ? sub.token : sub.endpoint;
+  if (!endpoint) return;
+  pushSubInTurn(endpoint, async () => {
     if (!ws.userId && ws.authPending) await ws.authPending;
     if (!ws.userId && typeof token === 'string' && token) {
       helloSink(ws, token);
@@ -738,12 +764,6 @@ setPushSubSink((ws, sub, token, opts) => {
     }
     const id = ws.userId || await sbUserFromToken(token);
     if (!id || !SB_SECRET) return;
-    // Web subscriptions carry a URL endpoint; native ones carry an FCM token
-    // under `sub.token` with `sub.platform` naming the OS. One row shape, one
-    // upsert — see the 8.57 migration for why endpoint holds both.
-    const native = sub.platform === 'android' || sub.platform === 'ios';
-    const endpoint = native ? sub.token : sub.endpoint;
-    if (!endpoint) return;
     // A caller with no kinds is a build 1-9 opt-in: nudges, and nothing else.
     const kinds = opts && opts.kinds ? opts.kinds : { nudges: true, wb: false };
     const row = {
@@ -755,16 +775,55 @@ setPushSubSink((ws, sub, token, opts) => {
     };
     if (wbColumns === true) {
       if (kinds.nudges !== true && kinds.wb !== true) return;
-      row.nudges = kinds.nudges === true;
-      row.wb_alerts = kinds.wb === true;
-      row.tz = pushTz(opts && opts.tz);
-      row.quiet = !(opts && opts.quiet === false);
+      const was = await pushSubStored(endpoint, id);
+      row.nudges = kinds.nudges === true || (was !== null && was.nudges === true);
+      row.wb_alerts = kinds.wb === true || (was !== null && was.wb_alerts === true);
+      row.tz = row.wb_alerts ? pushTz(opts && opts.tz) || (was !== null ? pushTz(was.tz) : null) : null;
+      row.quiet = opts && typeof opts.quiet === 'boolean' ? opts.quiet : was === null || was.quiet !== false;
     } else if (kinds.nudges !== true) {
       return;
     }
     await sbAdmin('POST', '/push_subscriptions?on_conflict=endpoint', row, 'resolution=merge-duplicates,return=minimal');
-  })().catch(() => {});
+  });
 });
+
+// This account's stored row for the device, or null: no row, another
+// account's row (written as given, as a device that changed hands always
+// was), or a read that failed (reported).
+async function pushSubStored(endpoint, id) {
+  const read = await sbRest('GET', `/push_subscriptions?endpoint=eq.${encodeURIComponent(endpoint)}&select=user_id,nudges,wb_alerts,tz,quiet&limit=1`);
+  if (!read.ok || !Array.isArray(read.data)) {
+    reportOnce('pushSubRead', new Error(`a device's stored row could not be read (${read.status}${read.code ? ' ' + read.code : ''}), so its opt-in was written as given`));
+    return null;
+  }
+  const r = read.data[0];
+  return r && r.user_id === id ? r : null;
+}
+
+// ONE OPT-IN AT A TIME PER DEVICE (final review X-1). Each one reads the row
+// and writes it merged, so two near-simultaneous opt-ins on one device (Nudges
+// and World Boss alerts tapped together) must not both read the old row: the
+// later write would take the earlier one's kind off again. A promise chain
+// per endpoint, in this process (the one server process holds every socket),
+// dropped when its last opt-in is done.
+const pushSubTurns = new Map();
+function pushSubInTurn(endpoint, job) {
+  const turn = (pushSubTurns.get(endpoint) || Promise.resolve()).then(job).catch(() => {});
+  pushSubTurns.set(endpoint, turn);
+  turn.then(() => { if (pushSubTurns.get(endpoint) === turn) pushSubTurns.delete(endpoint); });
+}
+
+// A store fault that nobody is waiting on is reported, at most once every 10
+// minutes a kind (as the World Boss module's reportOnce does), so a database
+// that is down cannot fill error_reports from every opt-in.
+const REPORT_ONCE_MS = 10 * 60 * 1000;
+const reportedOnceAt = new Map();
+function reportOnce(kind, err) {
+  const t = Date.now();
+  if (reportedOnceAt.has(kind) && t - reportedOnceAt.get(kind) < REPORT_ONCE_MS) return;
+  reportedOnceAt.set(kind, t);
+  reportServerError(kind, err);
+}
 
 // THE pushPrefs FRAME (server/push-prefs.js): built here, beside the sink that
 // writes the rows it reads, from the same three things: the store (sbRest,

@@ -3586,7 +3586,7 @@ if (want('c19')) {
       removeAllListeners: async () => { __cap.calls.push('removeAllListeners'); live.clear(); },
       checkPermissions: async () => { __cap.calls.push('checkPermissions'); return { receive: __cap.perm }; },
       requestPermissions: async () => { __cap.calls.push('requestPermissions'); __cap.perm = __cap.answer; return { receive: __cap.answer }; },
-      register: async () => { __cap.calls.push('register'); setTimeout(() => (live.get('registration') || []).forEach((cb) => cb({ value: __cap.token })), 0); },
+      register: async () => { __cap.calls.push('register'); setTimeout(() => (live.get('registration') || []).forEach((cb) => cb({ value: __cap.token })), __cap.regDelay || 0); },
     };
     window.Capacitor = { getPlatform: () => 'android', isNativePlatform: () => true, Plugins: { PushNotifications: Push } };
   })();`;
@@ -3597,6 +3597,8 @@ if (want('c19')) {
   const OFF = 'World Boss alerts off.';
   const REFUSED = 'Notifications are off for this app. You can allow them in your phone\'s Settings.';
   const NEED = 'Alerts need the app or the installed web app on this device';
+  const NUDGES_ON = 'Nudges on: your turn, and squad invites from friends.';
+  const FAILED = 'Could not turn on World Boss alerts here.';
   const WB_ROW = ['wbAlerts', 'World Boss alerts', '5 minutes before each World Boss, and when one turns MEGA'];
   const QUIET_ROW = ['wbQuiet', 'Quiet at night (22:00-08:00)', 'No World Boss alerts from 22:00 to 08:00 your time'];
   const NUDGES_ROW = ['notify', 'Nudges', 'Your turn, and squad invites from friends'];
@@ -3660,9 +3662,11 @@ if (want('c19')) {
       await askOn();
       const f = await waitSent('pushSub', 'Turn on');
       assert.equal(await cdp.ev('window.__perm.asks'), 1);
-      assert.deepEqual(f.kinds, { nudges: false, wb: true });
+      // Only the kind turned on (final review X-1): the server keeps the other
+      // as the stored row has it, and Quiet at night too until the row is read.
+      assert.deepEqual(f.kinds, { wb: true });
       assert.equal(f.tz, TZ);
-      assert.equal(f.quiet, true);
+      assert.equal('quiet' in f, false, 'a Turn on before the read-back sent Quiet at night');
       assert.equal(f.sub.endpoint, ENDPOINT);
       assert.equal(await cdp.ev('window.__push.made'), 1, 'no subscription was made');
       assert.deepEqual(await bell(), { on: false, pressed: 'false' }, 'the bell filled before the server took it');
@@ -3804,9 +3808,12 @@ if (want('c19')) {
       await clearTx();
       await click('#bay [data-toggle=notify]');
       const f = await waitSent('pushSub', 'Nudges before the migration');
-      assert.deepEqual(f.kinds, { nudges: true, wb: false });
+      assert.deepEqual(f.kinds, { nudges: true });
+      assert.equal('tz' in f || 'quiet' in f, false, 'a Nudges opt-in sent the time zone or, unread, Quiet at night');
       assert.deepEqual(await sent('pushPrefs'), [], 'a Nudges tap tried to turn them off before the migration');
+      const t0 = await cdp.ev('window.__toasts.length');
       await inject(cdp, [{ type: 'pushOk' }, { type: 'pushPrefs', row: false, nudges: false, wb: false, quiet: true, tz: null }]);
+      assert.deepEqual(await cdp.ev(`window.__toasts.slice(${t0})`), [NUDGES_ON], 'a Nudges opt-in\'s pushOk did not say Nudges on');
       assert.deepEqual(await row('notify'), [...NUDGES_ROW, false, false]);
     });
 
@@ -3818,8 +3825,8 @@ if (want('c19')) {
         await clearTx();
         await askOn();
         const f = await waitSent('pushSub', 'Turn on, nudges ' + nudges);
-        assert.deepEqual(f.kinds, { nudges, wb: true });
-        // An existing row keeps its Quiet at night.
+        assert.deepEqual(f.kinds, { wb: true }, 'a World Boss opt-in named nudges');
+        // A row that has been read back: its Quiet at night goes with it.
         assert.equal(f.quiet, false);
         await inject(cdp, [{ type: 'wbPushOk' }, ROW({ nudges, wb: true, quiet: false })]);
       }
@@ -3830,7 +3837,8 @@ if (want('c19')) {
         await clearTx();
         await click('#bay [data-toggle=notify]');
         const f = await waitSent('pushSub', 'Nudges on, World Boss alerts ' + wb);
-        assert.deepEqual(f.kinds, { nudges: true, wb });
+        assert.deepEqual(f.kinds, { nudges: true }, 'a Nudges opt-in named World Boss alerts');
+        assert.equal('tz' in f, false, 'a Nudges opt-in sent the time zone (final review R-1)');
         await inject(cdp, [{ type: 'pushOk' }]);
       }
     });
@@ -3840,7 +3848,7 @@ if (want('c19')) {
       try {
         assert.equal(await cdp.ev('Intl.DateTimeFormat().resolvedOptions().timeZone'), 'Europe/London');
         await clearTx();
-        await inject(cdp, [ROW({ tz: 'Australia/Brisbane' })]);
+        await inject(cdp, [ROW({ wb: true, tz: 'Australia/Brisbane' })]);
         assert.deepEqual(await waitSent('pushPrefs', 'a reply in another zone'), { type: 'pushPrefs', endpoint: ENDPOINT, tz: 'Europe/London' });
         // Back to the front in the same zone: nothing more.
         await cdp.ev(`(document.dispatchEvent(new Event('visibilitychange')), true)`);
@@ -3850,12 +3858,93 @@ if (want('c19')) {
         await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
         await cdp.ev(`(document.dispatchEvent(new Event('visibilitychange')), true)`);
         assert.deepEqual(await waitSent('pushPrefs', 'the page back in a new zone', 2), { type: 'pushPrefs', endpoint: ENDPOINT, tz: 'Asia/Tokyo' });
-        await inject(cdp, [ROW({ tz: 'Asia/Tokyo' })]);
+        await inject(cdp, [ROW({ wb: true, tz: 'Asia/Tokyo' })]);
         await sleep(300);
         assert.equal((await sent('pushPrefs')).length, 2, 'the stored zone was sent again');
+        // A row without World Boss alerts keeps no zone (final review R-1), so
+        // none is sent for it: not on the answer, not back at the front.
+        await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Chicago' });
+        await inject(cdp, [ROW({ nudges: true, wb: false, tz: null })]);
+        await cdp.ev(`(document.dispatchEvent(new Event('visibilitychange')), true)`);
+        await sleep(400);
+        assert.equal((await sent('pushPrefs')).length, 2, 'a nudges-only row was sent the phone\'s zone');
       } finally {
         await cdp.send('Emulation.setTimezoneOverride', { timezoneId: '' });
       }
+    });
+
+    await t('c19 a lost launch read-back is asked again (final review X-1)', async () => {
+      await cdp.ev('(pushReadSent = false, pushReadWs = null, true)');
+      await clearTx();
+      // Not sent: the socket is not open when the World Boss state comes.
+      await cdp.ev('(window.__wsOpen = S.ws, S.ws = { readyState: 3, send() {} }, true)');
+      await inject(cdp, [STATE()]);
+      await sleep(300);
+      await cdp.ev('(S.ws = window.__wsOpen, true)');
+      assert.deepEqual(await sent('pushPrefs'), [], 'a read went out on a socket that was not open');
+      await inject(cdp, [STATE()]);
+      assert.deepEqual(await waitSent('pushPrefs', 'the next state, on an open socket'), { type: 'pushPrefs', endpoint: ENDPOINT });
+      // Sent, then its socket closed before the answer: the new socket's state asks again.
+      await cdp.ev('(S.ws = { readyState: 1, send(s) { window.__tx.push(JSON.parse(s)); } }, true)');
+      await inject(cdp, [STATE()]);
+      assert.deepEqual(await waitSent('pushPrefs', 'the state on a new socket', 2), { type: 'pushPrefs', endpoint: ENDPOINT });
+      // Answered: never again.
+      await inject(cdp, [ROW({ nudges: true, wb: false })]);
+      await inject(cdp, [STATE()]);
+      await sleep(300);
+      assert.equal((await sent('pushPrefs')).length, 2, 'an answered read-back was asked again');
+    });
+
+    await t('c19 a World Boss Turn on never says Nudges on, and says when it is not answered (final review C-2)', async () => {
+      const swing = () => cdp.ev(`document.querySelector(${JSON.stringify(TIMER + ' .bell .bsw')}).getAttribute('transform')`);
+      const toastsFrom = async (n) => cdp.ev(`window.__toasts.slice(${n})`);
+      await cdp.ev(`(window.__perm.now = 'granted', true)`);
+      await inject(cdp, [ROW({ nudges: true, wb: false })]);
+      await home();
+      await clearTx();
+      const t0 = await cdp.ev('window.__toasts.length');
+      await askOn();
+      await waitSent('pushSub', 'Turn on');
+      // A pushOk while it waits (as an engine that took nudges with it would
+      // answer): no Nudges consent line, only the World Boss one.
+      await inject(cdp, [{ type: 'pushOk' }, { type: 'wbPushOk' }]);
+      await waitToast(ON);
+      assert.deepEqual(await toastsFrom(t0), [ON], 'a World Boss Turn on said Nudges on');
+      await sleep(1100);   // that Turn on's ring, over
+      // With a Nudges opt-in of this page waiting too, its pushOk is that one's: said.
+      const t1 = await cdp.ev('window.__toasts.length');
+      await cdp.ev('(wbAsking = true, nudgesAsking = true, true)');
+      await inject(cdp, [{ type: 'pushOk' }]);
+      await cdp.ev('(wbAsking = false, true)');
+      assert.deepEqual(await toastsFrom(t1), [NUDGES_ON], 'a Nudges opt-in\'s pushOk was not said beside a World Boss Turn on');
+      // Never answered: after 15 s the failure line, the wait over, the ring off.
+      await inject(cdp, [ROW({ nudges: true, wb: false })]);
+      await home();
+      await cdp.ev(`(() => { const real = window.setTimeout; window.__realSetTimeout = real; window.__askTimers = [];
+        window.setTimeout = function (fn, ms, ...a) { if (ms === 15000) { window.__askTimers.push(fn); return 0; } return real.call(window, fn, ms, ...a); }; return true; })()`);
+      let t2;
+      try {
+        await clearTx();
+        t2 = await cdp.ev('window.__toasts.length');
+        await askOn();
+        await waitSent('pushSub', 'Turn on, never answered');
+        assert.equal(await cdp.ev('window.__askTimers.length'), 1, 'the Turn on set no 15 s wait');
+      } finally { await cdp.ev('(window.setTimeout = window.__realSetTimeout, true)'); }
+      assert.deepEqual(await toastsFrom(t2), [], 'something was said before the wait was over');
+      await cdp.ev('(window.__askTimers[0](), true)');
+      await waitToast(FAILED);
+      assert.deepEqual(await toastsFrom(t2), [FAILED]);
+      assert.equal(await cdp.ev('wbAsking'), false, 'still waiting for a wbPushOk');
+      // A later read-back that finds alerts on fills the bell without ringing it.
+      assert.equal(await swing(), null, 'the bell was still swinging from the first Turn on');
+      await inject(cdp, [ROW({ nudges: true, wb: true })]);
+      assert.deepEqual(await bell(), { on: true, pressed: 'true' });
+      for (let i = 0; i < 6; i++) { assert.equal(await swing(), null, 'the bell rang for a read-back after a Turn on that failed'); await sleep(60); }
+      // And a late wbPushOk is not this tap's answer: nothing said.
+      const t3 = await cdp.ev('window.__toasts.length');
+      await inject(cdp, [{ type: 'wbPushOk' }]);
+      await sleep(200);
+      assert.deepEqual(await toastsFrom(t3), [], 'a late wbPushOk was said');
     });
 
     await t('c19 the app asks its push plugin, and reads back with its token', async () => {
@@ -3880,12 +3969,35 @@ if (want('c19')) {
       await cdp.ev(`(window.__cap.perm = 'prompt', window.__cap.answer = 'granted', true)`);
       await askOn();
       const f = await waitSent('pushSub', 'the app turned on');
-      assert.deepEqual([f.sub, f.kinds, f.tz, f.quiet], [{ platform: 'android', token: 'c19-native-token' }, { nudges: false, wb: true }, TZ, true]);
+      assert.deepEqual([f.sub, f.kinds, f.tz, 'quiet' in f], [{ platform: 'android', token: 'c19-native-token' }, { wb: true }, TZ, false]);
       // One tap listener, after every register().
       assert.equal((await cdp.ev('window.__cap.calls')).filter((c) => c === 'addListener:pushNotificationActionPerformed').length >= 1, true);
       await inject(cdp, [{ type: 'wbPushOk' }]);
       await waitToast(ON);
       assert.deepEqual(await bell(), { on: true, pressed: 'true' });
+    });
+
+    await t('c19 the app\'s read-back and a Nudges opt-in share one registration (final review X-2)', async () => {
+      // The token comes 300 ms after register(), and the Nudges tap lands
+      // while the read-back waits for it.
+      await cdp.ev(`(pushKeyHeld = null, window.__cap.perm = 'granted', window.__cap.regDelay = 300, true)`);
+      await clearTx();
+      const c0 = (await cdp.ev('window.__cap.calls')).length;
+      try {
+        await cdp.ev('(pushRead(), true)');
+        await sleep(60);
+        await cdp.ev('(enableNativePings(), true)');
+        assert.deepEqual(await waitSent('pushPrefs', 'the read-back beside a Nudges opt-in'), { type: 'pushPrefs', token: 'c19-native-token' });
+        const f = await waitSent('pushSub', 'the Nudges opt-in beside a read-back');
+        assert.deepEqual([f.sub, f.kinds], [{ platform: 'android', token: 'c19-native-token' }, { nudges: true }]);
+        await sleep(500);
+        assert.equal((await sent('pushSub')).length, 1, 'one Nudges tap sent more than one pushSub');
+        const calls = (await cdp.ev('window.__cap.calls')).slice(c0);
+        assert.deepEqual(['removeAllListeners', 'register'].map((k) => calls.filter((c) => c === k).length), [1, 1], 'the two did not share one registration: ' + JSON.stringify(calls));
+        assert.equal(calls.filter((c) => c === 'addListener:pushNotificationActionPerformed').length, 1, 'the tap listener was not put back exactly once');
+      } finally { await cdp.ev('(window.__cap.regDelay = 0, true)'); }
+      await inject(cdp, [{ type: 'pushOk' }, ROW({ nudges: true, wb: true })]);
+      await waitToast(NUDGES_ON);
     });
 
     await t('c19 Bay controls still fits with every new row', async () => {

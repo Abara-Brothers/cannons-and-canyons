@@ -108,7 +108,12 @@ let tlsOpts = null;
 }
 
 // ---- what every mock saw ----------------------------------------------------
-const hits = { web: [], fcm: [], apns: [] };
+const hits = { web: [], fcm: [], apns: [], reports: [] };
+// The after world's reads of a device's row whose ANSWER is held back (the
+// read itself is answered from the table as it is when it arrives): two
+// opt-ins on one device that are not taken in turn both read the old row.
+const HOLD_READS = [];
+const HOLD_MS = 400;
 const webHits = (name) => hits.web.filter((h) => h.path === `/inbox/${name}`);
 const fcmHits = (token) => hits.fcm.filter((h) => h.message && h.message.token === token);
 const apnsHits = (token) => hits.apns.filter((h) => h.token === token);
@@ -165,8 +170,14 @@ function worldMock(fake) {
         let body;
         try { body = raw ? JSON.parse(raw) : undefined; } catch { return json({ code: 'PGRST102', message: 'bad json' }, 400); }
         const r = await fake.rest(req.method, req.url.slice('/rest/v1'.length), body, req.headers.prefer);
+        if (req.method === 'GET' && HOLD_READS.some((re) => re.test(req.url))) await settle(HOLD_MS);
         res.writeHead(r.status || 500, { 'Content-Type': 'application/json' });
         return res.end(r.data == null ? '' : JSON.stringify(r.data));
+      }
+      // The server's own fault reports (reportServerError), kept to be read.
+      if (u.pathname === '/rest/v1/error_reports' && req.method === 'POST') {
+        try { hits.reports.push(JSON.parse(raw)); } catch {}
+        res.writeHead(201); return res.end();
       }
       if (u.pathname === '/rest/v1/profiles') {
         const q = u.searchParams.get('id') || '';
@@ -638,7 +649,10 @@ t.case('both off deletes the row', async () => {
   send(dan, { type: 'pushSub', sub: webSub('dan-both'), token: 'tok-dan', kinds: { nudges: true, wb: true }, tz: 'Europe/London', quiet: true });
   await waitFor(() => rowOf(after, webSub('dan-both').endpoint), 5000);
   ok(rowOf(after, webSub('dan-both').endpoint), 'the row is there');
-  eq(await prefs(dan, { endpoint: webSub('dan-both').endpoint, wb: false }), { row: true, nudges: true, wb: false, quiet: true, tz: 'Europe/London' }, 'one kind off keeps the row');
+  eq(await prefs(dan, { endpoint: webSub('dan-both').endpoint, wb: false }), { row: true, nudges: true, wb: false, quiet: true, tz: null }, 'one kind off keeps the row, and World Boss alerts off clears the time zone (final review R-1)');
+  eq(rowOf(after, webSub('dan-both').endpoint).tz, null, 'the stored zone is cleared with them');
+  eq(await prefs(dan, { endpoint: webSub('dan-both').endpoint, tz: 'Asia/Tokyo' }), { row: true, nudges: true, wb: false, quiet: true, tz: null }, 'a zone is never patched onto a row without World Boss alerts');
+  eq(rowOf(after, webSub('dan-both').endpoint).tz, null, 'and none is stored');
   eq(await prefs(dan, { endpoint: webSub('dan-both').endpoint, nudges: false }), NO_ROW, 'both off answers row false');
   eq(rowOf(after, webSub('dan-both').endpoint), null, 'and the row is deleted');
   const del = writesAbout(after, webSub('dan-both').endpoint, 'DELETE')[0];
@@ -658,6 +672,102 @@ t.case('a changed tz from pushPrefs is stored', async () => {
   eq(await prefs(dan, { endpoint: ep, tz: 'Nowhere/Never' }), { row: true, nudges: true, wb: true, quiet: false, tz: 'Asia/Tokyo' }, 'a zone Intl cannot build changes nothing');
   eq(await prefs(dan, { endpoint: ep, quiet: true }), { row: true, nudges: true, wb: true, quiet: true, tz: 'Asia/Tokyo' }, 'quiet changes on its own');
   eq(rowOf(after, ep).quiet, true, 'and is stored');
+});
+
+// ---- a pushSub only ever turns a kind on (final review X-1, R-1) -------------
+// pushSub turns a kind on; offs are pushPrefs' alone. So the stored row is
+// read first and a kind the row has on stays on, Quiet at night stays as
+// stored unless the client sent it (it sends it only once it has read the
+// row), and the time zone is kept only while the row has World Boss alerts.
+// Each case has a socket of Dan's own: the engine takes five subscriptions a
+// socket, and his first socket has spent four.
+async function danSocket() {
+  const s = await openWs(PORTS.gA);
+  send(s, { type: 'hello', token: 'tok-dan' });
+  return s;
+}
+const seedDan = (name, o) => after.rest('POST', '/push_subscriptions',
+  { user_id: DAN, endpoint: webSub(name).endpoint, sub: webSub(name), platform: 'web', ...o });
+const upserts = (ep) => after.calls.filter((c) => c.method === 'POST' && c.path.startsWith('/push_subscriptions?on_conflict=') && c.body && c.body.endpoint === ep);
+const kept = (r) => r && { nudges: r.nudges, wb_alerts: r.wb_alerts, tz: r.tz, quiet: r.quiet };
+// pushSub frames for one device, then the row once the server has upserted
+// each of them.
+async function optIn(s, name, ...frames) {
+  const ep = webSub(name).endpoint;
+  const from = upserts(ep).length;
+  for (const f of frames) send(s, { type: 'pushSub', sub: webSub(name), token: 'tok-dan', ...f });
+  if (!(await waitFor(() => upserts(ep).length >= from + frames.length, 5000))) return { notWritten: upserts(ep).length - from };
+  return kept(rowOf(after, ep));
+}
+
+t.case('a pushSub never turns the other kind off, nor Quiet at night (final review X-1)', async () => {
+  const gate = await afterReady();
+  if (!ok(gate.ok, 'the after world is up and probed')) return;
+  const s = await danSocket();
+  // Both kinds on and Quiet at night off; then a World Boss opt-in made
+  // before the row was read back: the client sends only its own kind.
+  ok((await seedDan('dan-keep-n', { nudges: true, wb_alerts: true, tz: 'Europe/London', quiet: false })).ok, 'Dan\'s browser is stored with both kinds on, Quiet at night off');
+  eq(await optIn(s, 'dan-keep-n', { kinds: { wb: true }, tz: 'Asia/Tokyo' }), { nudges: true, wb_alerts: true, tz: 'Asia/Tokyo', quiet: false },
+    'a World Boss opt-in keeps nudges on and Quiet at night off, and stores the phone\'s zone');
+  eq(await optIn(s, 'dan-keep-n', { kinds: { nudges: false, wb: true } }), { nudges: true, wb_alerts: true, tz: 'Asia/Tokyo', quiet: false },
+    'a frame that says nudges false never turns them off either, and a frame with no zone keeps the stored one');
+  // The mirror: a Nudges opt-in keeps World Boss alerts, with their zone.
+  ok((await seedDan('dan-keep-w', { nudges: true, wb_alerts: true, tz: 'Europe/London', quiet: false })).ok, 'a second browser is stored the same way');
+  eq(await optIn(s, 'dan-keep-w', { kinds: { nudges: true } }), { nudges: true, wb_alerts: true, tz: 'Europe/London', quiet: false },
+    'a Nudges opt-in keeps World Boss alerts on, their zone and Quiet at night off');
+  // A client that has read the row sends its Quiet at night: that is stored.
+  eq(await optIn(s, 'dan-keep-w', { kinds: { wb: true }, tz: 'Europe/London', quiet: true }), { nudges: true, wb_alerts: true, tz: 'Europe/London', quiet: true },
+    'a quiet the client sends is stored');
+});
+
+t.case('a build 1-9 pushSub turns nudges on and leaves World Boss alerts as they are', async () => {
+  const gate = await afterReady();
+  if (!ok(gate.ok, 'the after world is up and probed')) return;
+  const s = await danSocket();
+  ok((await seedDan('dan-old', { nudges: false, wb_alerts: true, tz: 'Europe/London', quiet: false })).ok, 'a browser with World Boss alerts only is stored');
+  eq(await optIn(s, 'dan-old', {}), { nudges: true, wb_alerts: true, tz: 'Europe/London', quiet: false },
+    'a frame with no kinds turns nudges on and leaves World Boss alerts, their zone and Quiet at night as they were');
+  eq(await optIn(s, 'dan-old-new', {}), { nudges: true, wb_alerts: false, tz: null, quiet: true }, 'on a new device it is nudges only, as it always was');
+});
+
+t.case('a new device\'s World Boss opt-in starts no nudges, and a nudges-only device keeps no zone (final review X-1, R-1)', async () => {
+  const gate = await afterReady();
+  if (!ok(gate.ok, 'the after world is up and probed')) return;
+  const s = await danSocket();
+  eq(await optIn(s, 'dan-new-wb', { kinds: { wb: true }, tz: 'Europe/Paris' }), { nudges: false, wb_alerts: true, tz: 'Europe/Paris', quiet: true },
+    'a World Boss opt-in on a new device: World Boss alerts only, with its zone, Quiet at night on');
+  const p = upserts(webSub('dan-new-wb').endpoint).slice(-1)[0];
+  eq(p && p.body.nudges, false, 'nudges is written false, never left to the column\'s default (true)');
+  eq(await optIn(s, 'dan-new-n', { kinds: { nudges: true }, tz: 'Europe/Paris' }), { nudges: true, wb_alerts: false, tz: null, quiet: true },
+    'a nudges-only device keeps no time zone, even a valid one');
+  eq(await optIn(s, 'dan-new-n2', { kinds: { nudges: true, wb: false }, tz: 'Australia/Sydney', quiet: true }), { nudges: true, wb_alerts: false, tz: null, quiet: true },
+    'nor from a frame that names both kinds');
+});
+
+t.case('two opt-ins at once on one device end with both kinds on', async () => {
+  const gate = await afterReady();
+  if (!ok(gate.ok, 'the after world is up and probed')) return;
+  const s = await danSocket();
+  HOLD_READS.push(/dan-race/);
+  try {
+    eq(await optIn(s, 'dan-race', { kinds: { nudges: true } }, { kinds: { wb: true }, tz: 'Europe/Paris' }), { nudges: true, wb_alerts: true, tz: 'Europe/Paris', quiet: true },
+      'the second opt-in read the row the first wrote: both kinds are on');
+    const reads = after.calls.filter((c) => c.method === 'GET' && c.path.includes('dan-race'));
+    eq(reads.length, 2, 'each opt-in read the row first');
+  } finally { HOLD_READS.length = 0; }
+});
+
+t.case('a row that cannot be read is written as before, and the failure reported', async () => {
+  const gate = await afterReady();
+  if (!ok(gate.ok, 'the after world is up and probed')) return;
+  const s = await danSocket();
+  const r0 = hits.reports.length;
+  after.failNext(503, 'PGRST000', { method: 'GET', path: /endpoint=eq\.[^&]*dan-fail/ });
+  eq(await optIn(s, 'dan-fail', { kinds: { wb: true }, tz: 'Europe/Paris' }), { nudges: false, wb_alerts: true, tz: 'Europe/Paris', quiet: true },
+    'the opt-in is still stored, as it was before the read');
+  ok(after.calls.some((c) => c.injected && c.path.includes('dan-fail')), 'the read was the one refused');
+  ok(await waitFor(() => hits.reports.slice(r0).some((r) => /^pushSubRead: /.test(r.message) && r.side === 'server'), 3000),
+    `the failed read is reported (${JSON.stringify(hits.reports.slice(r0).map((r) => r.message))})`);
 });
 
 // Every scene starts as soon as both servers are up, so the turn nudges run
