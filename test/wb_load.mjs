@@ -11,12 +11,18 @@
 //                                     unset, so it takes free ports);
 //   PORT=3202 node test/wb_load.mjs   every server on that port, one after
 //                                     the other (Plan R's R13);
+//   node test/wb_load.mjs --guards    the heap pin (check 9) and the test
+//                                     hooks' guard cases only (below), in
+//                                     seconds and with no load: run-all.sh
+//                                     runs it every time, WB_LOAD or not
+//                                     (final review R-5), on free ports
+//                                     whatever PORT says;
 //   --record                          on a pass, write the measured
-//                                     arenaMemMiB into server/worldboss/
-//                                     tuning.json. Without it the file is
-//                                     never touched, so a release run leaves
-//                                     the tree clean (the reason RL-14 gives
-//                                     for wb_sim);
+//                                     arenaMemMiB and roomMemMiB into
+//                                     server/worldboss/tuning.json. Without
+//                                     it the file is never touched, so a
+//                                     release run leaves the tree clean (the
+//                                     reason RL-14 gives for wb_sim);
 //   WB_LOAD_LEVEL=1..5                the level of the day (default 1,
 //                                     Cratermaw: the Lunar Rim's 0.42 gravity
 //                                     keeps the most shells in the air, and
@@ -30,15 +36,17 @@
 //                                     sets the arena memory its cap uses.
 // Every server here starts as production starts (ruling C10-N40): with the
 // --max-old-space-size flag of render.yaml's startCommand, read from that
-// line, which the Dockerfile's CMD must carry too. A flag missing there, or
-// a Dockerfile that disagrees, fails the run at its start.
+// line, which the Dockerfile's CMD and package.json's start must carry too
+// (final review R-7: `npm start` is pinned as the blueprint is). A flag
+// missing there, or a Dockerfile or a package.json that disagrees, fails the
+// run at its start.
 // The last line is "wb_load: PASS" (exit 0) or "wb_load: FAIL" (exit 1), as
 // Plan R pins.
 //
 // WHAT IT RUNS. Three servers, one after the other, each a fresh process on
 // a fresh mock database whose day row is the chosen level, its spawn forced
 // a minute or two after the boot through WB_TEST_SPAWN_AT (which the server
-// honours only against a database on this machine; the first cases below
+// honours only against a database on this machine; the guard cases below
 // prove both halves). They are three processes because an event opens at
 // most six arenas (5.12) and the three stretches need eight; a fresh process
 // also gives each stretch its own memory and its own peak.
@@ -46,8 +54,13 @@
 //      reload from its lane (the far lanes too), aiming at the boss as it
 //      stands with the error of the mixed crowd the tuning was solved for,
 //      driving now and then and moving its aim; a client whose boss went
-//      down sits again in a fresh arena. Before the spawn, a minute with
-//      the bot rooms alone for the CPU baseline.
+//      down sits again in a fresh arena. Before the spawn, a minute for the
+//      CPU baseline: the bot rooms and the stretch's 50 clients, connected
+//      and named but in no arena (none opens before the spawn), and the
+//      /health reading every second. The clients are connected before it,
+//      not after, so the baseline holds their idle sockets (the heartbeat's
+//      pings, any state frame) as the window does, and check 7's difference
+//      is the fight's own CPU (final review R-6).
 //   B  60 clients: 50 fill arena 1 and 10 overflow to arena 2, a fresh boss
 //      on its own clock; 3 minutes.
 //   C  300 clients across the six arenas, 30 of them (5 an arena) reading
@@ -58,17 +71,18 @@
 //      can open after it, so what followed would measure less than seven
 //      arenas), and a pass needs five minutes of it.
 // Each server's room cap is the one an event sets (5.12): 250 rooms, less
-// ceil(arenaMemMiB / 1.4) for each arena the stretch opens, never below 100.
-// The arena memory is tuning.json's committed value; while that is null (the
-// first run) every stretch runs with the full 250, as production would, which
-// holds more memory than any real event and so is the harder test (ruling
-// C10-N40 (5)); a run with --record writes the value the next run's cap
-// uses. Before the spawn the cap is filled with bot rooms
+// roomsPerArena (index.js: ceil(arenaMemMiB / roomMemMiB), an arena's live
+// memory over a room's, one unit) for each arena the stretch opens, never
+// below 100. The two are tuning.json's committed values; while either is
+// null or missing (the first run of each) every stretch runs with the full
+// 250, as production would, which holds more memory than any real event and
+// so is the harder test (ruling C10-N40 (5)); a run with --record writes the
+// values the next run's cap uses. Before the spawn the cap is filled with bot rooms
 // (one socket and one CPU opponent each, test/load.mjs's room), and once the
 // arenas are open one more room must be refused.
 //
-// THE PASS (12.2): eight checks, and three more that make the eight mean
-// what they say (ruling C10-N40), so eleven in all:
+// THE PASS (12.2): eight checks, and four more that make the eight mean
+// what they say (rulings C10-N40, C10-N42), so twelve in all:
 //   1 event-loop lag p99 under 50 ms in every stretch: a histogram in the
 //     server's own process, made as server.js makes /health's (resolution
 //     20 ms, so it reads about 21 ms on an idle loop), reset when a
@@ -93,20 +107,24 @@
 //     client is sent in the window (frame headers included), over its time
 //     in the window;
 //   7 World Boss CPU under 15% of one core: process.cpuUsage() in the
-//     server over stretch A, less the baseline minute's rate;
+//     server over stretch A, less the baseline minute's rate (the bot
+//     rooms, A's clients connected and named, and /health every second:
+//     everything the window has but the fight);
 //   8 snapshot write p99 under 100 ms (5.14), over every snapshot write of
 //     the three stretches, timed in the server from its request to the
 //     answer read;
-//   9 the heap pin: render.yaml's startCommand carries --max-old-space-size
-//     and the Dockerfile's CMD the same value (checked first: the run stops
-//     there if not);
+//   9 the heap pin: render.yaml's startCommand carries --max-old-space-size,
+//     and the Dockerfile's CMD and package.json's start the same value
+//     (checked first: the run stops there if not; --guards checks it too);
 //  10 the heap limit in every server reflects the flag: V8's heap_size_limit,
 //     read through the probe, is exactly what this Node gives a process
 //     started with that flag alone, and lies between the flag's MB and the
 //     flag's MB plus the young generation (at most 96 MB: three 32 MB
 //     semi-spaces, Node 26's V8 measured 352 for 256);
 //  11 arenaMemMiB measured and positive (below), with every arena of
-//     stretch C still open when it was read.
+//     stretch C still open when it was read;
+//  12 roomMemMiB measured and positive (below), with no room open at its
+//     first reading and every bot room of stretch C open at its second.
 // MB and KB here are 1048576 and 1024 bytes, as /health's rssMB and
 // outboundMB are and as protocol.js's 32 << 20 budget is. The gen re-test's
 // worst case (5.8) is measured beside the run with tools/worldboss/
@@ -129,6 +147,27 @@
 // this ruling (the window's median RSS less the median before the spawn,
 // over the arenas) is printed beside it for the record and gates nothing:
 // garbage is in it, and V8 collects when it likes.
+// The room memory (roomMemMiB, ruling C10-N41 (3) and final review R-4) is
+// read the same way, in the same unit and on the same server, so the room
+// cap divides like by like: in stretch C, once on the empty server (before
+// the first bot room, /health's rooms 0) and once with every bot room open
+// (before the first client connects, /health's rooms the rooms made).
+// roomMemMiB = ((heapUsed + external) with the rooms, less the same empty)
+// / the rooms open, in MiB, rounded up to 0.1; with --record it is written
+// on a pass, beside arenaMemMiB. Both collections come before the readings
+// above and so before every window a check reads.
+//
+// THE GUARDS (final review R-5). The server's two test-only switches are
+// each honoured only when SUPABASE_URL's host is 127.0.0.1 or localhost:
+// WB_TEST_SPAWN_AT (index.js) and WB_TEST_ARENA_MEM_MIB (server.js, the
+// arena memory the room cap uses). The guard cases prove both halves of
+// both, in process for the first and in two real servers for both: one
+// against 127.0.0.1, where each switch takes, and one against [::1], this
+// machine under a name that is neither of the two, where neither may. The
+// servers' cases need tuning.json's measured roomMemMiB to see the arena
+// memory at all, so they are --guards' alone: a whole run starts with the
+// in-process cases (it may be the run that first measures roomMemMiB), and
+// run-all.sh runs --guards every time, the release run's included.
 //
 // The times are this machine's (wall time): record pmset -g batt beside a
 // run, and never trust one whose window holds a sleep (rulings C10-N20 (7),
@@ -140,10 +179,11 @@ import path from 'node:path';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { Worker } from 'node:worker_threads';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import WebSocket from 'ws';
-import { createWorldBoss } from '../server/worldboss/index.js';
+import { createWorldBoss, roomsPerArena } from '../server/worldboss/index.js';
 import { brisbaneDay } from '../server/worldboss/schedule.js';
 import { solveAim, jitter } from '../server/worldboss/aim.js';
 import { PROFILES } from '../server/worldboss/bots.js';
@@ -163,6 +203,7 @@ const BENCH = path.join(ROOT, 'tools', 'worldboss', 'retest-bench.mjs');
 // ---- The run's settings -------------------------------------------------------------------
 const QUICK = process.env.WB_LOAD_QUICK === '1';
 const RECORD = process.argv.includes('--record');
+const GUARDS = process.argv.includes('--guards');
 const LEVEL = process.env.WB_LOAD_LEVEL ? Number(process.env.WB_LOAD_LEVEL) : 1;
 const FIXED_PORT = process.env.PORT ? Number(process.env.PORT) : null;
 if (!(Number.isInteger(LEVEL) && LEVEL >= 1 && LEVEL <= 5)) { console.log(`wb_load: WB_LOAD_LEVEL is 1-5, not ${process.env.WB_LOAD_LEVEL}`); console.log('wb_load: FAIL'); process.exit(1); }
@@ -178,7 +219,6 @@ const EGRESS_KBPS = 7;
 const WB_CPU_PCT = 15;
 const SNAPSHOT_P99_MS = 100;
 const MAX_ROOMS = 250;              // room-engine.js's default; this file sets no MAX_ROOMS
-const ROOM_MIB = 1.4;               // 5.12's room, index.js's ROOM_MIB
 const ROOM_FLOOR = 100;             // 5.12: the lowered cap is never below 100 rooms
 const SLOW_SHARE = 10;              // 12.2: 10% of stretch C's clients read slowly
 const CROWD = ARENA_CAP - 1;        // 49: the developer and the test crowd fill one arena
@@ -195,13 +235,15 @@ const ONLY = QUICK && /^[ABC]$/.test(process.env.WB_LOAD_ONLY || '') ? process.e
 const QUICK_MEM = QUICK && Number(process.env.WB_LOAD_MEM) > 0 ? Number(process.env.WB_LOAD_MEM) : null;
 // THE HEAP PIN (ruling C10-N40). The server is started with the
 // --max-old-space-size flag of render.yaml's startCommand, so it runs on the
-// heap production runs on; the Dockerfile's CMD must carry the same value.
-// Comments are taken off each line first, so a flag only mentioned in a
-// comment does not count.
+// heap production runs on; the Dockerfile's CMD and package.json's start
+// (`npm start`, final review R-7) must carry the same value, and the start
+// must be the same command. Comments are taken off each render.yaml and
+// Dockerfile line first, so a flag only mentioned in a comment does not
+// count.
 const HEAP_YOUNG_MAX_MB = 96;       // V8's young generation at most: 3 x 32 MB semi-spaces (Node 26 here)
 function heapPin() {
   const read = (f) => { try { return readFileSync(path.join(ROOT, f), 'utf8'); } catch { return null; } };
-  const ry = read('render.yaml'), df = read('Dockerfile');
+  const ry = read('render.yaml'), df = read('Dockerfile'), pj = read('package.json');
   const starts = ry === null ? [] : ry.split('\n').map((l) => l.replace(/(?:^|\s)#.*$/, '')).filter((l) => /^\s*startCommand\s*:/.test(l));
   const flagsOf = (text) => [...text.matchAll(/--max-old-space-size=(\d+)(?=["'\s,\]]|$)/g)].map((m) => Number(m[1]));
   const rf = starts.length === 1 ? flagsOf(starts[0]) : [];
@@ -214,6 +256,14 @@ function heapPin() {
   if (df === null) return { ok: false, why: 'the Dockerfile is missing' };
   if (cmds.length !== 1) return { ok: false, why: `the Dockerfile has ${cmds.length} CMD lines, not one` };
   if (dfl.length !== 1 || dfl[0] !== rf[0]) return { ok: false, why: `the Dockerfile's CMD carries ${dfl.length ? dfl.map((v) => `--max-old-space-size=${v}`).join(' ') : 'no --max-old-space-size flag'}, not render.yaml's --max-old-space-size=${rf[0]}: ${cmds[0].trim()}` };
+  if (pj === null) return { ok: false, why: 'package.json is missing' };
+  let start;
+  try { start = JSON.parse(pj).scripts.start; } catch { start = undefined; }
+  if (typeof start !== 'string') return { ok: false, why: 'package.json has no scripts.start' };
+  const pf = flagsOf(start);
+  if (!/^node\s+--max-old-space-size=\d+\s+server\.js$/.test(start.trim()) || pf.length !== 1 || pf[0] !== rf[0]) {
+    return { ok: false, why: `package.json's start is not render.yaml's node --max-old-space-size=${rf[0]} server.js: ${JSON.stringify(start)}` };
+  }
   return { ok: true, mb: rf[0], flag: `--max-old-space-size=${rf[0]}` };
 }
 const PIN = heapPin();
@@ -265,6 +315,10 @@ const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : v);
 const r2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : v);
 const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString() : 'not read');
 const limMB = (v) => (Number.isFinite(v) ? r1(v / 1048576) : 'not read');
+// Live memory after the probe's collections: the heap in use and the memory
+// outside it that V8 accounts for (buffers), as the arena and room memory
+// are both measured.
+const liveMem = (x) => x.heapUsed + x.external;
 function batt() {
   try { return execFileSync('pmset', ['-g', 'batt'], { encoding: 'utf8' }).trim().split('\n').slice(-1)[0].trim(); } catch { return null; }
 }
@@ -281,8 +335,10 @@ const killAll = () => {
 process.on('exit', killAll);
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { killAll(); console.log(`wb_load: stopped by ${sig}`); console.log('wb_load: FAIL'); process.exit(1); });
 // The whole run's watchdog: the stretches, the boots and the bench take
-// about 35 minutes; 75 is a run that has hung.
-setTimeout(() => { console.log('  FAIL — wb_load timed out after 75 minutes'); console.log('wb_load: FAIL'); process.exit(1); }, 75 * MIN).unref();
+// about 35 minutes; 75 is a run that has hung. --guards takes seconds, so
+// two minutes is one that has.
+const WATCH_MIN = GUARDS ? 2 : 75;
+setTimeout(() => { console.log(`  FAIL — wb_load timed out after ${WATCH_MIN} minutes`); console.log('wb_load: FAIL'); process.exit(1); }, WATCH_MIN * MIN).unref();
 
 // This process's own event loop: 300 sockets are read here, and a tick read
 // late because this process was busy is not the server's lateness. It is
@@ -338,12 +394,102 @@ async function guardCases() {
   return results;
 }
 
+// ---- 0b. Both test hooks, in the real server.js ------------------------------------------
+// Two real servers side by side on free ports (whatever PORT says), each
+// against a mock database of its own on this machine, each with
+// WB_TEST_SPAWN_AT and WB_TEST_ARENA_MEM_MIB set:
+//   'local', SUPABASE_URL http://127.0.0.1:<port>: WB_TEST_SPAWN_AT moves
+//     the day's row (seeded five hours out) to HOOK_LEAD_MS from now, and
+//     once the event is live the room cap is lowered by the hook's memory,
+//     arenas x ceil(HOOK_MEM / roomMemMiB) rooms;
+//   'other', SUPABASE_URL http://[::1]:<port>, reached through a relay to
+//     its mock: the guards compare the host's name, so to them this is any
+//     host but the two, a production one included, while nothing leaves
+//     this machine (house rule 25; where [::1] cannot be listened on,
+//     http://0.0.0.0:<port>, the same machine again). Its row is seeded
+//     HOOK_LEAD_MS out and WB_TEST_SPAWN_AT names a moment an hour after:
+//     the row must not move, and once live the cap must be lowered by
+//     tuning.json's own arenaMemMiB, arenas x ceil(arenaMemMiB /
+//     roomMemMiB), never by the hook's.
+// The two must differ, or the cases could not tell the hook from the file:
+// so HOOK_MEM is far from any arena's memory, and tuning.json must carry a
+// measured arenaMemMiB and roomMemMiB (with either missing no memory lowers
+// the cap, and the first case says so and fails).
+const HOOK_MEM = 60;                // MiB, the hook's arena memory: about 46 arenas of 1.3 MiB
+const HOOK_LEAD_MS = 12000;         // the spawn, this long after the servers are asked for
+async function relayTo(port) {
+  const conns = new Set();
+  const relay = net.createServer((c) => {
+    const u = net.connect(port, '127.0.0.1');
+    conns.add(c); conns.add(u);
+    const end = () => { c.destroy(); u.destroy(); conns.delete(c); conns.delete(u); };
+    c.on('error', end); u.on('error', end); c.on('close', end); u.on('close', end);
+    c.pipe(u); u.pipe(c);
+  });
+  try {
+    await new Promise((res, rej) => { relay.once('error', rej); relay.listen(0, '::1', res); });
+  } catch {
+    return { url: `http://0.0.0.0:${port}`, host: '0.0.0.0', close: async () => {} };
+  }
+  return {
+    url: `http://[::1]:${relay.address().port}`, host: '[::1]',
+    close: () => new Promise((r) => { for (const s of conns) s.destroy(); relay.close(() => r()); }),
+  };
+}
+async function hookCases() {
+  const results = [];
+  const check = (cond, label, got) => { results.push({ cond: !!cond, label, got }); };
+  const A = TUNING.arenaMemMiB, R = TUNING.roomMemMiB;
+  const measured = Number.isFinite(A) && A > 0 && Number.isFinite(R) && R > 0;
+  check(measured, `tuning.json carries a measured arenaMemMiB and roomMemMiB (${A} and ${R} MiB): without both no memory lowers the room cap, and these cases could not see the hook`, { arenaMemMiB: A, roomMemMiB: R });
+  if (!measured) return results;
+  const perHook = Math.ceil(HOOK_MEM / R), perFile = Math.ceil(A / R);
+  check(perHook !== perFile, `and the hook's ${HOOK_MEM} MiB lowers it by other than the file's ${A} (${perHook} and ${perFile} rooms an arena), so the cases can tell them apart`, { perHook, perFile });
+  const t = Date.now();
+  const localAt = t + HOOK_LEAD_MS, otherAt = t + HOOK_LEAD_MS;
+  const dbs = [], servers = [];
+  let relay = null;
+  try {
+    const dbL = await startDb({ level: LEVEL }); dbs.push(dbL);
+    const dbO = await startDb({ level: LEVEL, spawnAt: otherAt }); dbs.push(dbO);
+    relay = await relayTo(Number(new URL(dbO.url).port));
+    const got = await Promise.allSettled([
+      startServer({ dbUrl: dbL.url, spawnAt: localAt, memMiB: HOOK_MEM, port: null }),
+      startServer({ dbUrl: relay.url, spawnAt: otherAt + 3600000, memMiB: HOOK_MEM, port: null }),
+    ]);
+    for (const g of got) if (g.status === 'fulfilled') servers.push(g.value);
+    for (const g of got) if (g.status === 'rejected') throw g.reason;
+    const [sL, sO] = got.map((g) => g.value);
+    const nextOf = async (srv) => until(async () => { const h = await srv.health(); return h && h.worldBoss && h.worldBoss.nextSpawnAt ? h : null; }, 15000, 150);
+    const [hL, hO] = await Promise.all([nextOf(sL), nextOf(sO)]);
+    const nL = hL ? Date.parse(hL.worldBoss.nextSpawnAt) : null, nO = hO ? Date.parse(hO.worldBoss.nextSpawnAt) : null;
+    check(nL === localAt, 'WB_TEST_SPAWN_AT moves the day\'s row in server.js against 127.0.0.1', { nextSpawnAt: hL && hL.worldBoss.nextSpawnAt, want: iso(localAt) });
+    check(nO === otherAt, `and against ${relay.host} (any other host) the row stays where it was`, { nextSpawnAt: hO && hO.worldBoss.nextSpawnAt, want: iso(otherAt), hook: iso(otherAt + 3600000) });
+    // Only a server whose spawn is where it should be is waited for: the
+    // other could not go live in these seconds, and the case below says so.
+    const liveOf = async (srv, at) => until(async () => { const h = await srv.health(); return h && h.worldBoss && h.worldBoss.state === 'live' ? h : null; }, Math.max(0, at - Date.now()) + 15000, 200);
+    const [lL, lO] = await Promise.all([nL === localAt ? liveOf(sL, localAt) : null, nO === otherAt ? liveOf(sO, otherAt) : null]);
+    const capOf = (h) => (h ? { arenas: h.worldBoss.arenas, offset: h.worldBoss.roomCapOffset } : null);
+    const cL = capOf(lL), cO = capOf(lO);
+    check(cL && cL.arenas >= 1 && cL.offset === cL.arenas * perHook,
+      `WB_TEST_ARENA_MEM_MIB=${HOOK_MEM} lowers the live room cap against 127.0.0.1: ${cL ? `${cL.arenas} arena(s) x ceil(${HOOK_MEM} / ${R}) = ${cL.arenas * perHook} rooms` : 'never live'}`, cL || { live: false });
+    check(cO && cO.arenas >= 1 && cO.offset === cO.arenas * perFile,
+      `and against ${relay.host} it is ignored, the cap lowered by tuning.json's own: ${cO ? `${cO.arenas} arena(s) x ceil(${A} / ${R}) = ${cO.arenas * perFile} rooms` : 'never live'}`, cO || { live: false });
+  } finally {
+    await Promise.all(servers.map((s) => s.stop()));
+    if (relay) await relay.close();
+    await Promise.all(dbs.map((d) => d.close()));
+  }
+  return results;
+}
+
 // ---- The mock database, in a worker thread ----------------------------------------------------
 // Its own event loop, so the 300 clients this thread reads never hold up an
 // answer to the server, and the snapshot writes are timed against the mock
 // rather than against this file. Its day row is seeded at the level with a
-// spawn five hours away; WB_TEST_SPAWN_AT moves it.
-function startDb({ level }) {
+// spawn five hours away, which WB_TEST_SPAWN_AT moves, or at spawnAt when
+// given (the guard cases' other server, whose WB_TEST_SPAWN_AT must not).
+function startDb({ level, spawnAt = null }) {
   const code = `
     const { parentPort, workerData } = require('node:worker_threads');
     (async () => {
@@ -362,7 +508,9 @@ function startDb({ level }) {
     workerData: {
       mod: MOCK_DB,
       users: { [DEV_TOKEN]: { id: DEV_ID, isGuest: false } },
-      rows: [{ day: brisbaneDay(t), spawn_at: new Date(t + 5 * 3600000).toISOString(), level }],
+      rows: [spawnAt === null
+        ? { day: brisbaneDay(t), spawn_at: new Date(t + 5 * 3600000).toISOString(), level }
+        : { day: brisbaneDay(spawnAt), spawn_at: new Date(spawnAt).toISOString(), level }],
     },
   });
   workers.add(worker);
@@ -463,8 +611,10 @@ process.on('message', (m) => {
 });
 `);
 
-async function startServer({ dbUrl, spawnAt, memMiB }) {
-  const port = FIXED_PORT !== null ? FIXED_PORT : await freePort();
+// port: the stretches' (PORT's, else a free one); null is always a free one
+// (the guard cases run two servers at once).
+async function startServer({ dbUrl, spawnAt, memMiB, port: fixed = FIXED_PORT }) {
+  const port = fixed !== null ? fixed : await freePort();
   const base = { ...process.env };
   // The World Boss's switches, the database, every push service and the
   // room engine's knobs are this file's to set: none is inherited, so no key
@@ -544,7 +694,13 @@ async function fillRooms(port, n) {
   }
   return { socks, refused };
 }
-const capFor = (arenas, memMiB) => (memMiB === null ? MAX_ROOMS : Math.min(MAX_ROOMS, Math.max(ROOM_FLOOR, MAX_ROOMS - arenas * Math.ceil(memMiB / ROOM_MIB))));
+// The cap an event with this many arenas sets: index.js's own rule for the
+// rooms an arena costs (roomsPerArena, imported, never copied), and the room
+// engine's floor and ceiling (room-engine.js roomCapNow).
+const capFor = (arenas, arenaMemMiB, roomMemMiB) => {
+  const off = arenas * roomsPerArena({ arenaMemMiB, roomMemMiB });
+  return off > 0 ? Math.min(MAX_ROOMS, Math.max(ROOM_FLOOR, MAX_ROOMS - off)) : MAX_ROOMS;
+};
 
 // ---- The World Boss clients ---------------------------------------------------------------------
 // Each from its own internet address (CF-Connecting-IP, the header the
@@ -728,12 +884,15 @@ function play(list, t) {
 
 // ---- One stretch ---------------------------------------------------------------------------------
 // name, the clients (players, slow), the arenas it opens, the window's
-// length; baseline: a minute of the bot rooms alone before the spawn;
-// dev: the developer's test arena and its crowd; mem: the arena memory,
-// read through the probe's 'mem' before the spawn and after the window.
+// length; baseline: a minute before the spawn with the bot rooms, the
+// stretch's clients connected and named (in no arena yet) and /health read
+// every second, for the CPU baseline; dev: the developer's test arena and
+// its crowd; mem: the room memory, read through the probe's 'mem' on the
+// empty server and with the bot rooms open, and the arena memory, read
+// before the spawn and after the window.
 // Every server's V8 heap limit, as the probe read it, for check 10.
 const heapSeen = [];
-async function stretch({ name, players, slow = 0, arenasOpen, windowMs, memMiB, baseline = false, dev = false, untilFirstEnd = false, mem = false }) {
+async function stretch({ name, players, slow = 0, arenasOpen, windowMs, memMiB, roomMemMiB = null, baseline = false, dev = false, untilFirstEnd = false, mem = false }) {
   const S = { name, ok: true, notes: [], window: false, windowEnd: false, byOp: new Map() };
   const fail = (msg) => { S.ok = false; S.notes.push(msg); say(`  setup FAIL — ${name}: ${msg}`); };
   say(`-- stretch ${name}: ${players} clients${slow ? ` (${slow} reading slowly)` : ''}${dev ? `, a test arena with ${CROWD} CPU tanks` : ''}, ${Math.round(windowMs / 1000)} s; ${batt() || 'no pmset'}`);
@@ -768,12 +927,35 @@ async function stretch({ name, players, slow = 0, arenasOpen, windowMs, memMiB, 
       fail(`the spawn is not WB_TEST_SPAWN_AT: ${JSON.stringify(h0 && h0.worldBoss)}`);
     }
     await until(async () => { const h = await srv.health(); return h && h.nameReservations === 'on'; }, 30000, 250);
+    // The room memory's first reading (ruling C10-N41 (3)): the empty
+    // server, before the first bot room. /health's rooms says it is empty.
+    if (mem) {
+      const h = await srv.health();
+      S.roomsEmpty = h && Number.isInteger(h.rooms) ? h.rooms : null;
+      S.roomEmptyAsk = Date.now();
+      S.roomEmpty = await srv.probe('mem');
+      S.roomEmptyAt = Date.now();
+      if (!S.roomEmpty || !S.roomEmpty.gc) fail('the probe did not collect and read the memory of the empty server');
+    }
     // The bot rooms, to the cap the event will set.
-    const cap = capFor(arenasOpen, memMiB);
+    const cap = capFor(arenasOpen, memMiB, roomMemMiB);
     rooms = await fillRooms(srv.port, cap);
     if (rooms.socks.length !== cap) fail(`${rooms.socks.length} of ${cap} bot rooms were made (${rooms.refused} refused)`);
     S.cap = cap;
     S.rooms = rooms.socks.length;
+    // Its second: every bot room open (/health's rooms, which must be the
+    // rooms made), before the first client connects. Three seconds first, so
+    // the last rooms made have had their computer's first turn, as every
+    // other room has.
+    if (mem) {
+      await sleep(3000);
+      const h = await srv.health();
+      S.roomsOpen = h && Number.isInteger(h.rooms) ? h.rooms : null;
+      S.roomFullAsk = Date.now();
+      S.roomFull = await srv.probe('mem');
+      S.roomFullAt = Date.now();
+      if (!S.roomFull || !S.roomFull.gc) fail('the probe did not collect and read the memory with the bot rooms open');
+    }
     // The clients, connected and named before the spawn.
     for (let i = 0; i < players; i++) all.push(client(S, i + 1, i % SLOW_SHARE === SLOW_SHARE - 1 && slow ? 'slow' : 'player'));
     for (let b = 0; b < all.length; b += 50) {
@@ -812,7 +994,10 @@ async function stretch({ name, players, slow = 0, arenasOpen, windowMs, memMiB, 
       if (sampling && h && h.worldBoss) samples.push({ at: Date.now(), phase, outboundMB: h.worldBoss.outboundMB, detached: h.worldBoss.socketsDetached, skipped: h.worldBoss.framesSkipped, rssMB: h.rssMB, heapMB: h.heapMB, lagP99Ms: h.lagP99Ms, offset: h.worldBoss.roomCapOffset, window: S.window && !S.windowEnd });
     };
     sampler = setInterval(sampleNow, 1000);
-    // The baseline: a minute of the bot rooms alone.
+    // The baseline: a minute of the bot rooms, the clients connected and
+    // named above (in no arena: none opens before the spawn) and the
+    // sampler's /health every second. The window has all three too, so its
+    // rate less this one is the fight's (check 7).
     if (baseline) {
       const b0 = await srv.probe('read');
       await sleep(LEN.baseline);
@@ -997,8 +1182,10 @@ async function stretch({ name, players, slow = 0, arenasOpen, windowMs, memMiB, 
     S.memPerArenaPeak = Number.isFinite(S.rssBefore) && Number.isFinite(S.peakRssMB) ? (S.peakRssMB - S.rssBefore) / nA : null;
     // The arena memory of ruling C10-N40 (4): live memory after collection.
     S.nA = nA;
-    const liveMem = (x) => x.heapUsed + x.external;
     S.memLivePerArena = S.memBase && S.memBase.gc && S.memPeak && S.memPeak.gc ? (liveMem(S.memPeak.gc.after) - liveMem(S.memBase.gc.after)) / 1048576 / nA : null;
+    // And a room's (C10-N41 (3)), in the same unit, over the rooms open.
+    S.roomMemLive = S.roomEmpty && S.roomEmpty.gc && S.roomFull && S.roomFull.gc && S.roomsOpen > 0
+      ? (liveMem(S.roomFull.gc.after) - liveMem(S.roomEmpty.gc.after)) / 1048576 / S.roomsOpen : null;
     S.byOpKBps = [...S.byOp.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([op, n]) => `${op} ${r2(n / 1024 / (S.windowMs / 1000) / Math.max(1, rates.length))}`);
   } finally {
     if (player) clearInterval(player);
@@ -1032,13 +1219,26 @@ function bench(shells) {
 // ---- The run --------------------------------------------------------------------------------------
 const verdict = [];
 const pass = (cond, label) => { verdict.push(!!cond); say(`  ${cond ? 'ok' : 'FAIL'} — ${label}`); };
-say(`wb_load: level ${LEVEL} (${BOSS}), ${QUICK ? 'QUICK (shortened, proves nothing)' : 'full'}; ${batt() || 'no pmset'}`);
+say(`wb_load: ${GUARDS ? 'the heap pin and the guard cases (--guards)' : `level ${LEVEL} (${BOSS}), ${QUICK ? 'QUICK (shortened, proves nothing)' : 'full'}`}; ${batt() || 'no pmset'}`);
 
 // Check 9 first: without the pin there is no heap to measure on, so the run
 // stops here, QUICK or not.
-say('-- the heap pin (ruling C10-N40)');
-pass(PIN.ok, `9 render.yaml's startCommand carries --max-old-space-size and the Dockerfile's CMD the same: ${PIN.ok ? PIN.flag : PIN.why}`);
+say('-- the heap pin (ruling C10-N40, final review R-7)');
+pass(PIN.ok, `9 render.yaml's startCommand carries --max-old-space-size, and the Dockerfile's CMD and package.json's start the same: ${PIN.ok ? PIN.flag : PIN.why}`);
 if (!PIN.ok) { say('wb_load: FAIL'); process.exit(1); }
+
+// --guards: the in-process cases and the two servers' cases, then the verdict.
+if (GUARDS) {
+  let n = 0, bad = 0;
+  const show = (g) => { n++; if (!g.cond) bad++; say(`  ${g.cond ? 'ok' : 'FAIL'} — ${g.label}${g.cond ? '' : `: ${JSON.stringify(g.got)}`}`); };
+  say('-- WB_TEST_SPAWN_AT, in process');
+  try { for (const g of await guardCases()) show(g); } catch (e) { bad++; say(`  FAIL — the in-process guard cases threw: ${e && e.stack}`); }
+  say('-- WB_TEST_SPAWN_AT and WB_TEST_ARENA_MEM_MIB, in server.js');
+  try { for (const g of await hookCases()) show(g); } catch (e) { bad++; say(`  FAIL — the server guard cases threw: ${e && e.stack}`); }
+  say(`-- ${n - bad} of ${n} guard cases passed; ${batt() || 'no pmset'}`);
+  say(`wb_load: ${bad === 0 && n > 0 ? 'PASS' : 'FAIL'}`);
+  process.exit(bad === 0 && n > 0 ? 0 : 1);
+}
 const REF_LIMIT = refLimit(PIN.flag);
 // Check 10's test of one server's heap_size_limit (bytes).
 function heapReflects(lim) {
@@ -1057,15 +1257,18 @@ try {
 const S = {};
 let setupOk = guardOk;
 const committedMem = Number.isFinite(TUNING.arenaMemMiB) && TUNING.arenaMemMiB > 0 ? TUNING.arenaMemMiB : null;
-// Every stretch's cap comes from the committed arena memory (ruling C10-N40
-// (5)): while it is null, the full 250 rooms.
+const committedRoom = Number.isFinite(TUNING.roomMemMiB) && TUNING.roomMemMiB > 0 ? TUNING.roomMemMiB : null;
+// Every stretch's cap comes from the committed arena and room memory
+// (ruling C10-N40 (5)), as the server's own does: while either is missing,
+// the full 250 rooms.
 const memForCap = QUICK_MEM !== null ? QUICK_MEM : committedMem;
 try {
   if (guardOk) {
     S.memForCap = memForCap;
-    if (!ONLY || ONLY === 'A') S.A = await stretch({ name: 'A', players: ARENA_CAP, arenasOpen: 1, windowMs: LEN.a, memMiB: memForCap, baseline: true });
-    if (!ONLY || ONLY === 'B') S.B = await stretch({ name: 'B', players: ARENA_CAP + 10, arenasOpen: 2, windowMs: LEN.b, memMiB: memForCap });
-    if (!ONLY || ONLY === 'C') S.C = await stretch({ name: 'C', players: 6 * ARENA_CAP, slow: 6 * ARENA_CAP / SLOW_SHARE, arenasOpen: 6, windowMs: LEN.c, memMiB: memForCap, dev: true, untilFirstEnd: true, mem: true });
+    S.roomForCap = committedRoom;
+    if (!ONLY || ONLY === 'A') S.A = await stretch({ name: 'A', players: ARENA_CAP, arenasOpen: 1, windowMs: LEN.a, memMiB: memForCap, roomMemMiB: committedRoom, baseline: true });
+    if (!ONLY || ONLY === 'B') S.B = await stretch({ name: 'B', players: ARENA_CAP + 10, arenasOpen: 2, windowMs: LEN.b, memMiB: memForCap, roomMemMiB: committedRoom });
+    if (!ONLY || ONLY === 'C') S.C = await stretch({ name: 'C', players: 6 * ARENA_CAP, slow: 6 * ARENA_CAP / SLOW_SHARE, arenasOpen: 6, windowMs: LEN.c, memMiB: memForCap, roomMemMiB: committedRoom, dev: true, untilFirstEnd: true, mem: true });
   }
 } catch (e) {
   setupOk = false;
@@ -1088,6 +1291,15 @@ for (const s of stretches) {
     say(`   arena memory after collection (C10-N40): ${line('before the spawn', s.memBase, s.memBaseAsk, s.memBaseAt)}`);
     say(`     ${line('after the window', s.memPeak, s.memPeakAsk, s.memPeakAt)}`);
     say(`     the windows: lag, CPU, writes and closes ${iso(s.windowAt)} to ${iso(s.windowReadAt)}; /health readings until ${iso(s.samplesEndAt)}; ${r1(s.memLivePerArena)} MiB an arena over ${s.nA} arenas (beside ${r1(s.memPerArena)} MiB from RSS medians); arenas at the reading ${JSON.stringify(s.memOpen)}`);
+  }
+  if (s.roomEmpty || s.roomFull) {
+    const mb = (v) => r1(v / 1048576);
+    const line = (tag, m, ask, at, n) => (m && m.gc
+      ? `${tag} (${n} rooms) asked ${iso(ask)}, answered ${iso(at)}: heapUsed ${mb(m.gc.before.heapUsed)} -> ${mb(m.gc.after.heapUsed)} MB, external ${mb(m.gc.before.external)} -> ${mb(m.gc.after.external)} MB, RSS ${mb(m.gc.before.rss)} -> ${mb(m.gc.after.rss)} MB, two collections ${r1(m.gc.gcMs)} ms, RSS high-water ${r1(m.gc.maxBeforeKB / 1024)} -> ${r1(m.gc.maxAfterKB / 1024)} MB`
+      : `${tag}: no collection answered`);
+    say(`   room memory after collection (C10-N41): ${line('the empty server', s.roomEmpty, s.roomEmptyAsk, s.roomEmptyAt, s.roomsEmpty)}`);
+    say(`     ${line('the bot rooms open', s.roomFull, s.roomFullAsk, s.roomFullAt, s.roomsOpen)}`);
+    say(`     ${Number.isFinite(s.roomMemLive) ? `${r2(s.roomMemLive)} MiB a room over ${s.roomsOpen} rooms (${Math.round(s.roomMemLive * 1024)} KiB)` : 'no figure'}; both before the first client connected and before every window a check reads`);
   }
   say(`   outbound at most ${s.maxOutboundMB} MB; frames skipped ${s.skipped}; sockets detached ${s.detached}; the server's closes ${JSON.stringify(s.serverCloses)}; slow readers gone ${s.slowClosed} of ${s.slowCount} (seen as ${JSON.stringify(s.slowCodes)}); room cap offsets ${JSON.stringify(s.offsets)}`);
   say(`   egress mean ${r2(s.egressKBps)} KB/s (most ${r2(s.egressMaxKBps)}); ticks at most ${s.tickLagMax} ms late; this process's own lag p99/max ${r1(s.ownLag && s.ownLag.p99)}/${r1(s.ownLag && s.ownLag.max)} ms; shots ${s.shots}`);
@@ -1167,6 +1379,13 @@ const memC = S.C ? S.C.memLivePerArena : null;
 const arenaMemMiB = Number.isFinite(memC) && memC > 0 ? Math.ceil(memC * 10) / 10 : null;
 const memOpenOk = !!(S.C && S.C.memOpen && S.C.memOpen.length === S.C.nA && S.C.memOpen.every((a) => a.open));
 pass(ran && arenaMemMiB !== null && memOpenOk, `11 arenaMemMiB measured after two collections, positive, with every arena of C open: ${arenaMemMiB === null ? `none (${S.C ? (S.C.memBase && S.C.memBase.gc && S.C.memPeak && S.C.memPeak.gc ? `${r1(memC)} MiB an arena is not positive` : 'the probe did not collect and answer') : 'C did not run'})` : `${arenaMemMiB} MiB`}${S.C && !memOpenOk ? `; arenas at the reading ${JSON.stringify(S.C.memOpen)}` : ''}`);
+// Stretch C's room memory, in the same unit (ruling C10-N41 (3)): a figure
+// of 0 or less FAILs, as does a reading with any room open on the "empty"
+// server or with other than the rooms made open at the second.
+const roomC = S.C ? S.C.roomMemLive : null;
+const roomMemMiB = Number.isFinite(roomC) && roomC > 0 ? Math.ceil(roomC * 10) / 10 : null;
+const roomOpenOk = !!(S.C && S.C.roomsEmpty === 0 && S.C.rooms > 0 && S.C.roomsOpen === S.C.rooms);
+pass(ran && roomMemMiB !== null && roomOpenOk, `12 roomMemMiB measured after two collections, positive, on C's empty server and with its ${S.C ? S.C.rooms : '?'} bot rooms open: ${roomMemMiB === null ? `none (${S.C ? (S.C.roomEmpty && S.C.roomEmpty.gc && S.C.roomFull && S.C.roomFull.gc ? `${Number.isFinite(roomC) ? r2(roomC) : roomC} MiB a room is not positive` : 'the probe did not collect and answer') : 'C did not run'})` : `${roomMemMiB} MiB`}${S.C && !roomOpenOk ? `; rooms at the readings ${S.C.roomsEmpty} and ${S.C.roomsOpen}, ${S.C.rooms} made` : ''}`);
 
 // ---- The re-test bench, and the arena memory ----------------------------------------------------
 say(`-- the gen re-test (tools/worldboss/retest-bench.mjs, ${LEN.benchRuns} runs a boss); ${batt() || 'no pmset'}`);
@@ -1182,16 +1401,32 @@ const retestWorstMs = Math.max(worstOf(b50), worstOf(b100));
 
 const passed = verdict.filter(Boolean).length;
 const rssMem = S.C && Number.isFinite(S.C.memPerArena) ? r1(S.C.memPerArena) : null;
-say(`-- ${passed} of ${verdict.length} checks passed; lagP99Ms ${r1(lagP99Ms)}, peakRssMB ${r1(peakRssMB)}, maxOutboundMB ${maxOutboundMB}, egressKBps ${r2(egressKBps)}, wbCpuPct ${r1(wbCpuPct)}, snapshotP99Ms ${r1(snapshotP99Ms)}, retestWorstMs ${r1(retestWorstMs)}, heapLimitMB ${heapSeen.map((x) => limMB(x.limit)).join('/')}, arenaMemMiB ${arenaMemMiB} (RSS-based ${rssMem}; tuning.json has ${TUNING.arenaMemMiB}; the caps used ${S.memForCap === undefined || S.memForCap === null ? 'none: 250 rooms' : S.memForCap})`);
-if (arenaMemMiB !== null) say(`   with ${arenaMemMiB} MiB an arena, six arenas lower the room cap to ${capFor(6, arenaMemMiB)} (by ${6 * Math.ceil(arenaMemMiB / ROOM_MIB)} rooms)`);
-const ok = setupOk && passed === verdict.length && verdict.length === 11;
+const capsUsed = `${S.memForCap === undefined || S.memForCap === null ? 'no arena memory' : `arena ${S.memForCap}`} and ${S.roomForCap === undefined || S.roomForCap === null ? 'no room memory' : `room ${S.roomForCap}`} MiB: ${S.memForCap > 0 && S.roomForCap > 0 ? `${roomsPerArena({ arenaMemMiB: S.memForCap, roomMemMiB: S.roomForCap })} rooms an arena` : '250 rooms'}`;
+say(`-- ${passed} of ${verdict.length} checks passed; lagP99Ms ${r1(lagP99Ms)}, peakRssMB ${r1(peakRssMB)}, maxOutboundMB ${maxOutboundMB}, egressKBps ${r2(egressKBps)}, wbCpuPct ${r1(wbCpuPct)}, snapshotP99Ms ${r1(snapshotP99Ms)}, retestWorstMs ${r1(retestWorstMs)}, heapLimitMB ${heapSeen.map((x) => limMB(x.limit)).join('/')}, arenaMemMiB ${arenaMemMiB} (RSS-based ${rssMem}; tuning.json has ${TUNING.arenaMemMiB}), roomMemMiB ${roomMemMiB} (tuning.json has ${TUNING.roomMemMiB}); the caps used ${capsUsed}`);
+if (arenaMemMiB !== null && roomMemMiB !== null) {
+  const per = roomsPerArena({ arenaMemMiB, roomMemMiB });
+  say(`   with ${arenaMemMiB} MiB an arena and ${roomMemMiB} MiB a room, an arena costs ceil(${arenaMemMiB} / ${roomMemMiB}) = ${per} rooms, and the room cap is ${[1, 2, 3, 4, 5, 6].map((n) => `${n} arena${n > 1 ? 's' : ''} ${capFor(n, arenaMemMiB, roomMemMiB)}`).join(', ')}`);
+}
+const ok = setupOk && passed === verdict.length && verdict.length === 12;
+// --record writes the two figures and nothing else: the arenaMemMiB line
+// becomes it and a roomMemMiB line beside it (one already there is
+// replaced), and the file must then parse to what it held at the start
+// with only those two values changed, or nothing is written.
 if (ok && RECORD && !QUICK) {
-  if (!(arenaMemMiB > 0)) say('  not recorded: no arena memory was measured');
+  if (!(arenaMemMiB > 0 && roomMemMiB > 0)) say('  not recorded: the arena or the room memory was not measured');
   else {
     const text = readFileSync(TUNING_FILE, 'utf8');
-    const next = text.replace(/^ {2}"arenaMemMiB": (?:null|[0-9.]+),$/m, `  "arenaMemMiB": ${arenaMemMiB},`);
-    if (next === text && TUNING.arenaMemMiB !== arenaMemMiB) say('  not recorded: tuning.json has no "arenaMemMiB" line to write');
-    else { writeFileSync(TUNING_FILE, next); say(`  recorded: tuning.json arenaMemMiB ${arenaMemMiB}`); }
+    const lines = text.split('\n').filter((l) => !/^ {2}"roomMemMiB": /.test(l));
+    const at = lines.findIndex((l) => /^ {2}"arenaMemMiB": (?:null|[0-9.]+),$/.test(l));
+    if (at < 0) say('  not recorded: tuning.json has no "arenaMemMiB" line to write');
+    else {
+      lines.splice(at, 1, `  "arenaMemMiB": ${arenaMemMiB},`, `  "roomMemMiB": ${roomMemMiB},`);
+      const next = lines.join('\n');
+      let parsed = null;
+      try { parsed = JSON.parse(next); } catch { parsed = null; }
+      if (!isDeepStrictEqual(parsed, { ...TUNING, arenaMemMiB, roomMemMiB })) say('  not recorded: the edit would change tuning.json beyond arenaMemMiB and roomMemMiB (or the file changed during the run)');
+      else { writeFileSync(TUNING_FILE, next); say(`  recorded: tuning.json arenaMemMiB ${arenaMemMiB}, roomMemMiB ${roomMemMiB}`); }
+    }
   }
 }
 say(`   ${batt() || 'no pmset'}`);

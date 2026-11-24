@@ -15,20 +15,31 @@ services:
     # needed to BUILD the native apps. The server never imports it, so there is
     # no reason to install ~50MB of it on every deploy.
     buildCommand: npm install --omit=dev
-    # THE HEAP IS PINNED AT 256 MB (ruling C10-N40; RISK-014). The Starter
-    # instance has 512 MB, and V8 sizes its heap from the memory it detects:
-    # if Node on Render read the host's memory instead of the instance's, the
-    # heap could grow lazily past the instance's RAM. 256 is V8's own
-    # old-space size for 512 MB of physical memory, so nothing changes where
-    # Node already detects the instance, and the worst case (old space,
-    # young generation, code and native memory) stays under the load test's
-    # 430 MB RSS budget (spec 12.2) by construction. The flag is on the start
-    # command only, never NODE_OPTIONS, so the build's npm install is not
-    # limited. test/wb_load.mjs reads it from this line and starts its server
-    # with it, and the Dockerfile's CMD must carry the same value. This file
-    # must match the live service: the live service's Start Command is
-    # changed by hand on Render to match (the owner does it at G2), and
-    # /health's heapLimitMB shows the pin is live.
+    # THE V8 HEAP IS PINNED AT 256 MB OF OLD SPACE (ruling C10-N40; RISK-014).
+    # The Starter instance has 512 MB, and V8 sizes its heap from the memory
+    # it detects: if Node on Render read the host's memory instead of the
+    # instance's, the heap could grow lazily past the instance's RAM. 256 is
+    # V8's own old-space size for 512 MB of physical memory, so nothing
+    # changes where Node already detects the instance.
+    # The pin bounds the V8 heap only: 256 MB of old space, plus the young
+    # generation, so heap_size_limit reads 352 MB on Node 26 (/health's
+    # heapLimitMB; on this file's Node 22 it must read 256 to 360, ruling
+    # C10-N41 (1)). Buffers and other native memory, and the code, fall
+    # outside it, so the pin alone does not hold RSS under the load test's
+    # 430 MB budget (spec 12.2). The load test measures the whole process on
+    # this pin instead: peak RSS 325.2 MB, the largest of its three
+    # stretches, each at the full 250 rooms (task S25, run 2; rulings
+    # C10-N41 (2), C10-N42), and 357.2 MB in the run that measured
+    # roomMemMiB (task S30). RSS moves by tens of MB from run to run.
+    # The flag is on the start command only, never NODE_OPTIONS, so the
+    # build's npm install is not limited. package.json's start carries it
+    # too (final review R-7), so `npm start` runs pinned as well.
+    # test/wb_load.mjs reads it from this line and starts its servers with
+    # it, and its check 9 fails when the Dockerfile's CMD or package.json's
+    # start disagree (run-all.sh runs that check every time, through
+    # wb_load --guards). This file must match the live service: the live
+    # service's Start Command is changed by hand on Render to match (the
+    # owner does it at G2), and /health's heapLimitMB shows the pin is live.
     startCommand: node --max-old-space-size=256 server.js
     envVars:
       - key: NODE_VERSION

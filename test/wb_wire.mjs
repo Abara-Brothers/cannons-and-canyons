@@ -59,6 +59,15 @@ import { createShells } from '../public/wb/wb-shells.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TUNING = JSON.parse(readFileSync(path.join(ROOT, 'server', 'worldboss', 'tuning.json'), 'utf8'));
+// The room cap case (5.12): an arena costs ceil(arenaMemMiB / roomMemMiB)
+// rooms, both live memory from one load-test run (ruling C10-N42). W1's
+// WB_TEST_ARENA_MEM_MIB stands in for the arena memory with sixty rooms'
+// worth of tuning.json's own roomMemMiB (to 0.1 MiB), so its one arena
+// lowers the cap well clear of the 100-room floor.
+const ROOM_MEM = TUNING.roomMemMiB;
+const ROOM_MEASURED = Number.isFinite(ROOM_MEM) && ROOM_MEM > 0;
+const CAP_MEM = ROOM_MEASURED ? Math.round(ROOM_MEM * 600) / 10 : 140;
+const CAP_PER = ROOM_MEASURED ? Math.ceil(CAP_MEM / ROOM_MEM) : 0;
 const t = makeSuite('wb_wire');
 const { ok, eq } = t;
 
@@ -168,7 +177,7 @@ async function devAsk(c, cmd, extra = {}) {
 // for a spawn a few seconds after their boot.
 const ready = (async () => {
   const [W1, W2, W3, W4] = await Promise.all([
-    world({ spawnIn: 9000, env: { WB_TEST_ARENA_MEM_MIB: '140' } }),
+    world({ spawnIn: 9000, env: { WB_TEST_ARENA_MEM_MIB: String(CAP_MEM) } }),
     world({ env: { WORLD_BOSS: 'off' } }),
     world({ migrated: false }),
     world({ spawnIn: 9000 }),
@@ -326,10 +335,11 @@ t.case('an old client (no caps) never receives a wb frame', async () => {
 t.case('room cap lowered while live and restored after', async () => {
   const { W1 } = await ready;
   const dev = W1.dev;
+  ok(ROOM_MEASURED, `tuning.json carries a measured roomMemMiB (${ROOM_MEM}): without it no arena lowers the cap`);
   const h = await W1.health();
-  eq(h && h.worldBoss && h.worldBoss.roomCapOffset, 100, 'while live: one arena of 140 MiB is 100 rooms (ceil(140 / 1.4))');
+  eq(h && h.worldBoss && h.worldBoss.roomCapOffset, CAP_PER, `while live: one arena of ${CAP_MEM} MiB is ceil(${CAP_MEM} / ${ROOM_MEM}) = ${CAP_PER} rooms`);
   const s = await devAsk(dev, 'status');
-  eq(s && s.data && [s.data.roomCap, s.data.roomCapOffset], [150, 100], 'and the engine\'s cap is 250 - 100 = 150');
+  eq(s && s.data && [s.data.roomCap, s.data.roomCapOffset], [250 - CAP_PER, CAP_PER], `and the engine's cap is 250 - ${CAP_PER} = ${250 - CAP_PER}`);
   const end = await devAsk(dev, 'endLive');
   eq(end && end.ok, true, `the developer ends the live boss: ${JSON.stringify(end)}`);
   const after = await until(async () => { const j = await W1.health(); return j && j.worldBoss && j.worldBoss.state !== 'live' && j.worldBoss.roomCapOffset === 0 ? j : null; }, 15000, 200);

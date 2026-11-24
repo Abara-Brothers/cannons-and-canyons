@@ -302,6 +302,15 @@ run wb_sim node test/wb_sim.mjs
 # Self-hosted: it spawns the real server.js on free ports against the mock
 # Supabase (test/fixtures/wb-mock-db.mjs), never the live database.
 run wb_wire node test/wb_wire.mjs
+# The load test's fast half, every run (final review R-5, R-7; WB_LOAD or
+# not): the heap pin (render.yaml's startCommand, the Dockerfile's CMD and
+# package.json's start agree), and the guards of the two test-only switches,
+# WB_TEST_SPAWN_AT and WB_TEST_ARENA_MEM_MIB, each honoured against a
+# database on 127.0.0.1 and ignored against any other host: in process, and
+# in two real server.js processes side by side, one against [::1] (this
+# machine under another name, so nothing leaves it). Seconds, no load. Its
+# servers always take free ports, so PORT is taken out of its environment.
+run wb_load_guards env -u PORT node test/wb_load.mjs --guards
 # The World Boss protocol (spec 5.9, 5.12): the snap, tick and state frames in
 # their pinned shapes, the two-character handles, an arena's frame stringified
 # once for every socket, no identity, account id or squad code in any frame,
@@ -671,8 +680,9 @@ else
   # over six with 30 slow readers and a test arena's 49-tank crowd; the eight
   # budgets (lag, RSS, outbound, closes, boss health, egress, CPU, snapshot
   # writes), on the heap render.yaml's startCommand pins (ruling C10-N40),
-  # and the arena memory after collection. About 35 minutes, so it runs
-  # only with WB_LOAD=1 (the release run sets it). Under this file it takes
+  # and the arena and room memory after collection. About 35 minutes, so it
+  # runs only with WB_LOAD=1 (the release run sets it); its pin and guard
+  # cases run every time, as wb_load_guards above. Under this file it takes
   # free ports: PORT is this run's shared server's, so it is taken out of
   # its environment (ruling RL-15), while a direct PORT=3202 node
   # test/wb_load.mjs still uses 3202. Against the mock Supabase on

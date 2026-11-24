@@ -63,6 +63,9 @@ const SUITES = {
   wb_push: ['test/wb_push.mjs'],
   game_core_wb: ['test/game_core_wb.mjs'],
   house_rules: ['test/house-rules.mjs'],
+  // The load test's fast half (final review R-5): its servers take free ports
+  // whatever PORT says, and it needs no WB_LOAD.
+  wb_load_guards: ['test/wb_load.mjs', '--guards'],
 };
 // A suite stopped past its limit is MISSED, never CAUGHT, and its process
 // group is killed (it is this sweep's own child, started in a group of its
@@ -396,6 +399,15 @@ const MUTATIONS = [
   { id: 'socket-budgets', guard: 'the per-socket budgets for join/resume, record and carry', file: IX, suite: 'wb_recovery',
     find: '    if (s.tokens < 1) return false;' + NL + '    s.tokens -= 1;',
     replace: '    s.tokens -= 1;' },
+
+  // The final review's fix round (S30: R-5): each test-only switch honoured
+  // only against a database on 127.0.0.1 or localhost.
+  { id: 'test-spawn-host', guard: 'WB_TEST_SPAWN_AT only against a database on this machine', file: IX, suite: 'wb_load_guards',
+    find: "const testSpawnAt = (env.SB_HOST === '127.0.0.1' || env.SB_HOST === 'localhost') && ",
+    replace: 'const testSpawnAt = ' },
+  { id: 'test-arena-mem-host', guard: 'WB_TEST_ARENA_MEM_MIB only against a database on this machine', file: 'server.js', suite: 'wb_load_guards',
+    find: "if ((sbHost === '127.0.0.1' || sbHost === 'localhost') && process.env.WB_TEST_ARENA_MEM_MIB) {",
+    replace: 'if (process.env.WB_TEST_ARENA_MEM_MIB) {' },
 ];
 
 // ---- Helpers ---------------------------------------------------------------------------

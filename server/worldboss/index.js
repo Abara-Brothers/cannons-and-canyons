@@ -128,7 +128,6 @@ const LIVE_PASSED_MS = EVENT_LONGEST_MS + OUTAGE_GRACE_MS;
 const RESTART_CODE = 1012;          // shutdown()'s close in server.js: clients reconnect as after a restart
 const RESTART_WHY = 'server restarting';
 const PENDING_CAP = 65536;          // 5.10: pending holds 64 KB at most, measured as jsonb
-const ROOM_MIB = 1.4;               // 5.12: a room's measured memory
 // The fight's own drive beat (45 ms): the runtime steps its fights on it, so
 // every timer of a fight (a drive tick, a respawn, an arrival) is acted on
 // within a beat of its moment, and the test crowd's computer tanks stop
@@ -200,6 +199,24 @@ const identityOfRow = (r) => (r.user_id != null ? `u:${String(r.user_id).toLower
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 // An identity a results row can hold, as event.js's isIdentity.
 const isIdentity = (v) => typeof v === 'string' && (/^u:./.test(v) || /^r:[1-9][0-9]*$/.test(v));
+
+// 5.12: THE ROOMS AN OPEN ARENA COSTS. An arena's measured memory over a
+// room's, rounded up to whole rooms: tuning.json's arenaMemMiB and
+// roomMemMiB, both live memory after collection (heapUsed + external),
+// measured in the same load-test run and written by test/wb_load.mjs
+// --record (ruling C10-N42). The two are in one unit on purpose: the
+// constant this replaces, 1.4 MiB a room, was RSS with garbage in it, and
+// dividing the live arenaMemMiB by it mixed the units (final review R-4);
+// it is gone, and no RSS figure is divided by a live one. 0 while either is
+// unmeasured (null, missing, not a positive number), so the cap never moves
+// on a guess. The room engine keeps the lowered cap at 100 rooms or more
+// (public/room-engine.js roomCapNow), so this is never a cap below that
+// floor. Exported for test/wb_load.mjs, so the load test sets its rooms by
+// this rule and not by a copy of it.
+export function roomsPerArena(tuning) {
+  const a = tuning ? tuning.arenaMemMiB : null, r = tuning ? tuning.roomMemMiB : null;
+  return Number.isFinite(a) && a > 0 && Number.isFinite(r) && r > 0 ? Math.ceil(a / r) : 0;
+}
 
 export function createWorldBoss(deps = {}) {
   for (const f of ['now', 'report', 'randInt', 'identityOf', 'nameOf', 'squadOf', 'blockedBy', 'sockets']) {
@@ -717,14 +734,13 @@ export function createWorldBoss(deps = {}) {
     return ids;
   }
 
-  // 5.12: while an event is live, the room engine's cap is lowered by the
-  // arenas' measured memory (tuning.json arenaMemMiB, from the load test),
-  // and restored when it ends.
+  // 5.12: while an event is live, the room engine's cap is lowered by
+  // roomsPerArena(tuning) rooms for each open arena (an arena's measured
+  // memory over a room's, above), and restored when it ends.
   function roomCap() {
     let n = 0;
     if (held && !held.over) for (const f of held.ev.arenas) if (f.state !== 'closed') n++;
-    const per = Number.isFinite(tuning && tuning.arenaMemMiB) && tuning.arenaMemMiB > 0 ? Math.ceil(tuning.arenaMemMiB / ROOM_MIB) : 0;
-    setRoomOffset(n * per);
+    setRoomOffset(n * roomsPerArena(tuning));
   }
   function setRoomOffset(v) {
     if (v === roomOffset) return;
