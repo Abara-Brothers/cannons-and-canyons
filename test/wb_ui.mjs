@@ -842,7 +842,7 @@ if (want('c21')) {
       assert.equal(await text('#bay .wbr-n'), '4 of 13');
       assert.match(await text('#bay .wbr-h'), /^World Boss\s*Arena badge: the highest level you have beaten$/);
       const GREY = 'rgb(122, 137, 176)';
-      const icons = await cdp.ev(`[...document.querySelectorAll('#bay .wba')].map((e) => { const parts = [...e.querySelectorAll('svg > *, svg g > *')].filter((x) => x.tagName !== 'g').map((x) => { const c = getComputedStyle(x); return [c.fill, c.stroke]; });
+      const icons = await cdp.ev(`[...document.querySelectorAll('#bay .wbr-ic')].map((e) => { const parts = [...e.querySelectorAll('svg > *, svg g > *')].filter((x) => x.tagName !== 'g').map((x) => { const c = getComputedStyle(x); return [c.fill, c.stroke]; });
         return { id: e.dataset.ach, got: e.classList.contains('got'), parts, vb: e.querySelector('svg').getAttribute('viewBox').split(' ').slice(2).join(' '), title: e.title }; })`);
       assert.equal(icons.length, 13);
       assert.ok(icons.every((i) => i.vb === '24 24'), 'an icon is not on a 24 x 24 view box');
@@ -1056,13 +1056,22 @@ if (want('c21')) {
             if (w.right > cb.right - 1 || w.left < cb.left + 1 || w.bottom > cb.bottom - 1 || w.top < cb.top + 1) spill.push(e.textContent.trim().slice(0, 24)); }
           const head = q('#bay .wbr-h');
           return { u, card: box(card), col: box(col), cv: box(q('#bay .wbm canvas')), achs: box(q('#bay .achs')), head: box(head), stage: box(q('#bay .stage')), words, spill,
-            icons: [...document.querySelectorAll('#bay .wba')].map(box), headCut: head.scrollWidth > head.clientWidth + 0.5, cut: [...document.querySelectorAll('#bay .wbr-k b,#bay .wbr-c,#bay .wbr-n')].filter((e) => e.scrollWidth > e.clientWidth + 0.5).map((e) => e.textContent) };
+            icons: [...document.querySelectorAll('#bay .wbr-i > *')].map((e) => ({ ...box(e), pos: getComputedStyle(e).position })), row: box(q('#bay .wbr-i')), headCut: head.scrollWidth > head.clientWidth + 0.5, cut: [...document.querySelectorAll('#bay .wbr-k b,#bay .wbr-c,#bay .wbr-n')].filter((e) => e.scrollWidth > e.clientWidth + 0.5).map((e) => e.textContent) };
         })()`);
         const V = v.name, e = 0.6;
         assert.ok(g.card.l >= g.col.l - e && g.card.r <= g.col.r + e, V + ': the card is wider than its column ' + JSON.stringify([g.card, g.col]));
         assert.ok(g.card.t >= g.stage.t - e && g.card.b <= g.stage.b + e, V + ': the card is off the page');
         assert.ok(g.cv.l >= g.card.l - e && g.cv.r <= g.card.r + e && g.cv.t >= g.card.t - e && g.cv.b <= g.card.b + e, V + ': the badge spills out of the card');
         assert.ok(g.icons.every((i) => i.r <= g.card.r + e && i.l >= g.card.l - e), V + ': an icon runs out of the card');
+        // Each achievement icon sits in its own row, in order (final review C-1:
+        // the alerts sheet's page-wide .wba rule once made every icon
+        // position:fixed, all 13 stacked at the card's corner, and the card
+        // check above stayed green). The icons are picked by place, not by
+        // class, so this holds whatever class they carry.
+        assert.equal(g.icons.length, 13, V + ': the row holds ' + g.icons.length + ' icons');
+        assert.deepEqual(g.icons.map((i) => i.pos).filter((p) => p !== 'static'), [], V + ': an icon is taken out of its row');
+        assert.ok(g.icons.every((i) => i.l >= g.row.l - e && i.r <= g.row.r + e && i.t >= g.row.t - e && i.b <= g.row.b + e), V + ': an icon lies outside its row ' + JSON.stringify({ row: g.row, icons: g.icons }));
+        assert.ok(g.icons.every((i, k) => k === 0 || i.l > g.icons[k - 1].l), V + ': the icons do not run left to right ' + JSON.stringify(g.icons.map((i) => i.l)));
         assert.deepEqual(g.spill, [], V + ': text spills out of the card');
         assert.deepEqual(g.cut, [], V + ': a line is cut short');
         assert.equal(g.headCut, false, V + ': the heading line is cut short');
@@ -2237,7 +2246,11 @@ if (want('c15')) {
   };
 
   try {
-    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: `try { localStorage.setItem('cc_wb_seen', '1'); } catch {}` });
+    // Arena detail pinned to High, set as a player sets it (as c13 does): under
+    // Auto a slow frame on a loaded machine steps the fight down mid-test
+    // (task C22), which changes the DPR and the cinema's fractions under these
+    // cases (final review FR-36).
+    await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: `try { localStorage.setItem('cc_wb_seen', '1'); localStorage.setItem('cc_wb_detail', 'high'); } catch {}` });
     await stubSocket(cdp);
     await motion(false);
 
@@ -2388,6 +2401,9 @@ if (want('c15')) {
       assert.deepEqual(r2, { before: 2, after: 0, puffs: 2, p: 0 });
     });
 
+    await t('c15 ran at Arena detail High', async () => {
+      assert.deepEqual(await cdp.ev(`({ choice: localStorage.getItem('cc_wb_detail'), level: WB.peek() ? WB.peek().level : null })`), { choice: 'high', level: 2 });
+    });
     await t('c15 no page errors', () => { assert.deepEqual(cdp.errors, []); });
   } finally {
     cdp.close(); srv.stop();
@@ -4101,6 +4117,8 @@ if (want('r8')) {
       const lob = await cdp.ev(`(() => { const b = document.querySelector('#bay [data-old="notifyBtn"]'); return b ? { t: b.textContent, hidden: b.classList.contains('hidden') } : null; })()`);
       assert.ok(lob, 'the lobby has no nudge button');
       assert.equal(lob.t, 'Nudge me when they join');
+      // Spec 8.3, its iOS line: the lobby button is unhidden on iOS from build 10.
+      assert.equal(lob.hidden, false, 'the lobby\'s nudge button is hidden on iOS');
     });
     await t('r8 no page errors', () => { assert.deepEqual(cdp.errors, []); });
   } finally {

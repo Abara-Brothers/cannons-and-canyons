@@ -2267,7 +2267,7 @@ function wbrBlock() {
   const have = rec && rec.achievements && typeof rec.achievements === 'object' ? rec.achievements : {};
   let earned = 0;
   const icons = WBR_ACH.map((a) => { const got = !!have[a[0]]; if (got) earned++;
-    return '<span class="wba' + (got ? ' got' : '') + '" role="listitem" data-ach="' + a[0] + '" title="' + esc(a[1] + ' - ' + a[2]) + '" aria-label="' + esc(a[1] + ', ' + (got ? 'earned' : 'not yet earned') + '. ' + a[2]) + '">' + WBR_IC[a[3]] + '</span>'; }).join('');
+    return '<span class="wbr-ic' + (got ? ' got' : '') + '" role="listitem" data-ach="' + a[0] + '" title="' + esc(a[1] + ' - ' + a[2]) + '" aria-label="' + esc(a[1] + ', ' + (got ? 'earned' : 'not yet earned') + '. ' + a[2]) + '">' + WBR_IC[a[3]] + '</span>'; }).join('');
   return '<div class="wbr-h"><span class="wbr-t">World Boss</span><span class="wbr-s">Arena badge: the highest level you have beaten</span></div>'
     + '<div class="card wbr-card" data-wbr>'
     + '<div class="wbm" role="img" data-lv="' + cap + '" style="--lc:' + col + '" aria-label="' + (cap ? 'Arena badge: Level ' + cap + ' ' + WBR_LV[cap][0] + ', the highest World Boss level beaten' : 'No arena badge yet') + '">'

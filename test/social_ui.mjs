@@ -83,6 +83,11 @@ await send('Page.enable'); await send('Runtime.enable');
 // with a pointer-catching canvas for six seconds on a fresh load. test/intro.mjs
 // owns it. Scripts for new documents only run while the Page domain is enabled.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__ccNoIntro = true;' });
+// Focus behaves as on a phone in front of its player (final review FR-26, as
+// camera.mjs and squad_ui.mjs do): a headless page is not reliably the
+// focused window, so without this the focus events behind the focus cases
+// and the keyboard lift below depend on when Chrome gives the page focus.
+await send('Emulation.setFocusEmulationEnabled', { enabled: true });
 
 // The copy, from its authorities, written with escapes so this file stays ASCII
 // — public/bay.js emits the entities &ndash; and &mdash;, and textContent gives

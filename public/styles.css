@@ -2883,9 +2883,9 @@ body.dock-learned #dock.collapsed .dock-tab { animation: dtBeckon 2s ease-in-out
   #bay .wbr-k small{font-family:Barlow,system-ui,sans-serif;font-weight:600;font-size:calc(13 * var(--u));color:#b3c0de}
   #bay .wbr-a{display:flex;align-items:center;justify-content:space-between;gap:calc(6 * var(--u))}
   #bay .wbr-i{display:flex;gap:calc(3 * var(--u));min-width:0}
-  #bay .wba{flex:none;width:calc(19 * var(--u));height:calc(19 * var(--u));display:block}
-  #bay .wba svg{display:block;width:100%;height:100%}
-  #bay .wba:not(.got) svg *{fill:none;stroke:#7a89b0;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
+  #bay .wbr-ic{flex:none;width:calc(19 * var(--u));height:calc(19 * var(--u));display:block}
+  #bay .wbr-ic svg{display:block;width:100%;height:100%}
+  #bay .wbr-ic:not(.got) svg *{fill:none;stroke:#7a89b0;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
   #bay .wbr-n{flex:none;font-family:Rajdhani,system-ui,sans-serif;font-weight:700;font-size:calc(15 * var(--u));letter-spacing:.04em;color:#eef3ff;white-space:nowrap}
   #bay .wbr-c{display:block;font-family:Barlow,system-ui,sans-serif;font-weight:500;font-size:calc(13 * var(--u));line-height:1.25;color:#b3c0de}
 
