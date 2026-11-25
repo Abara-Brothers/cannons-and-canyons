@@ -21,8 +21,13 @@
 // (test/fixtures/wb-script-stub.mjs). Several cases fight with a tuning of
 // their own (a small H, so a few shells are a real part of the bar; an M or
 // an F other than the starting 1.0 and 0.6; a crowd factor that is not
-// flat), so a rule that read the wrong number would show; the others use
-// server/worldboss/tuning.json itself.
+// flat), so a rule that read the wrong number would show. The cases whose
+// numbers were worked out by hand from the starting tuning fight on it,
+// pinned byte for byte at test/fixtures/wb-tuning-start.json (kit.mjs
+// startTuning; ruling C10-N38): the merge at 15, the bar's refill, the shares
+// at a merge and the mega maximum's scaling, with their own H, M and F laid
+// over it. The others use server/worldboss/tuning.json itself, so they check
+// the tuning that ships.
 //
 // The case labels and their count (14) are the plan's; later tasks count on
 // the running total (72 after this section), so the edges of each rule are

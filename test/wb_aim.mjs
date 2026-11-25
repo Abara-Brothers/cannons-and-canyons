@@ -894,7 +894,13 @@ t.case('typical and poor bots at Stormwing fire the same shots as before C10-N37
     A.run(A.fight.startAt + 120000);
     const shots = A.fires.map((f) => [f.at - A.fight.startAt, f.shot.w, f.shot.a, f.shot.p, f.shot.f, !!(f.r && f.r.ok)]);
     ok(shots.length >= 12 && shots.some((q) => q[1] !== 'cannon'), `${name}: ${shots.length} shots, ${shots.filter((q) => q[1] !== 'cannon').length} with a special`);
-    eq(JSON.stringify(shots), JSON.stringify(STORMWING_BEFORE[name]), `${name}: the same shots as before, to the byte`);
+    // Exact, to the byte; on a failure the message also names the first shot
+    // that differs and both of its forms, since the kit clips a long value
+    // (final review FR-54).
+    const want = STORMWING_BEFORE[name];
+    const at = Array.from({ length: Math.max(shots.length, want.length) }, (_, k) => k).find((k) => JSON.stringify(shots[k]) !== JSON.stringify(want[k]));
+    const where = at === undefined ? '' : `; first differing shot ${at} of ${shots.length} (want ${want.length}): got ${JSON.stringify(shots[at])}, want ${JSON.stringify(want[at])}`;
+    eq(JSON.stringify(shots), JSON.stringify(want), `${name}: the same shots as before, to the byte${where}`);
   }
 });
 

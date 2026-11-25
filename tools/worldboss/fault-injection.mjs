@@ -17,7 +17,9 @@
 // that matches nothing proves nothing. Each mutation is made in a scratch
 // copy of the working tree, the named suite is run there, and a non-zero
 // exit that names a failing check is CAUGHT. Anything else is MISSED, and
-// the sweep exits 1 when anything is.
+// the sweep exits 1 when anything is. It exits 2 on a fault of its own (an
+// anchor, a list fault, a suite it could not start), and 128 plus the
+// signal's number when a signal stops it (final review FR-68, FR-69).
 //
 // THE SCRATCH COPY. A `git worktree` of the commit this run started at, under
 // a fresh fs.mkdtempSync(os.tmpdir()/cc-wb-fi-) directory, so two sessions
@@ -66,6 +68,9 @@ const SUITES = {
   // The load test's fast half (final review R-5): its servers take free ports
   // whatever PORT says, and it needs no WB_LOAD.
   wb_load_guards: ['test/wb_load.mjs', '--guards'],
+  // The tuning harness's own suite (final review R-2): its gate case spawns a
+  // one-cell dry run on a temporary copy of the tuning.
+  wb_sim: ['test/wb_sim.mjs'],
 };
 // A suite stopped past its limit is MISSED, never CAUGHT, and its process
 // group is killed (it is this sweep's own child, started in a group of its
@@ -247,9 +252,12 @@ const MUTATIONS = [
     find: '      firer: sh.firer, t0: sh.t0, wells: sh.wells, onContact,' + NL + '    });',
     replace: '      firer: sh.firer, t0: sh.t0, wells: sh.wells, onContact,' + NL + '    });' + NL
       + '    for (const o of seats.values()) if (o.id !== sh.by && o.alive) st.tanks.push({ x: o.x, y: o.y, scale: 1, facing: o.facing, alive: true });' },
+  // Caught by the behaviour, not only by shot-state's shape (final review
+  // FR-66): the shell that falls on its own tank must pass through it.
   { id: 'firer-wreck', guard: 'the firer as a wreck', file: 'public/wb/shot-state.js', suite: 'wb_fight',
     find: 'tanks: [{ x: firer.x, y: firer.y, scale: 1, facing: firer.facing, alive: false }],',
-    replace: 'tanks: [{ x: firer.x, y: firer.y, scale: 1, facing: firer.facing, alive: true }],' },
+    replace: 'tanks: [{ x: firer.x, y: firer.y, scale: 1, facing: firer.facing, alive: true }],',
+    expect: /shell flies through every tank, firer included/ },
 
   // Damage (4.6, 4.7).
   { id: 'weak-x2', guard: 'weak x2', file: F, suite: 'wb_fight',
@@ -283,9 +291,30 @@ const MUTATIONS = [
     find: '    const secs = Number.isFinite(ttl) ? Math.max(0, Math.floor(ttl)) : undefined;',
     replace: '    const secs = undefined;' },
 
-  { id: 'simulate-shot-defaults', guard: 'the simulateShot defaults', file: 'public/game-core.js', suite: 'game_core_wb',
+  // The simulateShot defaults (5.7): each World Boss option, absent, is what
+  // the function did before it, so no other mode moves. One mutation per
+  // option (final review FR-67): gravityMul, wells, bounds.w, bounds.h and
+  // intercept, the four things spec 5.7 adds (bounds has two). Each default
+  // is set to a value the World Boss itself could pass (its world's height, a
+  // well, an interceptor that lets every shell fly on), except bounds.w,
+  // whose default is taken out: the World Boss world's 49,800 moves no shot
+  // of the golden record, whose Air Strikes never clamp near the edge, so only
+  // a lost default shows there.
+  { id: 'simulate-shot-defaults', guard: 'the simulateShot defaults: gravityMul', file: 'public/game-core.js', suite: 'game_core_wb',
     find: 'const wbGrav = Number.isFinite(state.gravityMul) ? state.gravityMul : 1;',
     replace: 'const wbGrav = Number.isFinite(state.gravityMul) ? state.gravityMul : 1.001;' },
+  { id: 'simulate-shot-default-wells', guard: 'the simulateShot defaults: wells', file: 'public/game-core.js', suite: 'game_core_wb',
+    find: 'const wbWells = state.wells && state.wells.length ? state.wells : null;',
+    replace: 'const wbWells = state.wells && state.wells.length ? state.wells : [{ x: WORLD_W / 2, y: 0, g: 1800, r: 1e9 }];' },
+  { id: 'simulate-shot-default-bounds-w', guard: 'the simulateShot defaults: bounds.w', file: 'public/game-core.js', suite: 'game_core_wb',
+    find: 'const wbW = state.bounds && Number.isFinite(state.bounds.w) ? state.bounds.w : WORLD_W;',
+    replace: 'const wbW = state.bounds && Number.isFinite(state.bounds.w) ? state.bounds.w : undefined;' },
+  { id: 'simulate-shot-default-bounds-h', guard: 'the simulateShot defaults: bounds.h', file: 'public/game-core.js', suite: 'game_core_wb',
+    find: 'const wbH = state.bounds && Number.isFinite(state.bounds.h) ? state.bounds.h : WORLD_H;',
+    replace: 'const wbH = state.bounds && Number.isFinite(state.bounds.h) ? state.bounds.h : 5520;' },
+  { id: 'simulate-shot-default-intercept', guard: 'the simulateShot defaults: intercept', file: 'public/game-core.js', suite: 'game_core_wb',
+    find: "const intercept = typeof state.intercept === 'function' ? state.intercept : null;",
+    replace: "const intercept = typeof state.intercept === 'function' ? state.intercept : () => null;" },
 
   { id: 'last-event-id', guard: 'the last_event_id guard', file: 'server/worldboss/score.js', suite: 'wb_recovery',
     find: '    if (last >= eventId) return null;',
@@ -408,6 +437,14 @@ const MUTATIONS = [
   { id: 'test-arena-mem-host', guard: 'WB_TEST_ARENA_MEM_MIB only against a database on this machine', file: 'server.js', suite: 'wb_load_guards',
     find: "if ((sbHost === '127.0.0.1' || sbHost === 'localhost') && process.env.WB_TEST_ARENA_MEM_MIB) {",
     replace: 'if (process.env.WB_TEST_ARENA_MEM_MIB) {' },
+
+  // The final review's fix round (S31: R-2): the tuning harness hands the
+  // fight no event, so its fights never build results for one. Caught by
+  // wb_sim's own check, not only by the fight's validation of a bad event.
+  { id: 'sim-no-event', guard: "the tuning harness's ev: null", file: 'tools/worldboss/sim-worker.mjs', suite: 'wb_sim',
+    find: 'test: false, ev: null, from: null,',
+    replace: 'test: false, ev: { id: 1 }, from: null,',
+    expect: /the fight code the harness runs is the server's/ },
 ];
 
 // ---- Helpers ---------------------------------------------------------------------------
@@ -547,14 +584,19 @@ function cleanUp() {
   dropTree(liveTree);
   fs.rmSync(RUN_DIR, { recursive: true, force: true });
 }
+// Stopped by a signal, the sweep cleans up and exits as a shell reports a
+// process the signal ended: 128 plus its number, so 130 for SIGINT, 143 for
+// SIGTERM and 129 for SIGHUP (final review FR-68).
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.on(sig, () => { say(`FI stopped by ${sig}`); cleanUp(); process.exit(130); });
+  process.on(sig, () => { say(`FI stopped by ${sig}`); cleanUp(); process.exit(128 + os.constants.signals[sig]); });
 }
 
 // One suite in one copy: its exit, its output (both streams, in order) and
-// whether it ran past the limit.
+// whether it ran past the limit. A suite that cannot be started at all (the
+// child's 'error' event) is the sweep's own fault, never a verdict: the run
+// rejects, and the caller cleans up and exits 2 (final review FR-69).
 function runSuite(dir, suite, limitMs) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const t0 = Date.now();
     let out = '';
     const child = spawn(process.execPath, SUITES[suite], { cwd: dir, env: process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -566,6 +608,12 @@ function runSuite(dir, suite, limitMs) {
       timedOut = true;
       try { process.kill(-child.pid, 'SIGKILL'); } catch {}
     }, limitMs);
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
+      liveChild = null;
+      reject(new Error(`the sweep could not run ${suite} (${SUITES[suite].join(' ')}): ${e && e.message ? e.message : e}`));
+    });
     child.on('close', (code, signal) => {
       clearTimeout(timer);
       liveChild = null;

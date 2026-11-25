@@ -96,7 +96,9 @@ export async function run(t) {
 
   // One shot flown the way every client flies it (spec 6.7): shotState over
   // a scratch copy of `terrain`, the firer a wreck at its tank, timed from t0.
-  // Each projectile with its playback offset, end, arrival and contact.
+  // Each projectile with its playback offset, end, arrival and contact, and
+  // game-core's damage to each tank of the state (the firer's wreck is the
+  // only one).
   function fly(arena, terrain, firer, t0, shot, records = [], wells = [], pin = null) {
     const contacts = [];
     const st = SS.shotState({
@@ -113,7 +115,7 @@ export async function run(t) {
       k, offset: q.delay, path: q.path, end: q.end, endIndex: q.endIndex, x: q.path[q.endIndex][0], y: q.path[q.endIndex][1],
       det: q.det, blast: q.blast, contact: contacts[k] || null, at: arrivalAt(t0, q.delay, q.endIndex),
     }));
-    return { proj, ends: proj.map((q) => [q.x, q.y, q.endIndex, q.end]) };
+    return { proj, ends: proj.map((q) => [q.x, q.y, q.endIndex, q.end]), damage: res.damage };
   }
   // The same flight as a re-test at `cut` must give it: for every point
   // shown at or before cut, the boss as the records `before` had it (what the
@@ -233,11 +235,17 @@ export async function run(t) {
     // Left lane 2 fires flat and low through the tank in left lane 1; left
     // lane 1 fires straight up, and its shell comes down through its own tank.
     const flat = { w: 'cannon', a: -80, p: 40, f: 1 }, up = { w: 'cannon', a: 900, p: 30, f: 1 };
-    const wantFlat = flyFrom(A, ID(3), flat).proj[0], wantUp = flyFrom(A, ID(1), up).proj[0];
+    const flownUp = flyFrom(A, ID(1), up);
+    const wantFlat = flyFrom(A, ID(3), flat).proj[0], wantUp = flownUp.proj[0];
     const through = wantFlat.path.findIndex(([x, y]) => pointHitsTank(x, y, tankOne));
     ok(through > 0 && through < wantFlat.endIndex && wantFlat.end === 'ground' && wantFlat.x > one.x + 373, 'the flat shell passes through the other tank and lands beyond it');
     const own = wantUp.path.slice(10).filter(([x, y]) => pointHitsTank(x, y, tankOne)).length;
     ok(own > 0 && wantUp.end === 'ground' && Math.abs(wantUp.x - one.x) < 373, 'the upward shell comes down through its own tank and lands under it');
+    // Not leaning on shotState's tank list (final review FR-66): the shell
+    // that falls through its own hull leaves 7 points inside it (a hull it
+    // stopped on would hold 1), and game-core deals the firer nothing.
+    ok(own >= 5, `the upward shell passes through its own hull, not onto it (${own} points inside it, at least 5)`);
+    eq(flownUp.damage, [0], 'game-core deals the firer\'s own tank no damage');
     eq(S.fire(ID(3), flat).ok, true, 'the flat shot is taken');
     eq(S.fire(ID(1), up).ok, true, 'the upward shot is taken');
     eq(shotFrames(S).map((f) => f.ends), [[[wantFlat.x, wantFlat.y, wantFlat.endIndex, 'ground']], [[wantUp.x, wantUp.y, wantUp.endIndex, 'ground']]], 'neither shell stops at a tank');

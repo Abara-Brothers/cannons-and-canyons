@@ -57,11 +57,16 @@
 //   all     bench, the passes in that order, then the gate run;
 //   --gates the gate run: gates 1-10 on seeds no pass used, 60 runs a cell and
 //           200 for n <= 3. It writes gates {at, sources, passed, failed}
-//           into the tuning, sources being the SHA-256 of fight.js, bosses.js
-//           and aim.js concatenated in that order (the shape Plan R pins), and
-//           exits 0 only when all 10 gates pass.
+//           into the tuning, sources being the SHA-256 of every file the
+//           simulation runs, concatenated in SOURCE_FILES's order (below;
+//           final review FR-44) and hashed once as the run starts, before
+//           the worker pool (FR-57), and exits 0 only when all 10 gates pass.
 // Every pass writes the tuning file when it ends, so a run cut short (the
 // Mac asleep, a worker's fault) goes on from the next pass by its command.
+// solved is true only in a tuning whose last write was a full gate run (every
+// gate, every level, the gate run's own runs) that passed all ten: every
+// other write, a pass's or a failing or partial gate run's, sets it false
+// (final review FR-58).
 // The seeds are fnv1a32(tag) x 4096 + run, the tag naming the pass, round,
 // cell and part; the gate run's tags all begin 'gates|', which no pass uses.
 import { Worker } from 'node:worker_threads';
@@ -76,7 +81,23 @@ import { MEGA_AT, CLOCK_MS } from '../../public/wb/wb-const.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const TUNING_FILE = path.join(ROOT, 'server/worldboss/tuning.json');
-export const SOURCE_FILES = ['server/worldboss/fight.js', 'server/worldboss/bosses.js', 'server/worldboss/aim.js'];
+// Every file the simulation runs, in this fixed order (final review FR-44;
+// ruling C10-N42 (6)): the eight the ruling names (the fight, the bosses,
+// aiming, the attacks, the lanes, the computer tanks, the boss script and
+// its hit volumes), then the rest of the import graph of this file and
+// sim-worker.mjs (the seeded random numbers, scoring, the protocol the fight
+// builds its frames with, game-core's shot physics, the arena ground, the
+// shot state and the constants), then the harness's own two files, whose
+// bands and fight driver decide a gate as much as the fight does. wb_sim
+// checks the list against the import graph read from the files themselves.
+export const SOURCE_FILES = [
+  'server/worldboss/fight.js', 'server/worldboss/bosses.js', 'server/worldboss/aim.js',
+  'server/worldboss/attacks.js', 'server/worldboss/lanes.js', 'server/worldboss/bots.js',
+  'public/wb/boss-script.js', 'public/wb/hit-volumes.js',
+  'server/worldboss/rng.js', 'server/worldboss/score.js', 'server/worldboss/protocol.js',
+  'public/game-core.js', 'public/wb/arena-ground.js', 'public/wb/shot-state.js', 'public/wb/wb-const.js',
+  'tools/worldboss/sim-worker.mjs', 'tools/worldboss/sim.mjs',
+];
 
 // ---- The bands (spec 4.4), as the spec writes them ------------------------------
 const TARGET_MS = 390000;                     // 6:30, the middle of gate 1's band
@@ -120,7 +141,9 @@ const D_WINDOW = [[0, 1.1], [0, 1.25], [1.2, 2.2], [1.9, 3.2], [2.3, 4.0]];
 const DANGER_ROUNDS = 4;                      // the danger pass's rounds, at most
 const DEATH_CYCLES = 3;                       // deaths, then health and mega again, at most
 const BENCH_MS = 60000, BENCH_SPEC_MS = 1.2, BENCH_LIMIT = 1.5;
-const SOLVED_ABOUT = 'World Boss tuning (spec 4.2, 4.5): boss health per player-equivalent H, the crowd factor s at each crowd size in sNodes (linear between nodes), the mega multiplier M, the floor F, the attack-damage factor D, its crowd factor d at each crowd size in sNodes (linear between nodes, read at n_scale; ruling C10-N36) and the attack cadence. Index 0 of H, s, M, F, D, d and cadence.level is level 1; cadence.base is per phase. These are the values tools/worldboss/sim.mjs solved (Plan S task S24): solved is true only when its gate run passed all ten gates of spec 4.4; seeds names the seeds it used, and gates is its last gate run (at, sources: the SHA-256 of server/worldboss/fight.js, bosses.js and aim.js concatenated, passed, failed). The load test writes arenaMemMiB.';
+// The about string `all` writes. Its sources sentence follows SOURCE_FILES
+// (final review FR-44), and its last sentence is the load test's (task S30).
+export const SOLVED_ABOUT = 'World Boss tuning (spec 4.2, 4.5): boss health per player-equivalent H, the crowd factor s at each crowd size in sNodes (linear between nodes), the mega multiplier M, the floor F, the attack-damage factor D, its crowd factor d at each crowd size in sNodes (linear between nodes, read at n_scale; ruling C10-N36) and the attack cadence. Index 0 of H, s, M, F, D, d and cadence.level is level 1; cadence.base is per phase. These are the values tools/worldboss/sim.mjs solved (Plan S task S24): solved is true only when its gate run passed all ten gates of spec 4.4; seeds names the seeds it used, and gates is its last gate run (at, sources: the SHA-256 of every file the simulation runs, concatenated in this order and hashed as the run starts: server/worldboss/fight.js, bosses.js, aim.js, attacks.js, lanes.js, bots.js, public/wb/boss-script.js, hit-volumes.js, server/worldboss/rng.js, score.js, protocol.js, public/game-core.js, public/wb/arena-ground.js, shot-state.js, wb-const.js, tools/worldboss/sim-worker.mjs and sim.mjs; passed, failed). The load test writes arenaMemMiB and roomMemMiB: an arena\'s and a room\'s live memory after collection, in MiB, from one run (5.12\'s room cap divides the first by the second).';
 // The tuning rounds' nodes (4.5: the rest interpolated), and the grid cut to
 // when the benchmark is slow. The gate run is at every node of sNodes.
 const GRID_TUNE = [1, 2, 3, 5, 10, 15, 25, 50];
@@ -242,7 +265,7 @@ async function runCells(ctx, cells) {
 // longer than any win), deaths, gate 6's credit (kill credit exists only for
 // a defeated boss, so it is counted over the won fights; creditAll counts the
 // escapes' players too, as 0), by lane group as well.
-function statsOf(rs) {
+export function statsOf(rs) {
   const runs = rs.length;
   const won = rs.filter((r) => r.win);
   const deaths = rs.flatMap((r) => r.deathsPerPlayer);
@@ -680,7 +703,7 @@ export function judge(T, levels, st, only) {
       const d = g5cell(L, n);
       const [lo, hi] = G5_BAND[L - 1];
       if (want('g5') && d) put('g5', `L${L} n${n}`, d.medDeaths >= lo && d.medDeaths <= hi, `median deaths ${d.medDeaths} (band ${lo}-${hi}; mean ${d.meanDeaths})`);
-      if (want('g6') && d) put('g6', `L${L} n${n}`, d.credit !== null && d.credit >= G6_CREDIT, `credit ${pct(d.credit)}`);
+      if (want('g6') && d) put('g6', `L${L} n${n}`, d.credit !== null && d.credit >= G6_CREDIT, `credit ${pct(d.credit)} (creditAll ${pct(d.creditAll)})`);
       if (want('g7') && n >= MEGA_AT) {
         for (const part of ['a', 'b']) {
           const m = st[`g7${part}/${L}/${n}`];
@@ -727,7 +750,10 @@ async function gateRun(ctx, { only = null, runs = null } = {}) {
   const failed = names.length - passed;
   for (const g of names) log(`gate ${g.slice(1)}: ${gates[g].failed.length ? `FAIL ${gates[g].failed.length} of ${gates[g].cells} cells: ${gates[g].failed.join('; ')}` : `PASS (${gates[g].cells} cells)`}`);
   log(`gates: ${passed}/${names.length} ${failed ? 'FAIL' : 'PASS'}${!failed && names.length === 10 ? ' (every cell)' : ''}`);
-  T.gates = { at: new Date().toISOString(), sources: sourcesHash(), passed, failed };
+  // The hash main took as the run started (FR-57), not one taken now: a file
+  // changed during the run would otherwise be stamped as the one it ran.
+  if (!/^[0-9a-f]{64}$/.test(ctx.sources || '')) throw new Error('gateRun: ctx.sources is the start-up hash');
+  T.gates = { at: new Date().toISOString(), sources: ctx.sources, passed, failed };
   ctx.report.gates = { passed, failed, gates, cells: st, tables: tablesOf(T, levels, st), tuning: { H: [...T.H], s: T.s.map((r) => [...r]), M: [...T.M], F: [...T.F], D: [...T.D], d: T.d.map((r) => [...r]) } };
   return { passed, failed };
 }
@@ -736,7 +762,7 @@ async function gateRun(ctx, { only = null, runs = null } = {}) {
 // side at each node, the poor crowd (wins, median, its ratio to the typical
 // crowd on its rule, and its deaths) and the skilled crowd, the typical
 // deaths and credit by lane group, and the mixed crowd's row (not gated).
-function tablesOf(T, levels, st) {
+export function tablesOf(T, levels, st) {
   const out = {};
   for (const L of levels) {
     const rows = T.sNodes.map((n) => {
@@ -754,6 +780,9 @@ function tablesOf(T, levels, st) {
         skilled: sk && `${mmss(sk.medTtkMs)} ${pct(sk.wins)}`,
         deaths: d && `${d.medDeaths} (mean ${d.meanDeaths})`,
         credit: d && pct(d.credit),
+        // Over every fight, an escape's players as 0 (final review FR-59):
+        // reported beside gate 6's credit, which counts the won fights only.
+        creditAll: d && pct(d.creditAll),
         lanes: d && Object.fromEntries(LANE_GROUPS.map(([g]) => [g, d.groups[g].n ? pct(d.groups[g].credit / d.groups[g].n) : '-'])),
       };
     });
@@ -765,7 +794,7 @@ function tablesOf(T, levels, st) {
 }
 
 // ---- The command line ----------------------------------------------------------------------------
-function parse(argv) {
+export function parse(argv) {
   const o = { cmd: null, gates: false, levels: [1, 2, 3, 4, 5], out: null, tuning: TUNING_FILE, workers: null, only: null, runs: null, from: 'bench' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], next = () => { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); return argv[++i]; };
@@ -793,26 +822,41 @@ function parse(argv) {
 // sleep or a fault cut short).
 const PASSES = ['bench', 'danger', 'health', 'mega', 'deaths', 'crowd', 'gates'];
 
+// A gate run that can say the tuning is solved: every gate, every level and
+// the gate run's own runs a cell (final review FR-58). --only, --runs or a
+// --levels short of 1-5 is a partial run.
+export const fullGateRun = (o) => !o.only && !o.runs && [1, 2, 3, 4, 5].every((L) => o.levels.includes(L));
+
+// The one way the tuning (and the report) is written. solved is written on
+// every save: false unless the caller is a full gate run that passed all ten
+// (final review FR-58), so no pass or partial run leaves a stale true.
+export function saverFor(o, T, report) {
+  return (solved = false) => {
+    T.solved = solved === true;
+    writeTuning(o.tuning, T);
+    if (o.out) writeFileSync(o.out, JSON.stringify(report, null, 1));
+  };
+}
+
 async function main(argv) {
   const o = parse(argv);
   const log = makeLog();
   const T = readTuning(o.tuning);
+  // Hashed once, before the worker pool and any fight (FR-57).
+  const sources = sourcesHash();
   const resumed = o.cmd !== 'all' || o.from !== 'bench';
   const report = o.out && existsSync(o.out) && !o.gates && resumed ? JSON.parse(readFileSync(o.out, 'utf8')) : {};
   const pool = makePool(o.workers || undefined);
-  const ctx = { T, levels: o.levels, grid: (report.bench && report.bench.cut ? GRID_CUT : GRID_TUNE).slice(), report, log, pool };
+  const ctx = { T, levels: o.levels, grid: (report.bench && report.bench.cut ? GRID_CUT : GRID_TUNE).slice(), report, log, pool, sources };
   // all runs the passes from --from on; a single command runs its own.
   const does = (pass) => o.cmd === pass || (o.cmd === 'all' && PASSES.indexOf(pass) >= PASSES.indexOf(o.from));
-  const save = () => {
-    writeTuning(o.tuning, T);
-    if (o.out) writeFileSync(o.out, JSON.stringify(report, null, 1));
-  };
-  log(`sim ${o.gates ? '--gates' : o.cmd}: levels ${o.levels.join(',')}, ${pool.size} workers, tuning ${o.tuning}, sources ${sourcesHash().slice(0, 12)}`);
+  const save = saverFor(o, T, report);
+  log(`sim ${o.gates ? '--gates' : o.cmd}: levels ${o.levels.join(',')}, ${pool.size} workers, tuning ${o.tuning}, sources ${sources}`);
   let code = 0;
   try {
     if (o.gates) {
-      const { passed } = await gateRun(ctx, { only: o.only, runs: o.runs });
-      save();
+      const { passed, failed } = await gateRun(ctx, { only: o.only, runs: o.runs });
+      save(fullGateRun(o) && passed === 10 && failed === 0);
       code = passed === 10 ? 0 : 1;
     } else {
       const c = o.cmd;
@@ -836,13 +880,12 @@ async function main(argv) {
       if (does('crowd')) { await crowd(ctx); save(); }
       if (c === 'all') {
         const { passed, failed } = await gateRun(ctx);
-        T.solved = passed === 10 && failed === 0;
         T.about = SOLVED_ABOUT;
         const { gates } = T;
         delete T.gates;
         T.seeds = { scheme: 'fnv1a32(tag) x 4096 + run', solve: 'danger|, health|, mega|, deaths|, crowd| (health2-4|, mega2-4| after d moved)', gates: 'gates|' };
         T.gates = gates;
-        save();
+        save(fullGateRun(o) && passed === 10 && failed === 0);
         code = T.solved ? 0 : 1;
       }
     }
