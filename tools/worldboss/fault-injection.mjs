@@ -71,6 +71,9 @@ const SUITES = {
   // The tuning harness's own suite (final review R-2): its gate case spawns a
   // one-cell dry run on a temporary copy of the tuning.
   wb_sim: ['test/wb_sim.mjs'],
+  // The push switches in a real page (wb_ui's block c19 alone; ruling
+  // C10-N44): headless Chrome against a server of its own on a free port.
+  wb_ui_c19: ['test/wb_ui.mjs', '--only', 'c19'],
 };
 // A suite stopped past its limit is MISSED, never CAUGHT, and its process
 // group is killed (it is this sweep's own child, started in a group of its
@@ -245,6 +248,27 @@ const MUTATIONS = [
   { id: 'pushprefs-owner', guard: 'pushPrefs ownership', file: 'server/push-prefs.js', suite: 'wb_push',
     find: "    if (row && (!uid || row.user_id !== uid)) return error('not_found');",
     replace: '' },
+
+  // The S29 review's fixes (ruling C10-N44): Quiet at night goes in a pushSub
+  // only once the server has answered it (an ack is no answer); a pushPrefs
+  // change takes its turn on the opt-ins' per-device chain, both doors; and
+  // a native Nudges tap with no token says so, whatever the reason.
+  { id: 'pushsub-quiet-known', guard: 'Quiet at night in a pushSub only once the server answered it', file: 'public/app.js', suite: 'wb_ui_c19',
+    find: '  if (pushQuietKnown) f.quiet = P.quiet !== false;',
+    replace: '  if (P.row === true) f.quiet = P.quiet !== false;',
+    expect: /an ack never makes Quiet at night known|nor does a World Boss Turn on's wbPushOk/ },
+  { id: 'pushprefs-chain-wired', guard: "pushPrefs on the per-device chain: server.js hands it the chain", file: 'server.js', suite: 'wb_push',
+    find: 'clearSeatCopies: clearPushSeatCopies, inTurn: pushRowInTurn });',
+    replace: 'clearSeatCopies: clearPushSeatCopies });',
+    expect: /a Nudges off is never undone by an opt-in in flight/ },
+  { id: 'pushprefs-chain-turn', guard: 'pushPrefs on the per-device chain: a change takes its turn', file: 'server/push-prefs.js', suite: 'wb_push',
+    find: '    return changes ? inTurn(raw, () => readThenPatch(ws, msg, raw)) : readThenPatch(ws, msg, raw);',
+    replace: '    return readThenPatch(ws, msg, raw);',
+    expect: /a Nudges off is never undone by an opt-in in flight/ },
+  { id: 'native-nudges-no-token', guard: 'a native Nudges tap with no token says so', file: 'public/app.js', suite: 'wb_ui_c19',
+    find: "      if (!r.token) { showToast('Could not enable nudges here'); return; }",
+    replace: "      if (!r.token) { if (r.failed) showToast('Could not enable nudges here'); return; }",
+    expect: /a phone token that never comes says so once/ },
 
   // A player's shell flies through every tank (5.7): no other tank is in its
   // state, and the firer's own is a wreck.

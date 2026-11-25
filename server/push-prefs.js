@@ -43,6 +43,15 @@
 // probe of them (wbColumns), asked on every frame, so the frame comes on
 // within a minute of the migration with no restart.
 //
+// ONE WRITE AT A TIME PER DEVICE (S29 review; ruling C10-N44). A change
+// reads the row and writes a patch of it, and so does server.js's opt-in sink
+// (it merges the row with the kind turned on). A change that lands between
+// the sink's read and its write is written over by its merge: a Nudges off
+// turned back on. So a change takes its turn on the sink's per-device chain
+// (`inTurn`, injected: server.js pushRowInTurn), from its read to its answer.
+// A read changes nothing and keeps today's path. The chain sits INSIDE the
+// per-socket queue, so one socket's answers still come in the order it asked.
+//
 // Every store call goes through server.js's sbRest (plan S, R5), which
 // answers and never throws; handle() never throws either and always resolves
 // to the one answer, which server.js sends.
@@ -83,10 +92,11 @@ const SELECT = 'user_id,nudges,wb_alerts,quiet,tz';
 const BURST = 20;
 const REFILL_MS = 3000;
 
-export function createPushPrefs({ rest, columns, clearSeatCopies, now = Date.now } = {}) {
+export function createPushPrefs({ rest, columns, clearSeatCopies, inTurn = (key, job) => job(), now = Date.now } = {}) {
   if (typeof rest !== 'function' || typeof columns !== 'function' || typeof clearSeatCopies !== 'function') {
     throw new TypeError('createPushPrefs needs rest, columns and clearSeatCopies');
   }
+  if (typeof inTurn !== 'function') throw new TypeError('createPushPrefs: inTurn, when given, is a function');
   // ONE FRAME AT A TIME PER SOCKET. A switch flipped twice quickly is a read
   // and a write each; two of them interleaved could write the first frame's
   // answer over the second's (both off read as one off, and the row kept).
@@ -114,6 +124,13 @@ export function createPushPrefs({ rest, columns, clearSeatCopies, now = Date.now
     const raw = typeof msg.endpoint === 'string' && msg.endpoint ? msg.endpoint
       : typeof msg.token === 'string' && msg.token ? msg.token : '';
     if (!raw || raw.length > KEY_MAX) return error('not_found');
+    const changes = typeof msg.nudges === 'boolean' || typeof msg.wb === 'boolean'
+      || typeof msg.quiet === 'boolean' || msg.tz !== undefined;
+    return changes ? inTurn(raw, () => readThenPatch(ws, msg, raw)) : readThenPatch(ws, msg, raw);
+  }
+
+  // The read, and for a change the patch: one turn of the device's chain.
+  async function readThenPatch(ws, msg, raw) {
     const key = encodeURIComponent(raw);
     const uid = typeof ws.userId === 'string' && ws.userId ? ws.userId : null;
 

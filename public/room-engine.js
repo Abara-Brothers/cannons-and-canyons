@@ -885,12 +885,15 @@ const MAX_HELD_ROOMS = Number(env.MAX_HELD_ROOMS) || Math.max(1, Math.floor(MAX_
 // THE ROOM CAP WHILE A WORLD BOSS EVENT IS LIVE (design 5.12, 9.6). The World
 // Boss's arenas live in this same process, so while an event runs the rooms
 // give up the memory its arenas take: server/worldboss/index.js works out the
-// arenas' share in rooms (their measured memory over a room's 1.4 MiB) and
-// hands it here, and 0 when the event ends. The cap never goes below 100
-// rooms, so a busy event still leaves room for everyday matches, and it is
-// never raised above MAX_ROOMS: on a server configured for fewer than 100
-// rooms (a suite's) the offset simply changes nothing. A match refused past
-// the lowered cap gets today's "server busy" message, from createRoom.
+// arenas' share in rooms (each open arena's measured memory over a room's,
+// rounded up: tuning.json's arenaMemMiB and roomMemMiB, both post-GC live
+// memory from one load-test run; the 1.4 MiB a room that MAX_ROOMS was sized
+// at is RSS and is never divided against them) and hands it here, and 0 when
+// the event ends. The cap never goes below 100 rooms, so a busy event still
+// leaves room for everyday matches, and it is never raised above MAX_ROOMS:
+// on a server configured for fewer than 100 rooms (a suite's) the offset
+// simply changes nothing. A match refused past the lowered cap gets today's
+// "server busy" message, from createRoom.
 let roomCapOffset = 0;
 const roomCapNow = () => (roomCapOffset > 0 ? Math.min(MAX_ROOMS, Math.max(100, MAX_ROOMS - roomCapOffset)) : MAX_ROOMS);
 export function setRoomCapOffset(n) {

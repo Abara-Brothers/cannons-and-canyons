@@ -2921,9 +2921,12 @@ async function enableNativePings() {
 
     // The token comes from the app's ONE registration (nativeReg, below),
     // which the launch read-back and World Boss alerts share: this opt-in can
-    // no longer clear their listeners, nor they its (final review X-2).
+    // no longer clear their listeners, nor they its (final review X-2). No
+    // token, for ANY reason (an error, or none within the registration's 15 s),
+    // says so: the player tapped and must not be left with a dead button. The
+    // registration is over then, so the next tap asks again (S29 review).
     nativeReg(Push).then(async (r) => {
-      if (!r.token) { if (r.failed) showToast('Could not enable nudges here'); return; }
+      if (!r.token) { showToast('Could not enable nudges here'); return; }
       const auth = window.Cloud && Cloud.enabled() ? await Cloud.token(true) : null;
       pushKeyHeld = { token: r.token };
       nudgesAsking = true;
@@ -2996,6 +2999,13 @@ let pushReadWs = null;        // the socket the launch read-back went out on, un
 let wbAsking = false;         // the World Boss path is waiting for its wbPushOk
 let wbAskTimer = 0;           // ... for at most WB_ASK_MS
 let nudgesAsking = false;     // a Nudges pushSub is waiting for its pushOk
+// Quiet at night as the SERVER answered it for this device's row, on this
+// page (ruling C10-N44): set by pushPrefsAnswer alone (the launch read-back,
+// opening Bay controls, the answer to a switch), never by an ack. pushOk and
+// wbPushOk say the server took a kind, not what the row's Quiet at night is,
+// so CC_PUSH.row after one still holds the unread default (on), and a pushSub
+// that sent it would turn a stored Quiet at night off back on (S29 review).
+let pushQuietKnown = false;
 const WB_ASK_MS = 15000;
 const phoneTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch { return null; } };
 const pushRepaint = () => document.dispatchEvent(new Event('cc:push'));
@@ -3008,14 +3018,17 @@ const WB_ALERTS_FAILED = 'Could not turn on World Boss alerts here.';
 // path taken turns on, never the other, which the server keeps as the stored
 // row has it (it reads the row first, so an answer that has not come back yet
 // cannot turn a kind off). The phone's zone goes only with World Boss alerts,
-// the one kind Quiet at night is for. Quiet at night goes only once the row
-// has been read back (CC_PUSH.row): otherwise the server keeps the stored
-// value, and a new row starts with it on.
+// the one kind Quiet at night is for. Quiet at night goes only once the
+// server has answered its value on this page (pushQuietKnown; an ack is no
+// answer): otherwise the server keeps the stored value, and a new row starts
+// with it on. Known, it goes with every opt-in, so a new endpoint or token
+// (a subscription the browser or the phone replaced) keeps a Quiet at night
+// the player turned off.
 function pushFields(kind) {
   const P = window.CC_PUSH;
   const f = { kinds: { [kind]: true } };
   if (kind === 'wb') f.tz = phoneTz();
-  if (P.row === true) f.quiet = P.quiet !== false;
+  if (pushQuietKnown) f.quiet = P.quiet !== false;
   return f;
 }
 
@@ -3122,6 +3135,8 @@ function pushPrefsAnswer(m) {
     return;
   }
   window.CC_PUSH = { row: m.row === true, nudges: m.nudges === true, wb: m.wb === true, quiet: m.quiet !== false, tz: typeof m.tz === 'string' ? m.tz : null };
+  // The row's own value, answered; with no row there is none to keep.
+  pushQuietKnown = m.row === true;
   pushRepaint();
   pushTzCheck();
 }

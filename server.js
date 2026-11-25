@@ -737,8 +737,9 @@ setAuthSink(helloSink);
 //     on, so turning one kind on never turns the other off (an upsert of what
 //     the client sent used to: a client that had not read the row back yet sent
 //     the other kind as off, and Quiet at night as on);
-//   - quiet: the client's, when it sent one (it does only once it has read the
-//     row), else the row's; a new row starts with it on (8.5);
+//   - quiet: the client's, when it sent one (it does only once the server
+//     has answered the row's value on that page, ruling C10-N44), else the
+//     row's; a new row starts with it on (8.5);
 //   - tz: pushTz's rule, kept ONLY while the row has World Boss alerts (final
 //     review R-1: the privacy policy and the review notes say the zone is kept
 //     with them, only for Quiet at night); a frame with no usable zone keeps
@@ -756,7 +757,7 @@ setPushSubSink((ws, sub, token, opts) => {
   const native = !!sub && (sub.platform === 'android' || sub.platform === 'ios');
   const endpoint = !sub ? null : native ? sub.token : sub.endpoint;
   if (!endpoint) return;
-  pushSubInTurn(endpoint, async () => {
+  pushRowInTurn(endpoint, async () => {
     if (!ws.userId && ws.authPending) await ws.authPending;
     if (!ws.userId && typeof token === 'string' && token) {
       helloSink(ws, token);
@@ -800,17 +801,25 @@ async function pushSubStored(endpoint, id) {
   return r && r.user_id === id ? r : null;
 }
 
-// ONE OPT-IN AT A TIME PER DEVICE (final review X-1). Each one reads the row
-// and writes it merged, so two near-simultaneous opt-ins on one device (Nudges
-// and World Boss alerts tapped together) must not both read the old row: the
-// later write would take the earlier one's kind off again. A promise chain
-// per endpoint, in this process (the one server process holds every socket),
-// dropped when its last opt-in is done.
-const pushSubTurns = new Map();
-function pushSubInTurn(endpoint, job) {
-  const turn = (pushSubTurns.get(endpoint) || Promise.resolve()).then(job).catch(() => {});
-  pushSubTurns.set(endpoint, turn);
-  turn.then(() => { if (pushSubTurns.get(endpoint) === turn) pushSubTurns.delete(endpoint); });
+// ONE WRITE AT A TIME PER DEVICE (final review X-1; S29 review, ruling
+// C10-N44). An opt-in reads the row and writes it merged, so nothing else may
+// write that row between its read and its write: not a second opt-in (Nudges
+// and World Boss alerts tapped together would both read the old row, and the
+// later write would take the earlier one's kind off again), and not a
+// pushPrefs change (a Nudges off landing there would be written back on by
+// the merge). So every opt-in and every pushPrefs change for an endpoint
+// takes its turn on one promise chain (createPushPrefs' inTurn, below); a
+// pushPrefs read changes nothing and waits for nothing. In this process (the
+// one server process holds every socket), dropped when its last turn is done.
+// -> the job's own promise (its answer, for pushPrefs); a job that fails
+// never stops the chain.
+const pushRowTurns = new Map();
+function pushRowInTurn(endpoint, job) {
+  const out = (pushRowTurns.get(endpoint) || Promise.resolve()).then(job);
+  const turn = out.catch(() => {});
+  pushRowTurns.set(endpoint, turn);
+  turn.then(() => { if (pushRowTurns.get(endpoint) === turn) pushRowTurns.delete(endpoint); });
+  return out;
 }
 
 // A store fault that nobody is waiting on is reported, at most once every 10
@@ -828,9 +837,10 @@ function reportOnce(kind, err) {
 // THE pushPrefs FRAME (server/push-prefs.js): built here, beside the sink that
 // writes the rows it reads, from the same three things: the store (sbRest,
 // which answers rather than throws), the column probe, and the engine's seat
-// copies, which nudges off must clear at once. The message loop routes the
+// copies, which nudges off must clear at once; and the sink's per-device
+// chain, which every change takes its turn on. The message loop routes the
 // frame to it and sends its one answer.
-const pushPrefs = createPushPrefs({ rest: sbRest, columns: () => wbColumns === true, clearSeatCopies: clearPushSeatCopies });
+const pushPrefs = createPushPrefs({ rest: sbRest, columns: () => wbColumns === true, clearSeatCopies: clearPushSeatCopies, inTurn: pushRowInTurn });
 
 // ---- Firebase Cloud Messaging (native push, batch 8.57) ----------------------
 // FCM's HTTP v1 API needs an OAuth2 access token, which means signing a JWT
@@ -2366,12 +2376,14 @@ try { sbHost = SB_URL ? new URL(SB_URL).hostname : ''; } catch { sbHost = ''; }
 // tuning.json: the numbers the tuning harness solved (S24). A copy is read
 // here so the test-only arena memory below can be set on it.
 const wbTuning = JSON.parse(fs.readFileSync(path.join(__dirname, 'server', 'worldboss', 'tuning.json'), 'utf8'));
-// THE ARENA MEMORY, FOR A SUITE ONLY (S23's room cap case): tuning.json's
-// arenaMemMiB is null until the load test measures it, and while it is null
-// the room cap never moves. WB_TEST_ARENA_MEM_MIB stands in for the measured
-// number, and is honoured ONLY when SUPABASE_URL's host is 127.0.0.1 or
-// localhost, which a production deploy can never be: that database is
-// Supabase's, so a stray variable on Render changes nothing.
+// THE ARENA MEMORY, FOR A SUITE ONLY (S23's room cap case): tuning.json holds
+// the load test's measured arenaMemMiB and roomMemMiB, and while an event is
+// live the room cap is lowered by ceil(arenaMemMiB / roomMemMiB) rooms for
+// each open arena (5.12; server/worldboss/index.js roomsPerArena).
+// WB_TEST_ARENA_MEM_MIB replaces the measured arenaMemMiB, so a suite sets
+// the lowering it checks. It is honoured ONLY when SUPABASE_URL's host is
+// 127.0.0.1 or localhost, which a production deploy can never be: that
+// database is Supabase's, so a stray variable on Render changes nothing.
 if ((sbHost === '127.0.0.1' || sbHost === 'localhost') && process.env.WB_TEST_ARENA_MEM_MIB) {
   const mib = Number(process.env.WB_TEST_ARENA_MEM_MIB);
   if (Number.isFinite(mib) && mib > 0) wbTuning.arenaMemMiB = mib;

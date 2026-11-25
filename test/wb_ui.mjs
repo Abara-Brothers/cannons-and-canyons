@@ -33,7 +33,10 @@ import { hhmmss, mmss } from '../public/wb/wb-clock.js';
 if (!hasChrome()) { console.log(`SKIP  wb_ui tests -- no Chrome at ${CHROME}`); process.exit(3); }
 const RUN_MS = 300000;
 const watchdog = setTimeout(() => { console.error(`FAIL wb_ui overran ${RUN_MS} ms -- a CDP peer stopped answering`); process.exit(1); }, RUN_MS);
-const ONLY = (process.env.WB_UI_ONLY || '').split(',').map((x) => x.trim()).filter(Boolean);
+// Or `--only c19` on the command line, which wins: the fault-injection sweep
+// (tools/worldboss/fault-injection.mjs) names its suites by their arguments.
+const ONLY_AT = process.argv.indexOf('--only', 2);
+const ONLY = ((ONLY_AT > 0 && process.argv[ONLY_AT + 1]) || process.env.WB_UI_ONLY || '').split(',').map((x) => x.trim()).filter(Boolean);
 const want = (k) => !ONLY.length || ONLY.includes(k);
 let failed = 0;
 const t = async (name, fn) => {
@@ -3585,7 +3588,8 @@ if (want('c19')) {
   // pinned null so config.js cannot aim the socket at the production host, and
   // any socket or fetch to that host refused. The plugin answers
   // checkPermissions with __cap.perm, requestPermissions with __cap.answer,
-  // and register() with the token on its 'registration' event, async.
+  // and register() with the token on its 'registration' event, async (never,
+  // while __cap.silent: a phone whose token does not come).
   const NATIVE = `(() => {
     Object.defineProperty(window, 'CC_SERVER', { get: () => null, set: () => {}, configurable: false });
     const PROD = 'tanks.abarabrothers.com';
@@ -3602,7 +3606,7 @@ if (want('c19')) {
       removeAllListeners: async () => { __cap.calls.push('removeAllListeners'); live.clear(); },
       checkPermissions: async () => { __cap.calls.push('checkPermissions'); return { receive: __cap.perm }; },
       requestPermissions: async () => { __cap.calls.push('requestPermissions'); __cap.perm = __cap.answer; return { receive: __cap.answer }; },
-      register: async () => { __cap.calls.push('register'); setTimeout(() => (live.get('registration') || []).forEach((cb) => cb({ value: __cap.token })), __cap.regDelay || 0); },
+      register: async () => { __cap.calls.push('register'); if (__cap.silent) return; setTimeout(() => (live.get('registration') || []).forEach((cb) => cb({ value: __cap.token })), __cap.regDelay || 0); },
     };
     window.Capacitor = { getPlatform: () => 'android', isNativePlatform: () => true, Plugins: { PushNotifications: Push } };
   })();`;
@@ -3963,6 +3967,91 @@ if (want('c19')) {
       assert.deepEqual(await toastsFrom(t3), [], 'a late wbPushOk was said');
     });
 
+    // QUIET AT NIGHT GOES ONLY ONCE THE SERVER HAS ANSWERED IT (S29 review;
+    // ruling C10-N44). An ack (pushOk, wbPushOk) says the server took a kind;
+    // it says nothing of the row's Quiet at night, so a pushSub after one
+    // still carries none, and the server keeps the stored value (wb_push).
+    // Each case is a fresh page, nothing read back on it yet, on a browser
+    // that subscribed before (the device has a stored row).
+    const freshWeb = async () => {
+      await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: WEB_PUSH });
+      await stubSocket(cdp);
+      await cdp.ev(TOASTS);
+      await cdp.ev(`(window.__perm.now = 'granted', true)`);
+      await cdp.ev('navigator.serviceWorker.getRegistration().then((r) => r.pushManager.subscribe({})).then(() => true)');
+    };
+    // The lobby's 'Nudge me when they join' is #notifyBtn's own handler (data-old).
+    const nudgeTap = () => cdp.ev(`($('notifyBtn').click(), true)`);
+    await t('c19 an ack never makes Quiet at night known: a second Nudges opt-in sends none (S29 review; ruling C10-N44)', async () => {
+      await freshWeb();
+      // The reviewer's scenario A: the World Boss off, so no read-back. (The
+      // row stored for this device is {nudges: true, wb_alerts: true, quiet: false}.)
+      await inject(cdp, [STATE({ on: false, next: null })]);
+      await sleep(300);
+      assert.deepEqual(await sent('pushPrefs'), [], 'a read-back went out with the World Boss off');
+      for (const n of [1, 2]) {
+        await nudgeTap();
+        const f = await waitSent('pushSub', 'Nudges opt-in ' + n, n);
+        assert.deepEqual(f.kinds, { nudges: true });
+        assert.equal('quiet' in f, false, 'Nudges opt-in ' + n + ' sent Quiet at night with nothing read back (' + JSON.stringify(f.quiet) + ')');
+        await inject(cdp, [{ type: 'pushOk' }]);
+        await waitToast(NUDGES_ON);
+      }
+      assert.equal(await cdp.ev('window.CC_PUSH.row'), true, 'pushOk no longer says the device has a row');
+    });
+
+    await t('c19 nor does a World Boss Turn on\'s wbPushOk, nor a read that comes back refused (S29 review; ruling C10-N44)', async () => {
+      await freshWeb();
+      await inject(cdp, [STATE()]);
+      await waitSent('pushPrefs', 'the launch read-back');
+      // That read is never answered.
+      await home();
+      await askOn();
+      const f = await waitSent('pushSub', 'Turn on');
+      assert.deepEqual([f.kinds, 'quiet' in f], [{ wb: true }, false]);
+      await inject(cdp, [{ type: 'wbPushOk' }]);
+      await waitToast(ON);
+      await nudgeTap();
+      const g = await waitSent('pushSub', 'a Nudges opt-in after wbPushOk', 2);
+      assert.deepEqual(g.kinds, { nudges: true });
+      assert.equal('quiet' in g, false, 'a Nudges opt-in after wbPushOk sent Quiet at night (' + JSON.stringify(g.quiet) + ')');
+      await inject(cdp, [{ type: 'pushOk' }]);
+      // The read answered with an error: still nothing known.
+      await inject(cdp, [{ type: 'pushPrefs', error: 'unavailable' }]);
+      await nudgeTap();
+      const h = await waitSent('pushSub', 'a Nudges opt-in after a refused read', 3);
+      assert.equal('quiet' in h, false, 'a Nudges opt-in after a refused read sent Quiet at night (' + JSON.stringify(h.quiet) + ')');
+      await inject(cdp, [{ type: 'pushOk' }]);
+    });
+
+    await t('c19 once the server has answered it, Quiet at night goes with every opt-in (ruling C10-N44)', async () => {
+      await freshWeb();
+      await inject(cdp, [STATE()]);
+      await waitSent('pushPrefs', 'the launch read-back');
+      // The launch read-back's answer: Quiet at night off.
+      await inject(cdp, [ROW({ nudges: false, wb: true, quiet: false })]);
+      await nudgeTap();
+      const f = await waitSent('pushSub', 'a Nudges opt-in after the read-back');
+      assert.deepEqual([f.kinds, f.quiet], [{ nudges: true }, false], 'the read-back\'s Quiet at night off did not go');
+      await inject(cdp, [{ type: 'pushOk' }]);
+      // An ack after it changes nothing: still the answered value.
+      await nudgeTap();
+      assert.equal((await waitSent('pushSub', 'a second Nudges opt-in', 2)).quiet, false, 'an ack lost the answered Quiet at night');
+      await inject(cdp, [{ type: 'pushOk' }]);
+      // The answer to the player's own switch: Quiet at night on.
+      await clearTx();
+      await settings();
+      await waitSent('pushPrefs', 'opening Bay controls');
+      await inject(cdp, [ROW({ nudges: true, wb: true, quiet: false })]);
+      await clearTx();
+      await click('#bay [data-toggle=wbQuiet]');
+      assert.deepEqual(await waitSent('pushPrefs', 'Quiet at night on'), { type: 'pushPrefs', endpoint: ENDPOINT, quiet: true });
+      await inject(cdp, [ROW({ nudges: true, wb: true, quiet: true })]);
+      await nudgeTap();
+      assert.equal((await waitSent('pushSub', 'a Nudges opt-in after the switch')).quiet, true, 'the switch\'s answered Quiet at night on did not go');
+      await inject(cdp, [{ type: 'pushOk' }]);
+    });
+
     await t('c19 the app asks its push plugin, and reads back with its token', async () => {
       await openGame(cdp, srv.port, { w: 874, h: 402, dpr: 2, init: NATIVE });
       assert.equal(await cdp.ev(`IS_NATIVE === true && /^ws:\\/\\/127\\.0\\.0\\.1:/.test(S.ws.url)`), true, 'not a native page on this suite\'s server');
@@ -4014,6 +4103,38 @@ if (want('c19')) {
       } finally { await cdp.ev('(window.__cap.regDelay = 0, true)'); }
       await inject(cdp, [{ type: 'pushOk' }, ROW({ nudges: true, wb: true })]);
       await waitToast(NUDGES_ON);
+    });
+
+    await t('c19 a phone token that never comes says so once, and Nudges can be asked again (S29 review; ruling C10-N44)', async () => {
+      const NOPE = 'Could not enable nudges here';
+      const nopes = async (n) => (await cdp.ev(`window.__toasts.slice(${n})`)).filter((x) => x === NOPE).length;
+      await cdp.ev(`(pushKeyHeld = null, window.__cap.perm = 'granted', window.__cap.silent = true, true)`);
+      await clearTx();
+      const t0 = await cdp.ev('window.__toasts.length');
+      // The registration's own 15 s wait is caught, to be run when the case
+      // says the clock is past it; every other timer runs as it would.
+      await cdp.ev(`(() => { const real = window.setTimeout; window.__realSetTimeout = real; window.__regTimers = [];
+        window.setTimeout = function (fn, ms, ...a) { if (ms === 15000 && /end\\(null, false\\)/.test(String(fn))) { window.__regTimers.push(fn); return 0; } return real.call(window, fn, ms, ...a); }; return true; })()`);
+      try {
+        await cdp.ev(`($('notifyBtn').click(), true)`);
+        if (!(await cdp.until('window.__regTimers.length >= 1', 8000, 50))) throw new Error('the Nudges tap set no 15 s wait: ' + JSON.stringify(await cdp.ev('window.__cap.calls.slice(-6)')));
+      } finally { await cdp.ev('(window.setTimeout = window.__realSetTimeout, true)'); }
+      assert.equal(await cdp.ev('window.__regTimers.length'), 1);
+      await sleep(200);
+      assert.equal(await nopes(t0), 0, 'it said so before the 15 s were over');
+      await cdp.ev('(window.__regTimers[0](), true)');
+      await waitToast(NOPE);
+      await sleep(300);
+      assert.equal(await nopes(t0), 1, 'the toast was not shown exactly once');
+      assert.deepEqual(await sent('pushSub'), [], 'a pushSub went with no token');
+      // The button works again: this time the token comes, and goes.
+      await cdp.ev('(window.__cap.silent = false, true)');
+      await cdp.ev(`($('notifyBtn').click(), true)`);
+      const f = await waitSent('pushSub', 'the second Nudges tap');
+      assert.deepEqual([f.sub, f.kinds], [{ platform: 'android', token: 'c19-native-token' }, { nudges: true }]);
+      await inject(cdp, [{ type: 'pushOk' }]);
+      await waitToast(NUDGES_ON);
+      assert.equal(await nopes(t0), 1, 'the second tap said it could not');
     });
 
     await t('c19 Bay controls still fits with every new row', async () => {

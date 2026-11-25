@@ -114,6 +114,18 @@ const hits = { web: [], fcm: [], apns: [], reports: [] };
 // opt-ins on one device that are not taken in turn both read the old row.
 const HOLD_READS = [];
 const HOLD_MS = 400;
+// A read the CASE lets go (ruling C10-N44): the first GET of the after world
+// whose path matches is answered from the table as it is when it arrives, but
+// only once the case calls release(), so a case can put a pushPrefs between
+// an opt-in's read and its write and see what the chain does with it.
+const GATES = [];
+function gateRead(re) {
+  let release = null;
+  const open = new Promise((r) => { release = r; });
+  const g = { re, open, release: () => release(), used: false };
+  GATES.push(g);
+  return g;
+}
 const webHits = (name) => hits.web.filter((h) => h.path === `/inbox/${name}`);
 const fcmHits = (token) => hits.fcm.filter((h) => h.message && h.message.token === token);
 const apnsHits = (token) => hits.apns.filter((h) => h.token === token);
@@ -171,6 +183,8 @@ function worldMock(fake) {
         try { body = raw ? JSON.parse(raw) : undefined; } catch { return json({ code: 'PGRST102', message: 'bad json' }, 400); }
         const r = await fake.rest(req.method, req.url.slice('/rest/v1'.length), body, req.headers.prefer);
         if (req.method === 'GET' && HOLD_READS.some((re) => re.test(req.url))) await settle(HOLD_MS);
+        const gate = fake === after && req.method === 'GET' ? GATES.find((g) => !g.used && g.re.test(req.url)) : null;
+        if (gate) { gate.used = true; await gate.open; }
         res.writeHead(r.status || 500, { 'Content-Type': 'application/json' });
         return res.end(r.data == null ? '' : JSON.stringify(r.data));
       }
@@ -755,6 +769,72 @@ t.case('two opt-ins at once on one device end with both kinds on', async () => {
     const reads = after.calls.filter((c) => c.method === 'GET' && c.path.includes('dan-race'));
     eq(reads.length, 2, 'each opt-in read the row first');
   } finally { HOLD_READS.length = 0; }
+});
+
+// ---- Quiet at night and the per-device chain (S29 review; ruling C10-N44) ----
+// The client sends quiet only once the server has answered its value on that
+// page (an ack never makes it known), so the server's half is this: a quiet
+// it is not sent keeps the stored value, and a new row starts with it on.
+t.case('a pushSub with no quiet keeps the stored Quiet at night, and a new row starts with it on (ruling C10-N44)', async () => {
+  const gate = await afterReady();
+  if (!ok(gate.ok, 'the after world is up and probed')) return;
+  const s = await danSocket();
+  // The reviewer's scenario A: the World Boss off, so no read-back, and two
+  // Nudges opt-ins from the lobby's button, neither carrying quiet.
+  ok((await seedDan('dan-quiet-a', { nudges: true, wb_alerts: true, tz: 'Europe/London', quiet: false })).ok, 'Dan\'s browser is stored with both kinds on, Quiet at night off');
+  eq(await optIn(s, 'dan-quiet-a', { kinds: { nudges: true } }, { kinds: { nudges: true } }), { nudges: true, wb_alerts: true, tz: 'Europe/London', quiet: false },
+    'two Nudges opt-ins with no quiet leave Quiet at night off');
+  eq(await optIn(s, 'dan-quiet-new', { kinds: { nudges: true } }), { nudges: true, wb_alerts: false, tz: null, quiet: true },
+    'a new row starts with Quiet at night on');
+});
+
+// A pushPrefs write and an opt-in on one device go through ONE chain: the
+// opt-in reads the row, merges and writes, and an off that lands between its
+// read and its write would be overwritten by the merge.
+t.case('a Nudges off is never undone by an opt-in in flight on the same device (S29 review; ruling C10-N44)', async () => {
+  const gate = await afterReady();
+  if (!ok(gate.ok, 'the after world is up and probed')) return;
+  const s = await danSocket();
+  const ep = webSub('dan-offrace').endpoint;
+  ok((await seedDan('dan-offrace', { nudges: true, wb_alerts: false, tz: null, quiet: true })).ok, 'Dan\'s browser is stored with nudges on');
+  const held = gateRead(/dan-offrace/);
+  const from = upserts(ep).length;
+  // A World Boss opt-in: its read is answered (nudges on) and held.
+  send(s, { type: 'pushSub', sub: webSub('dan-offrace'), token: 'tok-dan', kinds: { wb: true }, tz: 'Europe/Paris' });
+  if (!ok(await waitFor(() => held.used, 5000), 'the opt-in read the row, and its answer is held')) { held.release(); return; }
+  // The player turns Nudges off meanwhile. Without the chain it is read,
+  // written and answered here, inside the opt-in's read and write.
+  const p0 = frames(s, 'pushPrefs').length;
+  send(s, { type: 'pushPrefs', endpoint: ep, nudges: false });
+  const early = await next(s, 'pushPrefs', 1500, p0);
+  held.release();
+  const answer = early || await next(s, 'pushPrefs', 8000, p0);
+  ok(await waitFor(() => upserts(ep).length > from, 5000), 'the opt-in was written');
+  eq(early, null, 'the off waited for the opt-in in flight on its device');
+  eq(answer, { type: 'pushPrefs', row: true, nudges: false, wb: true, quiet: true, tz: 'Europe/Paris' }, 'the off is answered on the row the opt-in wrote');
+  eq(kept(rowOf(after, ep)), { nudges: false, wb_alerts: true, tz: 'Europe/Paris', quiet: true }, 'the stored row ends with nudges off and World Boss alerts on');
+});
+
+t.case('a read-only pushPrefs, and one for a device with no row, behave as before beside the chain (ruling C10-N44)', async () => {
+  const gate = await afterReady();
+  if (!ok(gate.ok, 'the after world is up and probed')) return;
+  const s = await danSocket();
+  const ep = webSub('dan-readonly').endpoint;
+  ok((await seedDan('dan-readonly', { nudges: true, wb_alerts: false, tz: null, quiet: false })).ok, 'Dan\'s browser is stored');
+  const held = gateRead(/dan-readonly/);
+  const from = upserts(ep).length;
+  send(s, { type: 'pushSub', sub: webSub('dan-readonly'), token: 'tok-dan', kinds: { wb: true }, tz: 'Europe/Paris' });
+  if (!ok(await waitFor(() => held.used, 5000), 'the opt-in read the row, and its answer is held')) { held.release(); return; }
+  try {
+    // A read changes nothing, so it waits for nothing: answered at once,
+    // from the row as stored.
+    eq(await prefs(s, { endpoint: ep }), { row: true, nudges: true, wb: false, quiet: false, tz: null }, 'a read is answered while an opt-in on the device is in flight, from the stored row');
+  } finally { held.release(); }
+  ok(await waitFor(() => upserts(ep).length > from, 5000), 'the opt-in was written');
+  const none = webSub('dan-norow').endpoint;
+  eq(await prefs(s, { endpoint: none, nudges: false }), NO_ROW, 'a change for a device with no row answers no row');
+  eq(await prefs(s, { endpoint: none }), NO_ROW, 'and so does a read');
+  eq(writesAbout(after, none).length, 0, 'and nothing is written for it');
 });
 
 t.case('a row that cannot be read is written as before, and the failure reported', async () => {
