@@ -1892,9 +1892,11 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     .replace(/&amp;/g, '&').replace(/\s+/g, ' ');
   const MUST = [
     // MOVED ON 2026-10-09, when rule 24's corrections (Sign in with Apple, the
-    // Apple Push Notification service) changed the page again, and ON
-    // 2026-10-10, when round 3 reserved every player's name on the server.
-    [/Last updated: 10 October 2026/, 'its date is the day of its latest corrections (round 3, 10 October)'],
+    // Apple Push Notification service) changed the page again, ON 2026-10-10,
+    // when round 3 reserved every player's name on the server, and ON
+    // 2026-11-26, the day build 10 is planned to go live with the World Boss
+    // corrections (spec 10.1's date row: the page is dated the day they ship).
+    [/Last updated: 26 November 2026/, 'its date is the day build 10 goes live with the World Boss corrections (26 November)'],
     // ROUND 3 (owner, 2026-10-10, item 28: "the privacy policy says so"): every
     // player's name is reserved on the server, what a reservation holds, how
     // long it is kept, and that deleting an account deletes it.

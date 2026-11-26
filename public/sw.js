@@ -20,15 +20,15 @@
 // drops the old cache outright and a returning
 // player never runs the previous app.js under the new index.html (ISSUE-038).
 // House rule 7c fails the suite if this number and the stamp ever disagree.
-const VERSION = 'cc-v15';
+const VERSION = 'cc-v16';
 const SHELL = [
   './',
   'index.html',
-  'app.js?v=15',
-  'cloud.js?v=15',
-  'config.js?v=15',
-  'errors.js?v=15',
-  'camera-follow.js?v=15',  // the shot-follow camera, which app.js calls every frame
+  'app.js?v=16',
+  'cloud.js?v=16',
+  'config.js?v=16',
+  'errors.js?v=16',
+  'camera-follow.js?v=16',  // the shot-follow camera, which app.js calls every frame
   'game-core.js',        // the authoritative simulation — offline play needs it
   'room-engine.js',      // rooms/turns/bots — the other half of an offline match
   // The World Boss loads lazily (loadWB in app.js), so index.html cannot carry
@@ -54,17 +54,17 @@ const SHELL = [
   'wb/boss-script.js',
   'wb/hit-volumes.js',
   'wb/shot-state.js',
-  'wb/art/wb-geom.js?v=15',
-  'wb/art/arenas.js?v=15',
-  'wb/art/wb-kit.js?v=15',
-  'wb/art/boss-cratermaw.js?v=15',
-  'wb/art/boss-scorpion.js?v=15',
-  'wb/art/boss-hydra.js?v=15',
-  'wb/art/boss-stormwing.js?v=15',
-  'wb/art/boss-warden.js?v=15',
-  'styles.css?v=15',
-  'bay.js?v=15',          // the Launch Bay front end
-  'intro.js?v=15',        // the cold-start intro: an offline launch plays it too
+  'wb/art/wb-geom.js?v=16',
+  'wb/art/arenas.js?v=16',
+  'wb/art/wb-kit.js?v=16',
+  'wb/art/boss-cratermaw.js?v=16',
+  'wb/art/boss-scorpion.js?v=16',
+  'wb/art/boss-hydra.js?v=16',
+  'wb/art/boss-stormwing.js?v=16',
+  'wb/art/boss-warden.js?v=16',
+  'styles.css?v=16',
+  'bay.js?v=16',          // the Launch Bay front end
+  'intro.js?v=16',        // the cold-start intro: an offline launch plays it too
   'fonts/barlow-500.woff2',
   'fonts/barlow-600.woff2',
   'fonts/barlow-700.woff2',
@@ -82,21 +82,21 @@ const SHELL = [
   // asks for them with its own ?v= and a cache answers only the exact URL it
   // holds; house rule 7e keeps these in step with the stamp in index.html.
   // (No apostrophes in this list: house-rules reads it by quoted string.)
-  'bay/card-duel-board.webp?v=15',
-  'bay/card-duel-tall.webp?v=15',
-  'bay/card-duel-wide.webp?v=15',
-  'bay/card-ffa-board.webp?v=15',
-  'bay/card-ffa-tall.webp?v=15',
-  'bay/card-ffa-wide.webp?v=15',
-  'bay/card-boss-board.webp?v=15',
-  'bay/card-boss-tall.webp?v=15',
-  'bay/card-boss-wide.webp?v=15',
-  'bay/card-aliens-board.webp?v=15',
-  'bay/card-aliens-tall.webp?v=15',
-  'bay/card-aliens-wide.webp?v=15',
-  'bay/card-golf-board.webp?v=15',
-  'bay/card-golf-tall.webp?v=15',
-  'bay/card-golf-wide.webp?v=15',
+  'bay/card-duel-board.webp?v=16',
+  'bay/card-duel-tall.webp?v=16',
+  'bay/card-duel-wide.webp?v=16',
+  'bay/card-ffa-board.webp?v=16',
+  'bay/card-ffa-tall.webp?v=16',
+  'bay/card-ffa-wide.webp?v=16',
+  'bay/card-boss-board.webp?v=16',
+  'bay/card-boss-tall.webp?v=16',
+  'bay/card-boss-wide.webp?v=16',
+  'bay/card-aliens-board.webp?v=16',
+  'bay/card-aliens-tall.webp?v=16',
+  'bay/card-aliens-wide.webp?v=16',
+  'bay/card-golf-board.webp?v=16',
+  'bay/card-golf-tall.webp?v=16',
+  'bay/card-golf-wide.webp?v=16',
   'manifest.webmanifest',
   'privacy.html',        // reachable offline: it is a store requirement (ISSUE-013)
   'delete-account.html', // the web deletion pathway Play requires (no apostrophes here:
