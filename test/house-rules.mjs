@@ -1894,9 +1894,10 @@ for (const file of ['public/game-core.js', 'public/room-engine.js', 'public/wb/w
     // MOVED ON 2026-10-09, when rule 24's corrections (Sign in with Apple, the
     // Apple Push Notification service) changed the page again, ON 2026-10-10,
     // when round 3 reserved every player's name on the server, and ON
-    // 2026-11-26, the day build 10 is planned to go live with the World Boss
-    // corrections (spec 10.1's date row: the page is dated the day they ship).
-    [/Last updated: 26 November 2026/, 'its date is the day build 10 goes live with the World Boss corrections (26 November)'],
+    // 2026-12-01, the day build 10 goes live with the World Boss corrections
+    // (spec 10.1's date row: the page is dated the day they ship; planned for
+    // 26 November, moved by R14 step 2 when the push slipped).
+    [/Last updated: 1 December 2026/, 'its date is the day build 10 goes live with the World Boss corrections (1 December)'],
     // ROUND 3 (owner, 2026-10-10, item 28: "the privacy policy says so"): every
     // player's name is reserved on the server, what a reservation holds, how
     // long it is kept, and that deleting an account deletes it.
